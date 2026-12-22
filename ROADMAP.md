@@ -1,0 +1,117 @@
+# Potato · Track 2 · Từ một lệnh shell đến một agent có thể kiểm chứng
+
+**Đích đầu tiên** là tự giải D2 tra nhiều mã (`d2.tra-nhieu-ma.s0004`) và giải thích được từng bước trong log. Các phiên bản bên dưới là đề xuất của đội. Mục tiêu thi là một harness chạy tự động. Giao diện cho người dùng (OpenUI) để sau, khi cần demo hoặc làm portfolio.
+
+Để mở đề theo mã bài, tìm `instruction.md` trong `kit/tasks/examples/<mã bài>/` hoặc `kit/tasks/public/<mã bài>/` sau khi giải nén kit.
+
+## Hình dung hệ thống
+
+Harbor gọi `run(instruction, environment, context)` của đội. Trong mỗi vòng, harness gửi đề và lịch sử cho model VNPT, nhận yêu cầu dùng tool, kiểm tra tham số, chạy tool trong container và đưa kết quả về cho model. Khi dừng, bộ chấm xem file hoặc trạng thái ứng dụng.
+
+Theo `kit/README.md`, harness kế thừa `BaseAgent`, nhận kết nối từ Harbor, dùng `environment.exec/upload_file/download_file` để tương tác với container và ghi `trajectory.json` sau mỗi bước, gồm ID phản hồi và nội dung model trả về. Giữ bí mật key. Chỉ dùng model BTC cho phép. [Thể lệ Track 2](https://vnptai.io/sovereign-intelligence-now) quy định tối đa 10 phút mỗi lượt, cấm cài sẵn lời giải từng đề. Tên D1–D6 bên dưới chỉ dùng để chọn bài kiểm thử.
+
+## V0 · Hiểu cách chấm trước khi viết agent
+
+**Đã chạy trên D2.** [Kết quả V0 và phân tích từng bước](V0.md) — Oracle và Terminus-2 với V Swift cùng đạt 1.0. Mốc so sánh cho V1 là 41.445 token trong một lượt Terminus-2. Chưa đo độ ổn định.
+
+Cài một lần từ thư mục gốc bằng `cd kit && uv venv --python 3.12 && uv pip install .`. Cấu hình `.env.team` theo `kit/README.md` và mở Docker. Các lệnh dưới chạy từ `kit/`. Lệnh dùng Terminus-2 tiêu tốn quota.
+
+**Mac Apple Silicon** — Trong lần thử D2, ép toàn bộ lượt chạy sang AMD64 làm Docker từ chối container phụ kiểm soát mạng của Harbor vì nó được build cho ARM64. Để Docker chọn kiến trúc cho từng image. Oracle đã đạt 1.0 với cách này.
+
+```bash
+source .venv/bin/activate
+unset DOCKER_DEFAULT_PLATFORM
+track2 doctor
+task=tasks/examples/d2.tra-nhieu-ma.s0004
+track2 run -p "$task" -a oracle
+track2 run -p "$task" -a terminus-2
+```
+
+- **Cần hiểu** vì sao Oracle chạy script mẫu, còn Terminus-2 phải gọi model. Oracle kỳ vọng 1.0. Nếu sai, xử lý môi trường trước.
+- **Ghi lại** model thực tế, điểm, số bước, token, thời gian và lỗi đầu tiên nếu có. Terminus-2 dùng model đầu danh sách. Dùng cùng model khi so hai harness.
+- **Cơ sở** — [τ-bench](https://arxiv.org/abs/2406.12045) đo trạng thái cuối và khả năng thành công lặp lại. Một lượt tốt chưa nói được độ ổn định.
+
+## V1 · Viết vòng lặp nhỏ nhất
+
+Tạo `kit/potato/__init__.py` và `kit/potato/agent.py`. Viết `Potato(BaseAgent)` với `name()`, `version()`, `setup()` và `run()`. Dùng `Potato` làm tên agent. Dùng một model, một tool `run_shell(command)`, một lần gọi tool mỗi vòng. Để model tự viết Python qua shell. Chưa cần planner riêng.
+
+1. Gửi đề và mô tả tool qua `AsyncOpenAI`. Đặt timeout theo thời gian còn lại.
+2. Ghi phản hồi vào log. Kiểm tra tên tool và tham số. Trả mã thoát, stdout và stderr gắn đúng `tool_call_id`.
+3. Dừng khi model trả lời xong, hoặc khi hết ngân sách. Ghi riêng lỗi API, lỗi lệnh và trường hợp hết giờ.
+
+```bash
+track2 run -p tasks/examples/d2.tra-nhieu-ma.s0004 --agent-import-path potato.agent:Potato
+```
+
+**Qua mốc** khi D2 đạt 1.0, file mở lại được, chỉ vùng D5–D11 được phép thay đổi và bạn truy được lệnh tạo file. Thử thêm D1 tra cứu (`d1.tra-cuu-doanh-so.s0001`) để xem cùng vòng lặp có xử lý được web chỉ đọc.
+
+**Nghiên cứu** — [ReAct](https://arxiv.org/abs/2210.03629) cho thấy lợi ích của việc xen kẽ hành động và quan sát trên WebShop. [CodeAct](https://arxiv.org/abs/2402.01030) thử 17 LLM và ghi nhận mức tăng tỷ lệ thành công tới 20% khi dùng code thực thi được. Ở đây ta mượn ý tưởng để model gom thao tác vào Python, chưa tái hiện toàn bộ CodeAct.
+
+## V2 · Thêm một khả năng quan sát
+
+Tách `tools.py` khi thêm `view_image(path)`. Harness lấy ảnh qua môi trường, gửi ảnh thật cho model và giữ đúng liên kết giữa lời gọi và kết quả.
+
+- **V2a** — D4 hóa đơn (`d4.tong-tien-hoa-don.s0008`). Từ một PNG tạo CSV có ba dòng dữ liệu. Nếu sai, tách lỗi đọc chữ, cộng số lượng và định dạng file. Mục tiêu là 1.0 đồng thời D2 vẫn đạt.
+
+### V2b · Một giao diện điều khiển cho hai loại desktop
+
+Trong bộ Public-100, 12 đề dùng màn hình X11 và 11 đề dùng dịch vụ desktop qua HTTP. Trong 23 đề này, 15 đề còn yêu cầu báo cáo `answer.json`, 8 đề lưu trực tiếp trong ứng dụng. Giữ tool GUI ngoài danh sách khi task không cần. Chọn cách điều khiển theo môi trường mà đề cho phép.
+
+1. **X11** — thử D4 xem báo cáo (`d4.xem-bao-cao.s0101`). Chụp màn hình, đọc và điền form, lưu rồi kiểm tra bằng ảnh mới. Dùng `DISPLAY=:99`, lệnh chụp ảnh và `xdotool` qua `environment.exec`.
+2. **HTTP** — thử D1 duyệt phiếu chi (`d1.duyet-phieu-chi-gui.s0104`). Gọi `/v1/screenshot` và `/v1/action` từ trong container. Xác minh tên trường, kiểu và đơn vị theo API thực tế trước khi bật từng thao tác. Không đưa token desktop vào prompt hoặc log.
+3. **Dùng chung** — model gọi cùng một bộ hàm. Hai lớp chuyển đổi chịu trách nhiệm dịch tham số, kiểm tra khả năng hỗ trợ và trả kết quả thống nhất. Tên hàm bên dưới là thiết kế nội bộ. Không suy ra schema JSON của BTC từ tên hàm.
+
+| Hàm cho model | Quy ước chung | Điểm phải xử lý riêng |
+|---|---|---|
+| `screenshot()` | Trả ảnh, kích thước thực và mã khung hình | X11 thường 1280×800, HTTP 1280×720. Khi thu nhỏ hoặc cắt ảnh, lưu tỷ lệ và độ lệch để đổi ngược tọa độ. |
+| `click(frame_id, x, y)` | Click trái, tọa độ pixel của ảnh model thấy, gốc trên trái | X11 di chuyển rồi click, HTTP gửi một action. Từ chối tọa độ ngoài ảnh hoặc khung cũ, yêu cầu chụp lại. |
+| `type_text(text)`, `press_key(key)` | Tách văn bản Unicode khỏi phím đặc biệt | Ánh xạ Enter, Tab và phím tắt riêng. Kiểm tra tiếng Việt có dấu sau nhập. Không tự bỏ dấu hoặc ghép văn bản thô vào lệnh shell. |
+| `scroll(direction, steps)` | Hướng lên hoặc xuống, số nấc nguyên dương | Đổi sang nút cuộn X11 hoặc đơn vị thực của API. Kiểm tra vị trí sau cuộn thay vì giả định hai màn hình dịch cùng số pixel. |
+
+**Điều kiện qua mốc** — chạy cùng kịch bản chụp → click → nhập tiếng Việt → kiểm tra trên hai môi trường thử phù hợp. Thử thêm khung cũ, sai tọa độ và thao tác không hỗ trợ. Nếu không thể chuyển đổi chính xác, trả lỗi rõ ràng và không gửi hành động. Nếu mất phản hồi sau khi bấm duyệt, đọc lại trạng thái trước khi quyết định thử lại. Chỉ thêm kéo thả hoặc double click khi có nhu cầu. Public không chấm điểm local.
+
+**Nghiên cứu** — [Agent S3, bảng 1](https://arxiv.org/html/2510.02250v2) kết hợp code và GUI. Trên OSWorld 100 bước, Agent S3 đạt trung bình 62,6% với GPT-5. Mức SOTA 72,6% tác giả báo cáo dùng BJudge chọn giữa 10 lượt với hai model. Chỉ mượn cách phối hợp code và GUI. `kit/README.md` yêu cầu mỗi task Public một lượt trong batch.
+
+## V3 · Chứng minh đã hoàn thành trước khi dừng
+
+Thêm `verify.py` khi thấy agent báo xong dù kết quả còn sai. Từ đề, xác định thứ cần đọc lại. Với file, kiểm tra đường dẫn, cấu trúc và nội dung. Với thao tác thay đổi dữ liệu, kiểm tra trạng thái hiện tại trước khi thử lại, nhất là khi request bị timeout.
+
+- D3 (`d3.chuyen-du-lieu-cu.s0004`) — mở lại CSV và đối chiếu các dòng loại với báo cáo.
+- D5 (`d5.xep-lich-phong-van.s0001`) — đối chiếu lịch và thư đã gửi để tránh trả lời trùng.
+- D6 (`d6.huy-doi-don.s0002`) — đối chiếu trạng thái đơn với quyết định và mã lý do. Giữ nguyên đơn nếu chính sách yêu cầu từ chối.
+
+**Đo** số lần báo xong nhưng thiếu kết quả, số thao tác lặp và số bài đạt trọn điểm cả 3 lượt thử. Giữ kiểm tra mới khi giảm lỗi mà không tạo thêm thao tác sai hoặc làm bài đang đạt bị hết giờ.
+
+**Nghiên cứu** — [CRITIC](https://arxiv.org/abs/2305.11738) cho thấy phản hồi từ công cụ giúp model sửa lỗi trên các bài hỏi đáp và lập trình toán. Việc đọc lại file và trạng thái ứng dụng ở đây là giả thuyết áp dụng cho Track 2.
+
+## V4 · Chỉ tối ưu khi log chỉ ra vấn đề
+
+Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
+
+| Dấu hiệu | Thay đổi nhỏ nhất cần thử | Căn cứ và cách quyết định |
+|---|---|---|
+| HTML hoặc ảnh cũ bị gửi lại nhiều lần | Trong `context.py`, rút gọn nội dung tool cũ, giữ đề, dữ kiện đã xác minh và các cặp call/result. Giữ nguyên log đầy đủ. | [The Complexity Trap](https://arxiv.org/abs/2508.21433) ghi nhận chi phí giảm khoảng một nửa so với giữ nguyên lịch sử trên SWE-bench Verified. Đo token thực dùng trên VNPT. Giữ nếu tiết kiệm mà điểm và độ ổn định giữ được. |
+| Hay nhầm cột hoặc sheet | Thử trả về tên sheet, vùng bảng, tiêu đề, tọa độ và vài dòng mẫu trước khi sửa. | [SheetCompass, bảng 1](https://arxiv.org/html/2608.14452v1) báo cáo 22,0% trên SpreadsheetBench Hard với GPT-5 cho cả hệ thống. Kiểm tra riêng ý tưởng biểu diễn bảng trên workbook mới. |
+| Agent liên tục gọi tool không tồn tại hoặc sai cú pháp shell | Thêm đúng một tool chuyên biệt cho thao tác hay lỗi. | [Nghiên cứu 176 cấu hình](https://arxiv.org/html/2609.20804v1) cho thấy hiệu quả của bộ tool phụ thuộc model. So số lần lỗi và tỷ lệ hoàn thành với bản chỉ dùng shell trên cùng model. |
+| Bài nhiều nguồn bị sót yêu cầu | Thử checklist ngắn các đầu ra còn thiếu trong cùng agent. | [Nghiên cứu về planning](https://arxiv.org/abs/2609.20804) cho thấy kết quả thay đổi theo model. Giữ nếu giảm bỏ sót hoặc giảm chi phí mà vẫn hoàn thành đúng. |
+
+## Quy trình quyết định trước khi nộp
+
+1. **Sàng lọc** — chạy lại bài từng lỗi và một bài đã đúng. Cố định model, prompt, dữ liệu và ngân sách, trừ yếu tố đang thử. Nếu không có cải thiện rõ, giữ bản đơn giản hơn.
+2. **Kiểm tra bản ứng viên** — chạy 6 examples × 3 lượt độc lập. Ghi điểm trung bình, số bài đạt 1.0 cả 3 lần, tổng token chia cho số lượt đạt 1.0, thời gian và lỗi. Nếu chưa có lượt đạt, ghi chỉ số token trên lượt đạt là chưa xác định. Đây là chỉ số nội bộ. Mẫu nhỏ chỉ giúp phát hiện lỗi.
+3. **Thử khả năng tổng quát** — để riêng một số bài Public khác dạng lúc phát triển. Kiểm tra đầu ra và log bằng yêu cầu đề bài. Public không có điểm local. Dùng kết quả batch để kiểm chứng.
+4. **Chốt** — ưu tiên đúng, rồi ổn định, sau đó mới giảm token theo [trọng số vòng Private 70/20/10](https://vnptai.io/sovereign-intelligence-now). Không sửa task, kết quả hay log sau lượt chạy. Đóng gói theo `kit/README.md`.
+
+Khi đã có `Potato` và đủ quota, lệnh sau chạy kiểm tra bản ứng viên từ `kit/`. Đây là 18 lượt thử có gọi model. Dùng tổng token của một vòng 6 bài nhân ba để ước lượng trước khi chạy.
+
+```bash
+track2 run -p tasks/examples -k 3 -n 1 --agent-import-path potato.agent:Potato
+```
+
+`-k 3` là ba lần thử mỗi bài, `-n 1` là chạy tuần tự. Chỉ dùng phép thử lặp này ở bước phát triển.
+
+### Mẫu ghi một thí nghiệm ngoài thư mục job
+
+| Bản | Thay đổi duy nhất | Model | Task và lượt | Điểm | Token | Giây | Lỗi đầu tiên | Giữ hay bỏ, vì sao |
+|---|---|---|---|---|---|---|---|---|
+| V1 | Vòng lặp shell | | D2 · 1 | | | | | |

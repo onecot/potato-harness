@@ -1,0 +1,23 @@
+# Keep the organizer's distribution local. Track our harness inside the kit.
+/kit/*
+!/kit/potato/
+/vnptai-track2-kit-*.zip
+/VNPT-AI-Hackathon-*_LLM-API-Integration*.pdf
+
+# Credentials and local runs
+api-keys.json
+.env
+.env.*
+!.env.example
+jobs/
+batch_*.zip
+trajectory.json
+
+# Python and macOS
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.DS_Store
