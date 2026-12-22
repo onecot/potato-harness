@@ -33,9 +33,9 @@ track2 run -p "$task" -a terminus-2
 
 ## V1 · Viết vòng lặp nhỏ nhất
 
-**V1.1 đã kiểm tra xong** — [Potato(BaseAgent)](kit/potato/agent.py) nhận đề từ Harbor, chạy một lệnh cố định và lưu hai bước theo định dạng ATIF. Trên D2, lệnh tìm thấy `data.xlsx` và trả mã 0. Không có lượt gọi model, nên bước shell ghi `llm_call_count=0` và không có ID phản hồi API. Bộ chấm cho 0 điểm vì chưa có file kết quả. [Cách chạy lại](README.md#chạy-lại-v11).
+**V1.1 đã kiểm tra xong** — Potato (commit `c51c6df`) nhận đề từ Harbor, chạy một lệnh cố định và lưu hai bước theo định dạng ATIF. Trên D2, lệnh tìm thấy `data.xlsx` và trả mã 0. Không có lượt gọi model, nên bước shell ghi `llm_call_count=0` và không có ID phản hồi API. Bộ chấm cho 0 điểm vì chưa có file kết quả.
 
-**V1.2** — thay lệnh cố định bằng một lệnh do V Swift chọn qua tool calling. Kiểm tra một lượt gọi, một kết quả và ID phản hồi trong log trước khi thêm vòng lặp.
+**V1.2 đã kiểm tra tool calling** — [Potato](kit/potato/agent.py) cho V Swift chọn một trong ba lệnh chỉ đọc. Trên D2, model chọn `ls -1 /app/files`, shell trả về `data.xlsx` với mã 0. Đã đối chiếu ID phản hồi, ID tool và kết quả trong ATIF. Lượt này dùng 640 token vào và 32 token ra. Bộ chấm đã ghi 0 điểm vì chưa có file kết quả. Tiến trình bị ngắt trước khi Harbor hoàn tất báo cáo tổng hợp, nên không dùng lượt này để đo thời gian. [Cách chạy lại](README.md#v12--thử-một-lượt-gọi-công-cụ).
 
 **V1.3** — lặp với một model và một tool `run_shell(command)`. Để model tự viết Python qua shell. Chưa cần planner riêng.
 
