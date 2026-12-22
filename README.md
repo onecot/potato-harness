@@ -5,9 +5,10 @@
 ## Tiến độ
 
 - [V0 · Đo kết quả ban đầu](V0.md) — Oracle và Terminus-2 với V Swift đều đạt 1.0 ở bài Excel D2. Một lượt Terminus-2 dùng 41.445 token.
-- [Lộ trình phát triển](ROADMAP.md) — bước tiếp theo là viết vòng lặp đầu tiên cho Potato với một công cụ chạy lệnh shell.
+- [V1.1 · Khung Potato](kit/potato/agent.py) — đã chạy qua Harbor, nhận đề D2 và ghi kết quả lệnh shell. Chưa gọi model.
+- [Lộ trình phát triển](ROADMAP.md) — bước tiếp theo là để model chọn lệnh đầu tiên.
 
-V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import dự kiến giữ cố định là `potato.agent:Potato`.
+V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
 ## Chạy lại V0
 
@@ -24,4 +25,14 @@ track2 run -p tasks/examples/d2.tra-nhieu-ma.s0004 -a oracle
 
 Oracle chạy lời giải mẫu. Để thử agent có sẵn của Harbor, thay `oracle` bằng `terminus-2`. Lượt này dùng quota của đội.
 
-Git chỉ theo dõi phần mã của đội trong `kit/potato/` khi được tạo. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.
+## Chạy lại V1.1
+
+Từ `kit/` với môi trường trên đã kích hoạt, chạy lệnh sau. CLI vẫn yêu cầu `.env.team` dù Potato chưa gọi model.
+
+```bash
+track2 run -p tasks/examples/d2.tra-nhieu-ma.s0004 --agent-import-path potato.agent:Potato
+```
+
+Trong `jobs/<job>/<trial>/agent/trajectory.json`, bước 1 chứa đề bài. Bước 2 ghi thư mục `/app`, tên file `data.xlsx` và `return_code` bằng 0. Điểm D2 dự kiến bằng 0 vì phiên bản này chỉ kiểm tra đầu vào. Để đạt điểm, agent còn phải tạo `/app/output/data.xlsx` đúng yêu cầu.
+
+Trong `kit/`, Git chỉ theo dõi phần mã của đội ở `potato/`. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.

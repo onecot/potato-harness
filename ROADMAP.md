@@ -33,7 +33,11 @@ track2 run -p "$task" -a terminus-2
 
 ## V1 · Viết vòng lặp nhỏ nhất
 
-Tạo `kit/potato/__init__.py` và `kit/potato/agent.py`. Viết `Potato(BaseAgent)` với `name()`, `version()`, `setup()` và `run()`. Dùng `Potato` làm tên agent. Dùng một model, một tool `run_shell(command)`, một lần gọi tool mỗi vòng. Để model tự viết Python qua shell. Chưa cần planner riêng.
+**V1.1 đã kiểm tra xong** — [Potato(BaseAgent)](kit/potato/agent.py) nhận đề từ Harbor, chạy một lệnh cố định và lưu hai bước theo định dạng ATIF. Trên D2, lệnh tìm thấy `data.xlsx` và trả mã 0. Không có lượt gọi model, nên bước shell ghi `llm_call_count=0` và không có ID phản hồi API. Bộ chấm cho 0 điểm vì chưa có file kết quả. [Cách chạy lại](README.md#chạy-lại-v11).
+
+**V1.2** — thay lệnh cố định bằng một lệnh do V Swift chọn qua tool calling. Kiểm tra một lượt gọi, một kết quả và ID phản hồi trong log trước khi thêm vòng lặp.
+
+**V1.3** — lặp với một model và một tool `run_shell(command)`. Để model tự viết Python qua shell. Chưa cần planner riêng.
 
 1. Gửi đề và mô tả tool qua `AsyncOpenAI`. Đặt timeout theo thời gian còn lại.
 2. Ghi phản hồi vào log. Kiểm tra tên tool và tham số. Trả mã thoát, stdout và stderr gắn đúng `tool_call_id`.
