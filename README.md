@@ -17,8 +17,9 @@
 - [V2a.4 · Lập kế hoạch](#lập-kế-hoạch-ở-v2a4) (commit `6cf6e8a`) — Model cập nhật danh sách việc còn thiếu ngay khi gọi tool. Potato gửi lại bản mới nhất kèm kết quả thực thi.
 - [V2b · Điều khiển desktop](#điều-khiển-desktop-ở-v2b) (commit `926e2b2`) — X11 có năm tool. Desktop HTTP hỗ trợ chụp ảnh và lưu báo cáo. Chưa bật thao tác thay đổi màn hình qua HTTP.
 - [V2b.1 · Xử lý lỗi desktop](#xử-lý-lỗi-desktop-ở-v2b1) (commit `4c8cb4c`) — Bỏ qua dữ liệu thừa khi chụp ảnh và phát hiện sớm thao tác lặp cùng một lỗi.
-- [V2b.2 · Thao tác qua HTTP](#thao-tác-qua-http-ở-v2b2) — Kích hoạt click, nhập văn bản nhiều dòng, nhấn phím và cuộn đúng vùng.
-- [V2b.3–V2b.4 · Phản hồi ảnh và chọn mục theo số](#desktop-vision) — So sánh ảnh sau thao tác, nhắc khi có dấu hiệu lặp và đánh số các mục có thể click.
+- [V2b.2 · Thao tác qua HTTP](#thao-tác-qua-http-ở-v2b2) (commit `e465278`) — Kích hoạt click, nhập văn bản nhiều dòng, nhấn phím và cuộn đúng vùng.
+- [V2b.3–V2b.4 · Phản hồi ảnh và chọn mục theo số](#desktop-vision) (commit `49ae8d2`) — So sánh ảnh sau thao tác, nhắc khi có dấu hiệu lặp và đánh số các mục có thể click.
+- **V3.1 · Phục hồi cắt trần và thống nhất 30 lượt** — Tự thử lại tối đa 1 lần (tạm tắt thinking) khi phản hồi chạm trần `finish_reason=length`, nâng `max_turns` mặc định lên 30 và nhắc giải bài toán ràng buộc bằng `run_python`. [Kết quả sáu bài mẫu](ROADMAP.md#v31--phục-hồi-cắt-trần-và-ngân-sách-30-lượt).
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 

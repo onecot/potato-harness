@@ -221,7 +221,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(
             self.read_trace().agent.extra,
             {
-                "max_turns": 20,
+                "max_turns": 30,
                 "thinking": False,
                 "max_tokens": 8192,
                 "python_state": False,
@@ -522,11 +522,11 @@ class PotatoTest(IsolatedAsyncioTestCase):
         sleep.assert_awaited_once_with(7)
         self.env.exec.assert_awaited_once()
         calls = self.create.await_args_list
-        self.assertIn("20 calls left", calls[0].kwargs["messages"][0]["content"])
+        self.assertIn("30 calls left", calls[0].kwargs["messages"][0]["content"])
         self.assertEqual(calls[1].kwargs["messages"], calls[2].kwargs["messages"])
         step = self.read_trace().steps[-1]
         self.assertEqual(step.extra["retry_wait_sec"], 7)
-        self.assertEqual(step.extra["turns_left"], 19)
+        self.assertEqual(step.extra["turns_left"], 29)
 
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
     async def test_timeout_reuses_the_same_messages(self, sleep):
@@ -557,6 +557,48 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.create.await_count, 5)
         self.assertEqual([c.args[0] for c in sleep.await_args_list], [1, 3])
         self.assertEqual(self.read_trace().steps[-1].extra["retry_wait_sec"], 4)
+
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_length_truncated_response_recovers_once_without_thinking(self, sleep):
+        truncated = ChatCompletion.model_validate(
+            {
+                "id": "response-length",
+                "object": "chat.completion",
+                "model": "vnptai-hackathon-2026/v-swift",
+                "created": 1,
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "length",
+                        "message": {"role": "assistant", "content": ""},
+                    }
+                ],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 8192, "total_tokens": 8292},
+            }
+        )
+        with patch.dict("os.environ", {"VNPTAI_MODELS": "vnptai-hackathon-2026/v-swift"}):
+            self.agent.options = Potato.parse_options(
+                {"model_id": "vnptai-hackathon-2026/v-swift", "thinking": "true"}
+            )
+            self.create.side_effect = [truncated, reply(tool("{}", "finish", "done"))]
+            await self.agent.run("Solve schedule", self.env, self.context)
+            self.assertEqual(self.create.await_count, 2)
+            first_call, second_call = self.create.await_args_list
+            self.assertIn("extra_body", first_call.kwargs)
+            self.assertNotIn("extra_body", second_call.kwargs)
+            self.assertIn("length limit", second_call.kwargs["messages"][0]["content"])
+            sleep.assert_awaited_once_with(1)
+            trace = self.read_trace()
+            self.assertEqual(trace.extra["stop_reason"], "finish")
+            self.assertTrue(trace.steps[-1].extra["length_recovery"])
+            self.assertEqual(trace.steps[-1].extra["retry_wait_sec"], 1)
+
+            self.create.reset_mock(side_effect=True)
+            sleep.reset_mock()
+            self.create.side_effect = [truncated, truncated]
+            with self.assertRaises(ValueError):
+                await self.agent.run("Solve schedule", self.env, self.context)
+            self.assertEqual(self.create.await_count, 2)
 
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
     async def test_empty_stop_response_is_retried_once(self, sleep):

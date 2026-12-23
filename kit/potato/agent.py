@@ -1,4 +1,4 @@
-"""Potato V2b.4: a shell, Python, vision and desktop agent for Harbor."""
+"""Potato V3.1: a shell, Python, vision and desktop agent for Harbor."""
 
 import asyncio
 import os
@@ -37,7 +37,9 @@ Start with run_python. In one call list inputs, read instructions and sample mul
 Use the same Python session to solve the task. Imports, variables and functions persist across
 calls. Print results and send only new code. Reserve run_shell for shell commands or installs.
 Identify which rules apply to the actual inputs. Build a working solution for those inputs
-before handling hypothetical cases. Save requested files early, then verify and correct them.
+before handling hypothetical cases. For scheduling, matching or multi-constraint problems,
+solve constraints in run_python instead of reasoning at length. Save requested files early,
+then verify and correct them.
 Print compact summaries, not raw HTML, binary files or entire tables. Large old outputs
 may be shortened. Start writing the solution early. On errors change approach, do not repeat probes.
 
@@ -100,7 +102,7 @@ class PotatoOptions(AgentOptions):
 
     model_id: str | None = Field(default=None, min_length=1)
     thinking: bool = False
-    max_turns: int = Field(default=20, ge=1, le=40)
+    max_turns: int = Field(default=30, ge=1, le=40)
     python_state: bool = False
     early_output: bool = False
     planning: bool = False
@@ -172,23 +174,26 @@ async def ask_model(
     tools: list[dict],
     *,
     browser: bool = False,
-) -> tuple[ChatCompletion, int]:
+) -> tuple[ChatCompletion, int, bool]:
     """Retry only model requests, never replay desktop or shell actions."""
     waited = 0
     timeouts = 0
     empty_retried = False
+    length_retried = False
+    call_thinking = thinking
+    call_messages = messages
     while True:
         try:
             response = await client.chat.completions.create(
                 model=model,
-                messages=messages,
+                messages=call_messages,
                 tools=tools,
                 tool_choice="required",
                 parallel_tool_calls=False,
                 max_tokens=MAX_TOKENS,
                 stream=False,
                 timeout=remaining_timeout(deadline),
-                **thinking_params(model, thinking),
+                **thinking_params(model, call_thinking),
             )
             choice = response.choices[0] if response.choices else None
             if (
@@ -203,7 +208,27 @@ async def ask_model(
                 await asyncio.sleep(1)
                 waited += 1
                 continue
-            return response, waited
+            if (
+                choice
+                and choice.finish_reason == "length"
+                and not length_retried
+                and monotonic() + 2 < deadline
+            ):
+                length_retried = True
+                call_thinking = False
+                call_messages = [
+                    {
+                        **messages[0],
+                        "content": messages[0]["content"]
+                        + "\nPrevious response hit the length limit before completing a tool call. "
+                        "Keep reasoning brief and emit one concise tool call now.",
+                    },
+                    *messages[1:],
+                ]
+                await asyncio.sleep(1)
+                waited += 1
+                continue
+            return response, waited, length_retried
         except (APITimeoutError, RateLimitError) as exc:
             delay = 1
             if isinstance(exc, RateLimitError):
@@ -236,7 +261,7 @@ class Potato(BaseAgent):
         return "Potato"
 
     def version(self) -> str:
-        return "2b.4"
+        return "3.1"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -358,7 +383,7 @@ class Potato(BaseAgent):
                             for spec in tools
                             if spec["function"]["name"] in ("save_report", "screenshot")
                         ]
-                    response, waited = await ask_model(
+                    response, waited, length_recovered = await ask_model(
                         client,
                         model,
                         request_messages(
@@ -381,6 +406,8 @@ class Potato(BaseAgent):
                     step.extra["turns_left"] = turns_left
                     if waited:
                         step.extra["retry_wait_sec"] = waited
+                    if length_recovered:
+                        step.extra["length_recovery"] = True
                     self._save(trajectory)
                     call = parse_call(response, planning=self.options.planning, desktop=desktop)
                     step.tool_calls = [call]

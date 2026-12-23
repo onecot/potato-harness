@@ -417,7 +417,26 @@ Thêm `verify.py` khi thấy agent báo xong dù kết quả còn sai. Từ đ�
 
 **Đo** số lần báo xong nhưng thiếu kết quả, số thao tác lặp và số bài đạt trọn điểm cả 3 lượt thử. Giữ kiểm tra mới khi giảm lỗi mà không tạo thêm thao tác sai hoặc làm bài đang đạt bị hết giờ.
 
-**Nghiên cứu** — [CRITIC](https://arxiv.org/abs/2305.11738) cho thấy phản hồi từ công cụ giúp model sửa lỗi trên các bài hỏi đáp và lập trình toán. Việc đọc lại file và trạng thái ứng dụng ở đây là giả thuyết áp dụng cho Track 2.
+**Nghiên cứu** — [CRITIC](https://arxiv.org/abs/2305.11738) và [Self-Debugging](https://arxiv.org/abs/2304.05128) cho thấy phản hồi từ thực thi/công cụ ngoài giúp LLM tự sửa hiệu quả trong ít vòng, trong khi [Huang et al., ICLR 2024](https://arxiv.org/abs/2310.01798) cảnh báo tự kiểm tra suông không có tín hiệu ngoài có thể làm giảm độ chính xác. [τ-bench](https://arxiv.org/abs/2406.12045) đặt chuẩn đo trạng thái cuối và độ ổn định `pass^k`.
+
+### V3.1 · Phục hồi cắt trần và ngân sách 30 lượt
+
+**Mốc trước V3 (`v3-baseline-examples`)** — chạy bản V2b.4 trên cả 6 bài mẫu với V Swift bật thinking, 20 lượt, `-k 1 -n 1`: đạt **0,500 (3/6)** với `706.672` token. Ba bài trượt đều chưa chạm `finish`: D1 và D3 hết 20 lượt ngay trước bước ghi đầu ra; D5 crash ở lượt 15 vì `finish_reason=length` (đốt hết 8.192 token suy nghĩ trước khi phát tool call).
+
+**Thay đổi** — trong [agent.py](kit/potato/agent.py): (1) khi gặp `finish_reason=length`, thử gọi lại tối đa 1 lần sau 1 giây với thinking tạm tắt và lời nhắc ngắn gọn trong system prompt mà không chạy lại lệnh cũ; (2) thống nhất `max_turns=30` mặc định; (3) nhắc giải bài toán lập lịch/ràng buộc trong `run_python`.
+
+**Kết quả (`v31-examples`, `-k 1 -n 1`, V Swift + thinking, 30 lượt mặc định)** — trung bình **0,896 (5/6 đạt 1.0)**, cả 6/6 dừng `finish`, `g=1` (không tác động phụ), tổng `927.914` token:
+
+| Bài | Baseline V2b.4 (20 lượt) | V3.1 (30 lượt) | Lượt | Token | Ghi chú |
+|---|---:|---:|---:|---:|---|
+| D1 · Tra doanh số | 0.0 (`turn_limit`) | 0.375 (`finish`) | 21 | 259.360 | Đúng `q1, q2, q3`; `q4` lệch `1.325.000đ` (`513.658.000` vs `512.333.000`) |
+| D2 · Excel | 1.0 (`finish`) | 1.0 (`finish`) | 6 | 19.418 | Giữ trọn điểm |
+| D3 · Chuyển dữ liệu | 0.0 (`turn_limit`) | 1.0 (`finish`) | 19 | 266.090 | Đạt trọn điểm, `finish` sạch |
+| D4 · Hóa đơn | 1.0 (`finish`) | 1.0 (`finish`) | 4 | 11.449 | Giữ trọn điểm |
+| D5 · Xếp lịch | 0.0 (`error: length`) | 1.0 (`finish`) | 27 | 278.179 | Lần đầu đạt trọn 1.0, không chạm trần token |
+| D6 · Xử lý đơn | 1.0 (`finish`) | 1.0 (`finish`) | 14 | 93.418 | Giữ trọn điểm |
+
+Đây là kết quả `-k 1`, chưa đo `pass^3`. Tiếp theo là **V3.2 (`verify.py`)**.
 
 ## V4 · Chỉ tối ưu khi log chỉ ra vấn đề
 
