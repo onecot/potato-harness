@@ -9,7 +9,8 @@
 - **V1.2** (commit `d9f8381`) — V Swift chọn một trong ba lệnh chỉ đọc và tìm thấy `data.xlsx` với 672 token.
 - **V1.3** (commit `1d94f49`) — V Swift tự cài thư viện, viết Python, lưu và kiểm tra file. D2 đạt 1.0 với 16.872 token trong lượt chạy sau khi sửa `finish`. [Xem lộ trình và kết quả](ROADMAP.md#v1--viết-vòng-lặp-nhỏ-nhất).
 - **V2a** (commit `f54f367`) — Potato dùng `view_image` để đọc hóa đơn D4 và ghi đúng ba trường vào CSV. [Xem cách ảnh đi từ container đến model](#đọc-ảnh-qua-bài-d4).
-- [V2a.1 · Thử nghiệm quản lý lượt và lịch sử](kit/potato/context.py) — Potato nhắc model gom việc vào script, theo dõi số lượt còn lại và rút gọn kết quả cũ. Hai lần thử chưa vượt mốc V2a. [Kết quả sáu bài mẫu](ROADMAP.md#v2a1--quản-lý-lượt-và-lịch-sử).
+- **V2a.1** (commit `a0ce7dd`) — Potato nhắc model gom việc vào script, theo dõi số lượt còn lại và rút gọn kết quả cũ. Hai lần thử chưa vượt mốc V2a. [Kết quả sáu bài mẫu](ROADMAP.md#v2a1--quản-lý-lượt-và-lịch-sử).
+- [V2a.2 · Chọn model và ngân sách](ROADMAP.md#v2a2--chọn-model-và-ngân-sách) — thử V Pro, bật thinking hoặc tăng số lượt mà vẫn dùng cùng prompt và tool.
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -57,7 +58,7 @@ Mở `jobs/<job>/<trial>/agent/trajectory.json`. Bước 1 và 2 là prompt hệ
 
 **Vì sao model biết cần cài thư viện?** Sau bước 4, Potato thêm hai tin nhắn vào `messages`. Tin `assistant` giữ nguyên lệnh model vừa yêu cầu. Tin `tool` chứa mã thoát, stdout và stderr. Cả hai dùng cùng ID cho lệnh đó. Khi nhận lại lịch sử ở bước 5, model thấy `ModuleNotFoundError` và tự chọn cách sửa.
 
-Potato cho phép tối đa 20 lượt phản hồi của model, tính cả `finish`. Nếu gặp HTTP 429 hoặc timeout từ gateway, Potato có thể gửi lại request một lần trong cùng lượt. Mỗi lệnh chạy trong shell mới của cùng container. File và thư viện cài trong container vẫn còn ở lượt sau. Xem `extra.stop_reason` ở cấp ngoài cùng để biết vì sao vòng lặp dừng, rồi xem `verifier/checks.json` để biết điểm.
+Mặc định Potato cho phép tối đa 20 lượt phản hồi của model, tính cả `finish`. Nếu gặp HTTP 429 hoặc timeout từ gateway, Potato có thể gửi lại request một lần trong cùng lượt. Mỗi lệnh chạy trong shell mới của cùng container. File và thư viện cài trong container vẫn còn ở lượt sau. Xem `extra.stop_reason` ở cấp ngoài cùng để biết vì sao vòng lặp dừng, rồi xem `verifier/checks.json` để biết điểm.
 
 ### Đọc ảnh qua bài D4
 
@@ -80,5 +81,22 @@ Trước mỗi lượt, [`request_messages`](kit/potato/context.py) tạo bản 
 ```bash
 track2 run -p tasks/examples -n 1 --agent-import-path potato.agent:Potato
 ```
+
+### Thử V2a.2 trên D1 và D2
+
+Từ `kit/`, lệnh sau chạy mốc V Swift, tắt thinking, 20 lượt. Mỗi lần chạy dùng quota thật.
+
+```bash
+track2 run -p tasks/examples -n 1 -i 'd1.*' -i 'd2.*' \
+  --agent-import-path potato.agent:Potato --ak model_id=vnptai-hackathon-2026/v-swift
+```
+
+Để thử từng thay đổi, bắt đầu lại từ lệnh trên mỗi lần.
+
+- **Đổi model** — thay `v-swift` bằng `v-pro`. Tên đầy đủ phải có trong `VNPTAI_MODELS`. Bỏ `--ak model_id=…` để dùng model mặc định của Harbor.
+- **Bật thinking** — thêm `--ak thinking=true`. Theo mục 3.3 của hướng dẫn tích hợp API của BTC, V Swift và V Flash dùng `enable_thinking`. Với V Pro, đội chọn `reasoning_effort="medium"` khi bật.
+- **Tăng số lượt** — thêm `--ak max_turns=40`. Potato nhận từ 1 đến 40 lượt và vẫn giới hạn thời gian ở 570 giây.
+
+Xem `agent.model_name` và `agent.extra` trong `trajectory.json` để kiểm tra cấu hình Potato thực sự dùng. Harbor khởi tạo kết nối bằng model đầu tiên nên tên ở cấu hình job có thể khác. Mỗi phản hồi có trần 8.192 token, tính cả phần suy luận. Token sử dụng thực tế nằm trong `metrics` của từng bước.
 
 Trong `kit/`, Git chỉ theo dõi phần mã của đội ở `potato/`. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.

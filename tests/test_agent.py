@@ -66,6 +66,58 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertNotIn("not-a-real-key", data)
         return Trajectory.model_validate_json(data)
 
+    async def test_default_configuration_uses_harbor_model_without_thinking(self):
+        self.create.return_value = reply(tool("{}", "finish"))
+        await self.agent.run("Inspect", self.env, self.context)
+        request = self.create.await_args.kwargs
+        self.assertEqual(request["model"], "test-model")
+        self.assertEqual(request["max_tokens"], 8192)
+        self.assertNotIn("extra_body", request)
+        self.assertNotIn("reasoning_effort", request)
+        self.assertEqual(
+            self.read_trace().agent.extra,
+            {"max_turns": 20, "thinking": False, "max_tokens": 8192},
+        )
+
+    @patch.dict("os.environ", VNPTAI_MODELS="team/v-swift, team/v-flash, team/v-pro")
+    async def test_model_options_reach_request_and_trace(self):
+        self.create.return_value = reply(tool("{}", "finish"))
+        for model in ("team/v-swift", "team/v-flash", "team/v-pro"):
+            with self.subTest(model=model):
+                self.agent.options = Potato.parse_options(
+                    {"model_id": model, "thinking": "true", "max_turns": "40"}
+                )
+                await self.agent.run("Inspect", self.env, self.context)
+                request = self.create.await_args.kwargs
+                self.assertEqual(request["model"], model)
+                self.assertEqual(request["max_tokens"], 8192)
+                self.assertIn("40 calls left", request["messages"][0]["content"])
+                if model == "team/v-pro":
+                    self.assertEqual(request["reasoning_effort"], "medium")
+                    self.assertNotIn("extra_body", request)
+                else:
+                    self.assertEqual(
+                        request["extra_body"], {"chat_template_kwargs": {"enable_thinking": True}}
+                    )
+                    self.assertNotIn("reasoning_effort", request)
+                trace = self.read_trace()
+                self.assertEqual(trace.agent.model_name, model)
+                self.assertTrue(trace.agent.extra["thinking"])
+                self.assertEqual(trace.steps[2].extra["turns_left"], 40)
+
+    @patch.dict("os.environ", VNPTAI_MODELS="team/v-swift")
+    async def test_disallowed_model_fails_before_gateway_call(self):
+        self.agent.options = Potato.parse_options({"model_id": "other/v-swift"})
+        with self.assertRaisesRegex(ValueError, "VNPTAI_MODELS"):
+            await self.agent.run("Inspect", self.env, self.context)
+        self.client.assert_not_called()
+        self.env.exec.assert_not_awaited()
+
+    def test_invalid_experiment_settings_are_rejected(self):
+        for options in ({"max_turns": 0}, {"max_turns": 41}, {"thinking": "maybe"}, {"turns": 40}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                Potato.parse_options(options)
+
     async def test_error_then_repair_then_finish(self):
         first = reply(tool('{"command":"python missing.py"}'))
         first.choices[0].message.content = "Checking the script"
@@ -247,8 +299,8 @@ class PotatoTest(IsolatedAsyncioTestCase):
             self.assertEqual(result.source_call_id, step.tool_calls[0].tool_call_id)
         self.assertIn("$(cat /app/.session)", trace.steps[4].observation.results[0].content)
 
-    @patch("potato.agent.MAX_TURNS", 1)
     async def test_turn_limit_and_output_clipping(self):
+        self.agent.options = Potato.parse_options({"max_turns": 1})
         self.create.return_value = reply(tool('{"command":"cat big.txt"}'))
         self.env.exec.return_value = ExecResult(return_code=0, stdout="x" * 9000 + "end")
         await self.agent.run("Inspect the workspace", self.env, self.context)

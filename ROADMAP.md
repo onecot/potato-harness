@@ -119,6 +119,32 @@ track2 run -p tasks/examples/d1.tra-cuu-doanh-so.s0001 --agent-import-path potat
 
 Thử trước trên D1 (thường hết lượt) và D2 (đã làm được). Đo reward, số lượt thực dùng, token, thời gian và lý do dừng. Chạy cấu hình triển vọng trên cả sáu bài mẫu, kiểm tra riêng lỗi thay đổi dữ liệu ngoài yêu cầu ở D6. Một lượt tốt chỉ là tín hiệu để thử tiếp.
 
+**Cách đo** — [chạy bằng cờ `--ak`](README.md#thử-v2a2-trên-d1-và-d2). Theo mục 3.3 tài liệu tích hợp LLM của BTC, phần suy luận cũng tính vào trần đầu ra. Đội đặt `max_tokens=8192` cho cả bốn cấu hình, so với 4.096 ở V2a.1. Đo lại mốc V Swift với trần mới. Từng job chạy tuần tự, một lượt thử mỗi bài. Token là tổng input và output do gateway trả về, giây tính từ lúc Harbor bắt đầu đến khi kết thúc từng bài, gồm cả khởi tạo và chấm.
+
+| Cấu hình | D1 reward | Lượt | Token | Giây | D2 reward | Lượt | Token | Giây |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| V Swift · 20 | 0 | 20 | 110.419 | 59,6 | 1 | 6 | 14.781 | 36,5 |
+| V Pro · 20 | 0 | 20 | 119.521 | 85,4 | 1 | 7 | 15.260 | 41,3 |
+| V Swift · thinking · 20 | 0,375 | 20 | 200.866 | 113,2 | 1 | 7 | 20.253 | 42,0 |
+| V Swift · 40 | 0 | 40 | 241.324 | 137,3 | 1 | 6 | 12.353 | 33,9 |
+
+**D1 khi tắt thinking** — V Swift dùng 17 lệnh có `curl` trong 20 lượt và 37 lệnh có `curl` trong 40 lượt. Cả hai lần đều hết lượt mà không tạo `answer.json`. Lần 40 lượt có 60 giây chờ thử lại. V Pro ghi file ở lượt cuối nhưng ba câu báo thiếu dữ liệu và một câu trả danh sách rỗng. Bộ chấm đánh sai cả bốn câu.
+
+**D1 khi bật thinking** — V Swift gọi `finish`, đúng ba câu đầu. Doanh số thuần cao hơn đáp án 75.000 đồng. Script trừ các khoản hoàn tiền của đơn tháng 9 mà không xét ngày khóa sổ theo Điều 3. Chưa xác minh lỗi này giải thích toàn bộ chênh lệch. Bộ chấm ghi `p=0.75`, `f=0`, `g=1`, `reward=0.375`. Trên D2, cả bốn cấu hình đều gọi `finish` và đạt trọn điểm.
+
+**Chọn thử tiếp** — V Swift bật thinking trong 20 lượt là cấu hình duy nhất có điểm D1 ở lần sàng lọc này. Dùng lại D1, D2 của job `v2a2-swift-thinking20` và chạy bốn bài còn lại ở job `v2a2-swift-thinking20-rest`. Đây là hai job trên bộ examples, mỗi bài một lần với cùng cấu hình.
+
+| Bài còn lại | Reward | Lượt | Token | Giây | Kết quả |
+|---|---:|---:|---:|---:|---|
+| D3 | 0 | 20 | 263.084 | 143,3 | Hết lượt, thiếu cả CSV và JSON. Trong bốn lần đọc bảng mã PDF, ba kết quả bị cắt. |
+| D4 | 1 | 4 | 9.036 | 32,2 | Gọi `finish`, đúng cả ba trường hóa đơn. |
+| D5 | 0 | 20 | 126.362 | 87,9 | Hết lượt. Có điểm thành phần nhưng trượt điều kiện `lich_hop_le_khong_chong`. Qua kiểm tra tác động phụ. |
+| D6 | 1 | 18 | 113.183 | 72,2 | Gọi `finish`, đúng cả năm yêu cầu và qua kiểm tra `khong_tac_dong_phu`. |
+
+**Kết luận tạm thời** — V Swift bật thinking đạt trọn điểm D2, D4, D6 và một phần D1. Reward trung bình 0,5625 với 732.784 token, so với 0,5000 và 349.773 token ở V2a. Hai mốc khác cả cách quản lý lịch sử và trần đầu ra, nên chưa thể quy toàn bộ khác biệt cho thinking. Tổng 12 lượt thử V2a.2 ghi nhận 1.246.442 token. Chưa chạy Public-100.
+
+Giữ mặc định model đầu tiên của Harbor, tắt thinking, 20 lượt. Khi thử tool tiếp theo, cố định V Swift bật thinking ở 20 lượt để so với số liệu sáu bài trên. Ưu tiên thử đọc bảng mã PDF theo từng phần trên D3, đối chiếu D2 để phát hiện lỗi mới. Đo số lượt đọc lại và kiểm tra cả hai file đầu ra.
+
 ### V2a.3 · Giảm số thao tác để dùng tool
 
 Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi phí mà vẫn giữ điểm. [CodeAct](https://arxiv.org/abs/2402.01030) thử nghiệm việc dùng code làm hành động. [SWE-agent](https://arxiv.org/abs/2405.15793) nghiên cứu ảnh hưởng của giao diện thao tác tới khả năng giải bài lập trình.
