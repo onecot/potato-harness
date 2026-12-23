@@ -12,7 +12,7 @@ import httpx
 from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories import Trajectory
-from openai import APIConnectionError
+from openai import APIConnectionError, APITimeoutError, RateLimitError
 from openai.types.chat import ChatCompletion
 from potato.agent import Potato
 
@@ -228,7 +228,14 @@ class PotatoTest(IsolatedAsyncioTestCase):
         request = 'curl -b "$(cat /app/.session)" http://shop.local/admin'
         self.create.side_effect = [
             reply(tool(json.dumps({"command": cmd}), call_id=f"call-{i}"))
-            for i, cmd in enumerate(["cat /app/.session | xxd", "od -c /app/.session", request])
+            for i, cmd in enumerate(
+                [
+                    "cat /app/.session | xxd",
+                    "od -c /app/.session",
+                    "curl -b /app/.session http://shop.local/admin",
+                    request,
+                ]
+            )
         ] + [reply(tool("{}", "finish", "done"))]
         self.env.exec.return_value = ExecResult(return_code=0, stdout="OK")
         await self.agent.run("Read the admin page", self.env, self.context)
@@ -238,6 +245,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
             result = step.observation.results[0]
             self.assertIn("Do not dump", result.content)
             self.assertEqual(result.source_call_id, step.tool_calls[0].tool_call_id)
+        self.assertIn("$(cat /app/.session)", trace.steps[4].observation.results[0].content)
 
     @patch("potato.agent.MAX_TURNS", 1)
     async def test_turn_limit_and_output_clipping(self):
@@ -259,6 +267,82 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.create.await_args.kwargs["timeout"], 10)
         self.env.exec.assert_not_awaited()
         self.assertEqual(self.read_trace().extra["error_type"], "TimeoutError")
+
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_throttling_retries_only_the_current_request(self, sleep):
+        error = RateLimitError(
+            "slow down",
+            response=httpx.Response(
+                429,
+                headers={"retry-after": "7"},
+                request=httpx.Request("POST", "https://example.invalid"),
+            ),
+            body=None,
+        )
+        self.create.side_effect = [
+            reply(tool('{"command":"pwd"}')),
+            error,
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout="/app")
+        await self.agent.run("Inspect", self.env, self.context)
+        sleep.assert_awaited_once_with(7)
+        self.env.exec.assert_awaited_once()
+        calls = self.create.await_args_list
+        self.assertIn("20 calls left", calls[0].kwargs["messages"][0]["content"])
+        self.assertEqual(calls[1].kwargs["messages"], calls[2].kwargs["messages"])
+        step = self.read_trace().steps[-1]
+        self.assertEqual(step.extra["retry_wait_sec"], 7)
+        self.assertEqual(step.extra["turns_left"], 19)
+
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_timeout_reuses_the_same_messages(self, sleep):
+        self.create.side_effect = [
+            APITimeoutError(httpx.Request("POST", "https://example.invalid")),
+            reply(tool("{}", "finish")),
+        ]
+        await self.agent.run("Inspect", self.env, self.context)
+        sleep.assert_awaited_once_with(1)
+        first, second = self.create.await_args_list
+        self.assertEqual(first.kwargs["messages"], second.kwargs["messages"])
+        self.assertEqual(self.read_trace().steps[-1].extra["retry_wait_sec"], 1)
+
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_throttling_is_bounded(self, sleep):
+        self.create.side_effect = RateLimitError(
+            "slow down",
+            response=httpx.Response(429, request=httpx.Request("POST", "https://example.invalid")),
+            body=None,
+        )
+        with self.assertRaises(RateLimitError):
+            await self.agent.run("Inspect", self.env, self.context)
+        sleep.assert_awaited_once_with(30)
+        self.assertEqual(self.create.await_count, 2)
+        self.env.exec.assert_not_awaited()
+
+    async def test_pdf_text_keeps_rules_in_the_middle(self):
+        self.create.side_effect = [
+            reply(tool('{"command":"pdftotext -layout /tmp/input.pdf -"}')),
+            reply(tool("{}", "finish", "done")),
+        ]
+        text = "a" * 1200 + "keep this rule" + "b" * 1200
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=text)
+        await self.agent.run("Read the rules", self.env, self.context)
+        feedback = json.loads(self.create.await_args.kwargs["messages"][-1]["content"])
+        self.assertEqual(feedback["source"], "pdftotext")
+        self.assertEqual(feedback["stdout"], text)
+
+    async def test_pdf_and_cookie_feedback(self):
+        self.create.side_effect = [
+            reply(tool('{"path":"/app/input.pdf"}', "view_image")),
+            reply(tool('{"command":"cat /app/.session"}', call_id="cookie")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        await self.agent.run("Inspect", self.env, self.context)
+        self.env.exec.assert_not_awaited()
+        messages = self.create.await_args.kwargs["messages"]
+        self.assertIn("pdftotext", messages[3]["content"])
+        self.assertIn("cookie", messages[5]["content"])
 
     async def test_gateway_error_preserves_type(self):
         self.create.side_effect = APIConnectionError(

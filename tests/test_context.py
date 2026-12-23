@@ -1,0 +1,102 @@
+"""Request history must stay paired even when old tool outputs are compacted."""
+
+import json
+from copy import deepcopy
+from unittest import TestCase
+
+from potato.context import RECENT_PAIRS, request_messages
+
+
+class ContextTest(TestCase):
+    def setUp(self):
+        self.history = [
+            {"role": "system", "content": "Work in the container."},
+            {"role": "user", "content": "Read the files."},
+        ]
+
+    def add_pair(self, content):
+        call_id = str(len(self.history))
+        self.history.extend(
+            [
+                {"role": "assistant", "tool_calls": [{"id": call_id}]},
+                {"role": "tool", "tool_call_id": call_id, "content": content},
+            ]
+        )
+
+    def test_preserves_originals_and_shortens_only_old_results(self):
+        for index in range(RECENT_PAIRS + 1):
+            self.add_pair(
+                json.dumps(
+                    {
+                        "return_code": 1,
+                        "stdout": f"start{index}" + "x" * 1200 + "end",
+                        "stderr": "File not found",
+                    }
+                )
+            )
+        before = deepcopy(self.history)
+        messages = request_messages(self.history, 14)
+        self.assertEqual(self.history, before)
+        self.assertIn("14 calls left", messages[0]["content"])
+        self.assertEqual(messages[1:3], before[1:3])
+        short = json.loads(messages[3]["content"])
+        self.assertEqual(short["return_code"], 1)
+        self.assertEqual(short["stderr"], "File not found")
+        self.assertTrue(short["stdout"].startswith("start"))
+        self.assertTrue(short["stdout"].endswith("end"))
+        self.assertLess(len(short["stdout"]), 500)
+        self.assertEqual(messages[4:], before[4:])
+        for i in range(2, len(messages), 2):
+            self.assertEqual(messages[i]["tool_calls"][0]["id"], messages[i + 1]["tool_call_id"])
+
+    def test_latest_image_is_retained_even_when_old(self):
+        for url in ["first", "second"]:
+            self.add_pair([{"type": "image_url", "image_url": {"url": url}}])
+        for _ in range(RECENT_PAIRS):
+            self.add_pair("OK")
+        messages = request_messages(self.history, 10)
+        self.assertIsInstance(messages[3]["content"], str)
+        self.assertEqual(messages[5], self.history[5])
+        self.assertEqual(self.history[3]["content"][0]["image_url"]["url"], "first")
+
+    def test_two_recent_pdf_extractions_survive_later_tool_calls(self):
+        for index in range(3):
+            text = "a" * 1100 + f"rule {index}" + "b" * 1100
+            self.add_pair(json.dumps({"source": "pdftotext", "stdout": text, "return_code": 0}))
+        for _ in range(RECENT_PAIRS):
+            self.add_pair("OK")
+        messages = request_messages(self.history, 12)
+        self.assertNotIn("rule 0", messages[3]["content"])
+        self.assertIn("rule 1", messages[5]["content"])
+        self.assertIn("rule 2", messages[7]["content"])
+        self.assertIn("rule 0", self.history[3]["content"])
+
+    def test_progress_notes_are_not_replayed(self):
+        for _ in range(3):
+            self.add_pair('{"return_code": 0, "stdout": "ok"}')
+        messages = request_messages(self.history, 17)
+        self.assertIn("Batch", json.loads(messages[-1]["content"])["harness_note"])
+        self.add_pair('{"return_code": 0, "stdout": "ok"}')
+        final = request_messages(self.history, 1)
+        self.assertEqual(final[-3], self.history[-3])
+        self.assertIn("FINAL ACTION", json.loads(final[-1]["content"])["harness_note"])
+        self.assertNotIn("harness_note", self.history[-1]["content"])
+
+    def test_different_calls_with_identical_results_trigger_a_warning(self):
+        repeated = json.dumps({"stdout": "Missing page " * 20, "return_code": 0})
+        for _ in range(4):
+            self.add_pair(repeated)
+        messages = request_messages(self.history, 16)
+        result = json.loads(messages[-1]["content"])
+        self.assertIn("identical", result["harness_note"])
+        self.assertEqual(result["stdout"], json.loads(repeated)["stdout"])
+        self.add_pair("OK")
+        self.assertEqual(request_messages(self.history, 15)[-1]["content"], "OK")
+
+    def test_image_reminder_keeps_image_and_call_id(self):
+        self.add_pair([{"type": "image_url", "image_url": {"url": "photo"}}])
+        last = request_messages(self.history, 2)[-1]
+        self.assertEqual(last["tool_call_id"], self.history[-1]["tool_call_id"])
+        self.assertEqual(last["content"][0], self.history[-1]["content"][0])
+        self.assertIn("2 actions left", last["content"][1]["text"])
+        self.assertEqual(len(self.history[-1]["content"]), 1)

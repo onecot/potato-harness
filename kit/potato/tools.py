@@ -22,7 +22,10 @@ RUN_SHELL = {
     "type": "function",
     "function": {
         "name": "run_shell",
-        "description": "Run a shell command in the task container and read its exit code and output.",
+        "description": (
+            "Run a script in the task container. Batch related reads in one command. "
+            "For longer work use a heredoc to save a Python script in /tmp and run it."
+        ),
         "parameters": {
             "type": "object",
             "properties": {"command": {"type": "string"}},
@@ -91,7 +94,7 @@ def parse_call(response: ChatCompletion) -> ToolCall:
     return ToolCall(tool_call_id=call.id, function_name=name, arguments=args)
 
 
-def shell_output(text: str | None) -> str:
+def shell_output(text: str | None, limit: int = 2000) -> str:
     """Avoid replaying binary dumps and session cookies on every turn."""
     if not text:
         return ""
@@ -100,8 +103,9 @@ def shell_output(text: str | None) -> str:
     if re.fullmatch(r"(?i)session=[^;\s]+", text.strip()):
         return "session=[redacted] Use the cookie file directly in the container. Do not print it."
     text = re.sub(r"(?i)\bsession=[^;\s]+", "session=[redacted]", text)
-    if len(text) > 2000:
-        return text[:1000] + "\n[truncated]\n" + text[-1000:]
+    if len(text) > limit:
+        half = limit // 2
+        return text[:half] + "\n[truncated]\n" + text[-half:]
     return text
 
 
@@ -109,6 +113,8 @@ async def view_image(path: str, environment: BaseEnvironment, timeout_sec: int) 
     """Read bounded bytes through Harbor, or return a recoverable error for the model."""
     if not path.startswith("/"):
         return "Use an absolute image path in the task container."
+    if path.lower().endswith(".pdf"):
+        return "Use pdftotext -layout with run_shell, or render a page with pdftoppm -png first."
 
     # Read one byte past the limit so an oversized image is never sent partially.
     quoted = shlex.quote(path)
@@ -135,6 +141,20 @@ async def execute_tool(
     """Return the API payload and its matching ATIF observation."""
     if call.function_name == "run_shell":
         command = call.arguments["command"]
+        if re.fullmatch(r"""\s*cat\s+['"]?[^\s'"]*/\.session['"]?\s*""", command) or (
+            command.lstrip().startswith("curl ")
+            and re.search(r"""(?:-b|--cookie)\s+['"]?[^\s'"]*/\.session['"]?(?:\s|$)""", command)
+        ):
+            feedback = json.dumps(
+                {
+                    "error": (
+                        "Use the raw cookie string directly in the request. Never print it. "
+                        'For example: curl -sS -b "$(cat /app/.session)" "$URL" '
+                        "with the authorized URL and file from the task."
+                    )
+                }
+            )
+            return feedback, ObservationResult(source_call_id=call.tool_call_id, content=feedback)
         # Encoded dumps bypass the text filter. Keep the cookie in the task container.
         if ".session" in command and re.search(r"\b(?:xxd|od|hexdump|base64)\b", command):
             feedback = json.dumps(
@@ -142,14 +162,15 @@ async def execute_tool(
             )
             return feedback, ObservationResult(source_call_id=call.tool_call_id, content=feedback)
         result = await environment.exec(command, timeout_sec=timeout_sec)
-        feedback = json.dumps(
-            {
-                "return_code": result.return_code,
-                "stdout": shell_output(result.stdout),
-                "stderr": shell_output(result.stderr),
-            },
-            ensure_ascii=False,
-        )
+        document = command.lstrip().startswith("pdftotext ") and result.return_code == 0
+        payload = {
+            "return_code": result.return_code,
+            "stdout": shell_output(result.stdout, limit=4000 if document else 2000),
+            "stderr": shell_output(result.stderr),
+        }
+        if document and payload["stdout"]:
+            payload["source"] = "pdftotext"
+        feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "view_image":
         image = await view_image(call.arguments["path"], environment, timeout_sec)
         if isinstance(image, bytes):

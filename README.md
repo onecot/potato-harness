@@ -8,7 +8,8 @@
 - **V1.1** (commit `c51c6df`) — Potato nhận đề D2 và chạy lệnh cố định trong container, không gọi model.
 - **V1.2** (commit `d9f8381`) — V Swift chọn một trong ba lệnh chỉ đọc và tìm thấy `data.xlsx` với 672 token.
 - **V1.3** (commit `1d94f49`) — V Swift tự cài thư viện, viết Python, lưu và kiểm tra file. D2 đạt 1.0 với 16.872 token trong lượt chạy sau khi sửa `finish`. [Xem lộ trình và kết quả](ROADMAP.md#v1--viết-vòng-lặp-nhỏ-nhất).
-- [V2a · Đọc ảnh](kit/potato/tools.py) — Potato dùng `view_image` để đọc hóa đơn D4 và ghi đúng ba trường vào CSV. [Xem cách ảnh đi từ container đến model](#đọc-ảnh-qua-bài-d4).
+- **V2a** (commit `f54f367`) — Potato dùng `view_image` để đọc hóa đơn D4 và ghi đúng ba trường vào CSV. [Xem cách ảnh đi từ container đến model](#đọc-ảnh-qua-bài-d4).
+- [V2a.1 · Thử nghiệm quản lý lượt và lịch sử](kit/potato/context.py) — Potato nhắc model gom việc vào script, theo dõi số lượt còn lại và rút gọn kết quả cũ. Hai lần thử chưa vượt mốc V2a. [Kết quả sáu bài mẫu](ROADMAP.md#v2a1--quản-lý-lượt-và-lịch-sử).
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -56,7 +57,7 @@ Mở `jobs/<job>/<trial>/agent/trajectory.json`. Bước 1 và 2 là prompt hệ
 
 **Vì sao model biết cần cài thư viện?** Sau bước 4, Potato thêm hai tin nhắn vào `messages`. Tin `assistant` giữ nguyên lệnh model vừa yêu cầu. Tin `tool` chứa mã thoát, stdout và stderr. Cả hai dùng cùng ID cho lệnh đó. Khi nhận lại lịch sử ở bước 5, model thấy `ModuleNotFoundError` và tự chọn cách sửa.
 
-Potato cho phép tối đa 20 lượt gọi model, tính cả `finish`. Mỗi lệnh chạy trong shell mới của cùng container. File và thư viện cài trong container vẫn còn ở lượt sau. Xem `extra.stop_reason` ở cấp ngoài cùng để biết vì sao vòng lặp dừng, rồi xem `verifier/checks.json` để biết điểm.
+Potato cho phép tối đa 20 lượt phản hồi của model, tính cả `finish`. Nếu gặp HTTP 429 hoặc timeout từ gateway, Potato có thể gửi lại request một lần trong cùng lượt. Mỗi lệnh chạy trong shell mới của cùng container. File và thư viện cài trong container vẫn còn ở lượt sau. Xem `extra.stop_reason` ở cấp ngoài cùng để biết vì sao vòng lặp dừng, rồi xem `verifier/checks.json` để biết điểm.
 
 ### Đọc ảnh qua bài D4
 
@@ -67,5 +68,17 @@ Potato cho phép tối đa 20 lượt gọi model, tính cả `finish`. Mỗi l�
 3. Ở lượt tiếp theo, V Swift nhìn thấy ảnh. Model dùng `run_shell` tạo thư mục, ghi CSV, đọc lại file rồi gọi `finish`.
 
 V2a nhận PNG và JPEG tối đa 4 MiB mỗi ảnh. Đây là giới hạn do đội chọn. Nếu ảnh quá lớn, model có thể dùng shell cắt vùng cần đọc rồi gọi lại tool. Lịch sử vẫn giữ ảnh ở các lượt sau nên cần theo dõi token trên bài nhiều ảnh.
+
+### Cách V2a.1 quản lý 20 lượt
+
+Ví dụ, để đọc mười trang dữ liệu, model có thể viết một vòng `for` bằng Python trong một lần `run_shell`. Script chạy trong container, đọc cookie từ file và trả lại số liệu cần thiết. Đó là một lượt gọi model, dù script gửi mười request HTTP đến ứng dụng của bài.
+
+Trước mỗi lượt, [`request_messages`](kit/potato/context.py) tạo bản lịch sử gửi đi. Model biết số lượt còn lại, kể cả lượt hiện tại. Năm cặp lệnh và kết quả mới nhất được giữ đủ nội dung. Với các cặp cũ hơn, Potato giữ ID, lệnh, mã thoát, đầu và cuối của văn bản dài. Potato ưu tiên giữ ảnh mới nhất và hai bản trích dài gần nhất từ `pdftotext`. Có thể mở lại ảnh cũ bằng `view_image`. Khi ba kết quả văn bản dài liên tiếp giống nhau, Potato nhắc model đổi hướng.
+
+Để chạy sáu bài mẫu tuần tự, dùng lệnh sau từ `kit/`. Lệnh dùng quota thật và chấm từng bài ở máy.
+
+```bash
+track2 run -p tasks/examples -n 1 --agent-import-path potato.agent:Potato
+```
 
 Trong `kit/`, Git chỉ theo dõi phần mã của đội ở `potato/`. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.

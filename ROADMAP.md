@@ -53,7 +53,7 @@ track2 run -p tasks/examples/d1.tra-cuu-doanh-so.s0001 --agent-import-path potat
 
 **Nghiên cứu** — [ReAct](https://arxiv.org/abs/2210.03629) cho thấy lợi ích của việc xen kẽ hành động và quan sát trên WebShop. [CodeAct](https://arxiv.org/abs/2402.01030) thử 17 LLM và ghi nhận mức tăng tỷ lệ thành công tới 20% khi dùng code thực thi được. Ở đây ta mượn ý tưởng để model gom thao tác vào Python, chưa tái hiện toàn bộ CodeAct.
 
-## V2 · Thêm một khả năng quan sát
+## V2 · Đọc ảnh, cải thiện cách giải bài và điều khiển desktop
 
 ### V2a · Đọc ảnh trong container
 
@@ -76,6 +76,62 @@ track2 run -p tasks/examples/d1.tra-cuu-doanh-so.s0001 --agent-import-path potat
 **Sau lượt D5** — model đã dùng lệnh in mã của file phiên và đưa cookie mô phỏng vào lệnh sau. Không chia sẻ log cũ. Đã thêm kiểm tra cho lệnh nhắc đến `.session` cùng `xxd`, `od`, `hexdump` hoặc `base64`. Kiểm tra ngoại tuyến chặn được cả hai lệnh đã gặp. Đây chỉ là bộ lọc cho một số cách in dữ liệu, chưa bao quát mọi lệnh shell. Chưa chạy lại sáu bài với thay đổi này.
 
 **Trước khi tăng giới hạn 20 lượt** — xem lại các bước lặp trên D1 và D5. Thử hướng dẫn dùng cookie trực tiếp trong script và chuyển trang PDF thành PNG khi cần đọc bằng mắt. Đo lại số lượt, token và điểm trước khi quyết định tăng ngân sách.
+
+### V2a.1 · Quản lý lượt và lịch sử
+
+**Giả thuyết** — V2a hết 20 lượt ở D1, D3 và D5. Giữ nguyên V Swift, ba tool và giới hạn 20 lượt. Đo xem model có tạo được đầu ra sớm hơn khi gom các thao tác cùng loại vào Python hay không. Tham khảo [CodeAct](https://arxiv.org/abs/2402.01030) và [The Complexity Trap](https://arxiv.org/abs/2508.21433) cho ý tưởng thực thi code và thu gọn lịch sử. Các ngưỡng dưới đây là lựa chọn thử nghiệm của đội.
+
+- [Prompt và vòng lặp](kit/potato/agent.py) — hướng dẫn gom thao tác, đọc PDF theo loại, dùng cookie ngay trong container và lưu script để tái sử dụng. Mục tiêu ba lượt khảo sát chỉ là lời nhắc. Mỗi request có số lượt còn lại, kể cả lượt hiện tại.
+- [Ngữ cảnh](kit/potato/context.py) — giữ đề, mọi lệnh, ID và năm cặp lệnh/kết quả gần nhất. Với kết quả cũ hơn, giữ 300 ký tự đầu và 150 ký tự cuối của mỗi luồng dài hơn 500 ký tự. Giữ ảnh mới nhất. Sau thử nghiệm D1, ưu tiên hai bản trích PDF dài gần nhất từ lệnh bắt đầu bằng `pdftotext`, tối đa 4.000 ký tự stdout mỗi bản. Log ATIF vẫn chứa các quan sát trước bước rút gọn này.
+- [Phản hồi tool](kit/potato/tools.py) — khi model mở PDF bằng `view_image`, chỉ cách trích văn bản hoặc render trang. Chặn lệnh `cat` đơn giản in file phiên và nhắc cách đọc giá trị cookie khi model dùng `curl -b` trực tiếp với đường dẫn `.session`. Bộ lọc lệnh không phải cơ chế cô lập bảo mật.
+- **Lỗi gateway** — thử lại cùng request tối đa một lần nếu còn thời gian. Với 429, dùng số giây trong `Retry-After` hoặc mặc định 30 giây. Với `APITimeoutError`, chờ 1 giây. Khi thành công ghi `extra.retry_wait_sec` ở bước tương ứng. Nếu vẫn lỗi thì chuyển cho CLI xử lý. Request thử lại chưa tạo hành động mới nên không chạy lại lệnh shell.
+
+**So sánh trên sáu bài mẫu** — dùng cùng V Swift. Hai job V2a.1 đều chạy tuần tự bằng `-n 1`. Lấy điểm `reward` của bộ chấm. Tổng token cộng input và output trong từng trajectory, không tính lượt lỗi không trả về số liệu. Kết quả chỉ cho thấy hành vi của từng lượt thử.
+
+1. Job `v2a1-potato-examples` có lời nhắc ở system prompt. Chỉ D2 đạt trọn điểm. D1 tính xong nhưng chỉ in JSON. D3, D5, D6 hết 20 lượt. D4 gặp timeout khi gọi model. D6 đã tiếp tục sau một lần chờ 30 giây do 429.
+2. Job `v2a1-potato-reminders` thêm lời nhắc vào kết quả tool sau hành động thứ 3, thứ 10 và trong bốn lượt cuối. Lời nhắc chỉ tồn tại trong request hiện tại. Bản này cũng nhắc cú pháp cookie tại tool và thử lại một lần khi gateway timeout.
+
+| Bản thử | D1 | D2 | D3 | D4 | D5 | D6 | Reward trung bình | Tổng token |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| V2a, các lượt ghi ở trên | 0 | 1 | 0 | 1 | 0 | 1 | 0,500 | 349.773 |
+| V2a.1, lần 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0,167 | 411.847 |
+| V2a.1, lần 2 | 0,125 | 1 | 0 | 1 | 0 | 0 | 0,354 | 411.701 |
+
+**Điều quan sát được ở lần 2** — D1 đã ghi file và đúng một câu. Script vẫn cộng phí vận chuyển dù quy ước yêu cầu loại ra. Phần hướng dẫn này đã bị cắt trong lịch sử gửi model. D3 dùng nhiều lệnh riêng để đọc từng file và hết 20 lượt. D5 đọc được 6 thư nhưng sau đó nhận 12 trang “Không tìm thấy” giống nhau. D6 đã đăng nhập và đọc được đơn, nhưng chưa hoàn thành các yêu cầu khi hết lượt. V2a.1 chưa cải thiện điểm chung hoặc tổng token so với mốc V2a.
+
+**Kiểm tra riêng sau lần 2** — job `v2a1-potato-docs` thử hai điều chỉnh. Giữ văn bản PDF lâu hơn như mô tả ở trên và nhắc đổi cách làm khi ba kết quả văn bản liên tiếp giống hệt nhau, dài hơn 160 ký tự. Cả ba bài đều hết 20 lượt. Không gộp điểm vào hai lượt chạy toàn bộ.
+
+| Bài | Reward | Token | Quan sát |
+|---|---:|---:|---|
+| D1 | 0 | 103.476 | Quy chế có trong ngữ cảnh, model in đúng mã hàng bán chạy nhất nhưng thiếu file trả lời. |
+| D5 | 0 | 73.396 | Model đổi lệnh sau ba trang lỗi giống nhau, nhưng vẫn chỉ thao tác với hộp thư và chưa tạo lịch. |
+| D6 | 0 | 91.050 | Thiếu báo cáo. Bộ chấm phát hiện thay đổi ngoài yêu cầu trong shop mô phỏng, nên toàn bài nhận 0. |
+
+**Quyết định** — dùng V2a tại commit `f54f367` làm mốc so sánh. Bản thử cuối mới chạy D1, D5, D6. Hai lượt sáu bài và lượt kiểm tra riêng ghi nhận tổng cộng 1.091.470 token. Không suy ra chi phí được gateway tính cho các request lỗi từ con số này.
+
+### V2a.2 · Chọn model và ngân sách
+
+**Câu hỏi** — D1 thiếu lượt hay model chưa chọn được cách làm? Giữ nguyên prompt, tool và cách rút gọn lịch sử của V2a.1. So từng cấu hình với cùng một mốc V Swift, tắt thinking, 20 lượt.
+
+1. Đổi riêng model sang V Pro.
+2. Quay về V Swift và bật thinking.
+3. Quay về V Swift, tắt thinking và tăng trần lên 40 lượt. Giữ thời hạn 570 giây của Potato.
+
+Thử trước trên D1 (thường hết lượt) và D2 (đã làm được). Đo reward, số lượt thực dùng, token, thời gian và lý do dừng. Chạy cấu hình triển vọng trên cả sáu bài mẫu, kiểm tra riêng lỗi thay đổi dữ liệu ngoài yêu cầu ở D6. Một lượt tốt chỉ là tín hiệu để thử tiếp.
+
+### V2a.3 · Giảm số thao tác để dùng tool
+
+Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi phí mà vẫn giữ điểm. [CodeAct](https://arxiv.org/abs/2402.01030) thử nghiệm việc dùng code làm hành động. [SWE-agent](https://arxiv.org/abs/2405.15793) nghiên cứu ảnh hưởng của giao diện thao tác tới khả năng giải bài lập trình.
+
+- `run_python(code)` — thử gom xử lý nhiều file trên D3, đếm lỗi cú pháp shell và số lượt trước khi có CSV.
+- `read_pdf(path)` — thử trên D1, kiểm tra model có áp dụng đúng quy định tính doanh thu.
+- `http_request(method, url, data)` — thử đọc hộp thư trên D5, đo số lần gặp lại cùng trang lỗi. Chỉ dùng đích được đề cho phép và giữ cookie trong container.
+
+### V2a.4 · Lập kế hoạch và theo dõi việc còn thiếu
+
+Một agent giữ danh sách ngắn gồm dữ liệu cần đọc, điều kiện được phép thay đổi và đầu ra cần kiểm tra. Cập nhật sau mỗi kết quả tool. Thử trên D6 và một bài đã đạt trọn điểm. Đối chiếu trạng thái trước và sau khi thao tác. Tham khảo [Plan-and-Solve](https://arxiv.org/abs/2305.04091) về chia nhỏ bài toán và [ReAct](https://arxiv.org/abs/2210.03629) về điều chỉnh hành động theo quan sát.
+
+**Mục tiêu trước V2b** — đạt trọn điểm 4–5/6 bài mẫu với chi phí hợp lý và không thay đổi dữ liệu ngoài yêu cầu. Đây là mục tiêu nội bộ của đội. Hiệu quả của từng hướng trên Track 2 cần được đo riêng.
 
 ### V2b · Một giao diện điều khiển cho hai loại desktop
 
