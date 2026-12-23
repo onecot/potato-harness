@@ -16,7 +16,8 @@
 - [V2a.3.2 · Ghi kết quả sớm](#ghi-kết-quả-sớm-ở-v2a32) (commit `a4e2d90`) — Potato theo dõi các file đề yêu cầu, nhắc model ghi đủ kết quả rồi đọc lại để kiểm tra.
 - [V2a.4 · Lập kế hoạch](#lập-kế-hoạch-ở-v2a4) (commit `6cf6e8a`) — Model cập nhật danh sách việc còn thiếu ngay khi gọi tool. Potato gửi lại bản mới nhất kèm kết quả thực thi.
 - [V2b · Điều khiển desktop](#điều-khiển-desktop-ở-v2b) (commit `926e2b2`) — X11 có năm tool. Desktop HTTP hỗ trợ chụp ảnh và lưu báo cáo. Chưa bật thao tác thay đổi màn hình qua HTTP.
-- [V2b.1 · Xử lý lỗi desktop](#xử-lý-lỗi-desktop-ở-v2b1) — Bỏ qua dữ liệu thừa khi chụp ảnh và phát hiện sớm thao tác lặp cùng một lỗi.
+- [V2b.1 · Xử lý lỗi desktop](#xử-lý-lỗi-desktop-ở-v2b1) (commit `4c8cb4c`) — Bỏ qua dữ liệu thừa khi chụp ảnh và phát hiện sớm thao tác lặp cùng một lỗi.
+- [V2b.2 · Thao tác qua HTTP](#thao-tác-qua-http-ở-v2b2) — Kích hoạt click, nhập văn bản nhiều dòng, nhấn phím và cuộn đúng vùng.
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -219,12 +220,35 @@ Ví dụ, ảnh trả về ghi `frame_id=3, 1280x800 pixels`. Để bấm vào �
 
 Potato giữ kích thước ảnh gốc. Sau mỗi thao tác, model nhận ảnh mới và mã mới. Nếu mất phản hồi, Potato bỏ mã cũ và yêu cầu chụp lại, tránh tự bấm lần hai. Có thể dùng `type_text` cho một dòng chữ, `press_key` cho phím đặc biệt và `scroll` cho 1–10 nấc cuộn.
 
-**Giới hạn HTTP** — tài liệu đi kèm chưa nêu tên trường JSON, cách mã hóa phím và đơn vị cuộn của `/v1/action`. Hiện `VERIFIED_ACTIONS` để trống. Chỉ đăng ký từng phép chuyển đổi sau khi xác minh với API của BTC. Các tên trường trong [test giả lập](tests/test_desktop.py) chỉ dùng để kiểm tra cách chuyển đổi.
+**Giới hạn ban đầu** — V2b và V2b.1 chỉ cho quan sát desktop HTTP và lưu báo cáo vì tài liệu đi kèm chưa nêu tên trường JSON, cách mã hóa phím và đơn vị cuộn của `/v1/action`. V2b.2 mở các lệnh đã [kiểm chứng trên biểu mẫu thử](RESEARCH_V2B.md).
 
 ### Xử lý lỗi desktop ở V2b.1
 
 V Swift từng gửi `frame_id` và `native_image_bytes` khi gọi `screenshot()`. [Desktop.run](kit/potato/desktop.py) luôn chụp toàn màn hình với `{}`, bỏ qua các trường này. Lời gọi gốc vẫn nằm trong `trajectory.json`. Các thao tác click, nhập chữ, nhấn phím và cuộn vẫn phải có đúng tham số hợp lệ.
 
 Potato đếm lỗi liên tiếp của năm tool màn hình. Nếu cùng tool trả cùng thông báo lỗi hai lần liên tiếp, [agent](kit/potato/agent.py) nhắc model sửa tham số hoặc đổi cách làm. Lần thứ ba, agent dừng với `stop_reason=repeated_desktop_error`. Đổi tool, đổi lỗi hoặc nhận ảnh thành công sẽ ngắt chuỗi lỗi. Xem `extra.consecutive_desktop_errors` ở từng bước trong log.
+
+### Thao tác qua HTTP ở V2b.2
+
+Model dùng cùng tên tool trên X11 và HTTP. [Desktop](kit/potato/desktop.py) kiểm tra tham số trước khi [lớp HTTP](kit/potato/desktop_http.py) tạo JSON cho `POST /v1/action`. Ví dụ với khung hình số 3 còn hiệu lực, model gửi lệnh cuộn lên hai nấc.
+
+```json
+{"frame_id":3,"x":640,"y":560,"direction":"up","steps":2}
+```
+
+Potato kiểm tra điểm nằm trong ảnh rồi gửi lệnh dưới đây. Mã ảnh chỉ dùng bên trong Potato.
+
+```json
+{"type":"scroll","x":640,"y":560,"dy":-2}
+```
+
+| Tool | HTTP | X11 |
+|---|---|---|
+| `click(frame_id, x, y)` | Click trái theo pixel | Di chuyển tới điểm rồi bấm nút 1 |
+| `scroll(frame_id, x, y, direction, steps)` | `dy` dương cuộn xuống, âm cuộn lên | Di chuyển tới điểm rồi cuộn bằng nút 5 hoặc 4 |
+| `type_text(text)` | Tối đa 2.000 ký tự, cho phép xuống dòng bằng LF | Một dòng, tối đa 1.000 ký tự |
+| `press_key(key)` | `Tab`, `Enter`, `Ctrl+A`. Phím tắt gửi thành `["ctrl","a"]` | Các phím đã khai báo trong `KEYS` |
+
+Cả hai môi trường yêu cầu **điểm cuộn trên ảnh mới nhất** từ V2b.2. Lệnh cuộn cũ chỉ có hướng và số nấc sẽ bị từ chối. HTTP phải trả mã 2xx và `ok=true` trước khi Potato chụp ảnh tiếp. Nếu mất phản hồi, Potato yêu cầu quan sát lại trước khi thử tiếp. Model vẫn cần kiểm tra nội dung hiển thị vì lệnh hợp lệ có thể bấm nhầm mục tiêu.
 
 Trong `kit/`, Git chỉ theo dõi phần mã của đội ở `potato/`. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.

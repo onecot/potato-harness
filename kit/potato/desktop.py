@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from harbor.environments.base import BaseEnvironment
 
-from .desktop_http import MAX_SCREEN_BYTES, HttpDesktop
+from .desktop_http import HTTP_KEYS, MAX_SCREEN_BYTES, HttpDesktop
 
 KEYS = {
     "Enter": "Return",
@@ -29,15 +29,16 @@ KEYS = {
     "Ctrl+A": "ctrl+a",
     "Shift+Tab": "shift+Tab",
 }
+POINT = {
+    "frame_id": {"type": "integer", "minimum": 1},
+    "x": {"type": "integer", "minimum": 0},
+    "y": {"type": "integer", "minimum": 0},
+}
 ACTIONS = {
     "screenshot": ("Capture the screen. No input needed. Returns an image and frame_id.", {}),
     "click": (
         "Left click in the latest screenshot. Use integer pixels from its top left.",
-        {
-            "frame_id": {"type": "integer", "minimum": 1},
-            "x": {"type": "integer", "minimum": 0},
-            "y": {"type": "integer", "minimum": 0},
-        },
+        POINT,
     ),
     "type_text": (
         "Type one line of literal text into the focused field. Check accents afterwards.",
@@ -48,8 +49,9 @@ ACTIONS = {
         {"key": {"type": "string", "enum": list(KEYS)}},
     ),
     "scroll": (
-        "Scroll at the current pointer in wheel steps.",
+        "Scroll at a point inside the target panel on the latest screenshot, in wheel steps.",
         {
+            **POINT,
             "direction": {"type": "string", "enum": ["up", "down"]},
             "steps": {"type": "integer", "minimum": 1, "maximum": 10},
         },
@@ -101,15 +103,26 @@ class X11:
             cmd = ["key", "--clearmodifiers", KEYS[args["key"]]]
         elif name == "scroll":
             button = "4" if args["direction"] == "up" else "5"
-            cmd = ["click", "--repeat", str(args["steps"]), "--delay", "100", button]
+            cmd = [
+                "mousemove",
+                str(args["x"]),
+                str(args["y"]),
+                "click",
+                "--repeat",
+                str(args["steps"]),
+                "--delay",
+                "100",
+                button,
+            ]
         else:
             raise ValueError("Unsupported X11 action")
         return "DISPLAY=:99 LC_ALL=C.UTF-8 " + shlex.join(["xdotool", *cmd])
 
 
-def argument_error(name: str, args: dict, frame: Frame | None) -> str | None:
+def argument_error(
+    name: str, args: dict, frame: Frame | None, fields: dict, *, multiline: bool
+) -> str | None:
     """Reject invalid or stale actions before any command reaches a desktop."""
-    fields = ACTIONS[name][1]
     if args.keys() != fields.keys():
         return f"Expected arguments: {', '.join(fields) or 'none'}."
     for key, field in fields.items():
@@ -123,11 +136,13 @@ def argument_error(name: str, args: dict, frame: Frame | None) -> str | None:
             return f"Unsupported {key}."
     if name == "type_text":
         text = args["text"]
-        if not 1 <= len(text) <= fields["text"]["maxLength"] or not text.isprintable():
-            return "Use printable text on one line. Use press_key for special keys."
+        if not text or any(not c.isprintable() and not (multiline and c == "\n") for c in text):
+            return "Use printable text. Use press_key for special keys."
+        if len(text) > fields["text"]["maxLength"]:
+            return f"Expected at most {fields['text']['maxLength']} characters."
     if name != "screenshot" and frame is None:
         return "Call screenshot first."
-    if name == "click":
+    if name in ("click", "scroll"):
         if args["frame_id"] != frame.frame_id:
             return "Stale frame. Use the latest screenshot."
         if args["x"] >= frame.width or args["y"] >= frame.height:
@@ -180,6 +195,16 @@ if json.loads(target.read_bytes()) != json.loads(sys.argv[1]):
 class Desktop:
     def __init__(self, backend: X11 | HttpDesktop, *, report: bool = False):
         self.backend = backend
+        self.specs = ACTIONS.copy()
+        if backend.name == "http":
+            self.specs["press_key"] = (
+                "Press one supported key or shortcut.",
+                {"key": {"type": "string", "enum": list(HTTP_KEYS)}},
+            )
+            self.specs["type_text"] = (
+                "Type literal text into the focused field. Newlines allowed for multiline fields.",
+                {"text": {"type": "string", "minLength": 1, "maxLength": 2000}},
+            )
         self.frame: Frame | None = None
         self.sequence = 0
         self.actions = backend.actions + (("save_report",) if report else ())
@@ -198,7 +223,7 @@ class Desktop:
         return self.error_count
 
     def definitions(self) -> list[dict]:
-        tools = [definition(name, *ACTIONS[name]) for name in self.backend.actions]
+        tools = [definition(name, *self.specs[name]) for name in self.backend.actions]
         if "save_report" in self.actions:
             tools.append(
                 definition(
@@ -231,7 +256,9 @@ class Desktop:
         # full-screen and never passes any model-supplied arguments to the backend.
         if name == "screenshot":
             args = {}
-        if error := argument_error(name, args, self.frame):
+        if error := argument_error(
+            name, args, self.frame, self.specs[name][1], multiline=self.backend.name == "http"
+        ):
             return error
         try:
             capture = self.backend.command("screenshot", {})

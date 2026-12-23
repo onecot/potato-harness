@@ -6,13 +6,25 @@ from collections.abc import Callable, Mapping
 
 MAX_SCREEN_BYTES = 4 * 1024 * 1024
 Encoder = Callable[[dict], dict]
-# Only add encoders here after verifying the service's field names, units and key names.
-# The public instructions name actions, but do not define their request bodies.
-VERIFIED_ACTIONS: dict[str, Encoder] = {}
+# Verified on the public desktop image with a synthetic form (RESEARCH_V2B.md).
+HTTP_KEYS = {"Tab": ["Tab"], "Enter": ["Enter"], "Ctrl+A": ["ctrl", "a"]}
+
+
+def scroll_payload(args: dict) -> dict:
+    sign = {"up": -1, "down": 1}[args["direction"]]
+    return {"type": "scroll", "x": args["x"], "y": args["y"], "dy": sign * args["steps"]}
+
+
+VERIFIED_ACTIONS: dict[str, Encoder] = {
+    "click": lambda a: {"type": "click", "x": a["x"], "y": a["y"]},
+    "type_text": lambda a: {"type": "type", "text": a["text"]},
+    "press_key": lambda a: {"type": "key", "keys": HTTP_KEYS[a["key"]]},
+    "scroll": scroll_payload,
+}
 
 # Executed by the container's isolated interpreter. No redirects, proxy or raw response logs.
 _REQUEST = """
-import base64, http.client, pathlib, sys
+import base64, http.client, json, pathlib, sys
 try:
     token = pathlib.Path('/app/.gui_token').read_text().strip()
     if not token:
@@ -30,6 +42,8 @@ try:
     if len(sys.argv) == 2:
         data = response.read(int(sys.argv[1]) + 1)
         print(base64.b64encode(data).decode('ascii'))
+    elif json.loads(response.read(4096)).get("ok") is not True:
+        sys.exit(1)
     client.close()
 except Exception:
     sys.exit(1)

@@ -70,7 +70,8 @@ class DesktopToolTest(IsolatedAsyncioTestCase):
         desktop = desktop_for("http://gui.local:8000 /app/.gui_token /app/output/answer.json")
         tools = tool_definitions(False, desktop)
         self.assertEqual(
-            [item["function"]["name"] for item in tools], ["screenshot", "save_report", "finish"]
+            [item["function"]["name"] for item in tools],
+            ["screenshot", "click", "type_text", "press_key", "scroll", "save_report", "finish"],
         )
         for name in ("run_shell", "run_python", "read_pdf", "view_image"):
             with self.assertRaises(ValueError):
@@ -120,7 +121,7 @@ class DesktopToolTest(IsolatedAsyncioTestCase):
 class HttpTransportTest(TestCase):
     """Run the small HTTP adapter script against an in-memory fake server only."""
 
-    def run_request(self, name, args, status=200):
+    def run_request(self, name, args, status=200, body=b'{"ok":true,"step":1}'):
         import io
         import shlex
         from contextlib import redirect_stdout
@@ -128,7 +129,7 @@ class HttpTransportTest(TestCase):
 
         from potato.desktop_http import HttpDesktop
 
-        backend = HttpDesktop({"type_text": lambda a: {"mock_text": a["text"]}})
+        backend = HttpDesktop()
         argv = shlex.split(backend.command(name, args))
         output = io.StringIO()
         with (
@@ -140,7 +141,7 @@ class HttpTransportTest(TestCase):
             client = connection.return_value
             reply = client.getresponse.return_value
             reply.status = status
-            reply.read.return_value = base64.b64decode(PNG)
+            reply.read.return_value = base64.b64decode(PNG) if name == "screenshot" else body
             exec(argv[3], {})  # noqa: S102
             connection.assert_called_once_with("gui.local", 8000, timeout=10)
             self.assertEqual(client.request.call_count, 1)
@@ -153,8 +154,13 @@ class HttpTransportTest(TestCase):
         self.assertEqual(output, PNG)
         request, output = self.run_request("type_text", {"text": "Đã duyệt"})
         self.assertEqual(request.args[:2], ("POST", "/v1/action"))
-        self.assertEqual(json.loads(request.args[2]), {"mock_text": "Đã duyệt"})
+        self.assertEqual(json.loads(request.args[2]), {"type": "type", "text": "Đã duyệt"})
         self.assertEqual(output, "")
+
+    def test_post_needs_positive_acknowledgement_even_on_http_200(self):
+        for body in (b'{"ok":false}', b'{"ok":"true"}', b"{}", b"not json"):
+            with self.subTest(body=body), self.assertRaises(SystemExit):
+                self.run_request("click", {"x": 10, "y": 20}, body=body)
 
     def test_no_redirect_to_another_host(self):
         with self.assertRaises(SystemExit):

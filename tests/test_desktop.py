@@ -48,10 +48,23 @@ class X11CommandTest(TestCase):
                 )
         for direction, steps, button in [("up", 2, "4"), ("down", 10, "5")]:
             with self.subTest(direction=direction):
-                command = X11().command("scroll", {"direction": direction, "steps": steps})
+                command = X11().command(
+                    "scroll", {"x": 12, "y": 34, "direction": direction, "steps": steps}
+                )
                 self.assertEqual(
                     shlex.split(command[len(PREFIX) :]),
-                    ["xdotool", "click", "--repeat", str(steps), "--delay", "100", button],
+                    [
+                        "xdotool",
+                        "mousemove",
+                        "12",
+                        "34",
+                        "click",
+                        "--repeat",
+                        str(steps),
+                        "--delay",
+                        "100",
+                        button,
+                    ],
                 )
         with self.assertRaises(ValueError):
             X11().command("double_click", {})
@@ -126,11 +139,15 @@ class X11DesktopTest(IsolatedAsyncioTestCase):
         action = env.exec.await_args.args[0].split(" && ")[0].removesuffix(" >/dev/null")
         self.assertEqual(action, X11().command("press_key", {"key": "Ctrl+A"}))
 
-        image = await desktop.run("scroll", {"direction": "down", "steps": 4}, env, 15)
+        image = await desktop.run(
+            "scroll", {"frame_id": 4, "x": 30, "y": 40, "direction": "down", "steps": 4}, env, 15
+        )
         self.assertEqual(image, png(324, 204))
         self.assertEqual(desktop.frame, Frame(5, 324, 204))
         action = env.exec.await_args.args[0].split(" && ")[0].removesuffix(" >/dev/null")
-        self.assertEqual(action, X11().command("scroll", {"direction": "down", "steps": 4}))
+        self.assertEqual(
+            action, X11().command("scroll", {"x": 30, "y": 40, "direction": "down", "steps": 4})
+        )
         self.assertEqual(env.exec.await_count, 5)
 
     async def test_rejects_stale_out_of_bounds_invalid_and_unsupported(self):
@@ -150,6 +167,16 @@ class X11DesktopTest(IsolatedAsyncioTestCase):
             ("click", {"frame_id": 2, "x": 101, "y": 0}, "Coordinates outside"),
             ("click", {"frame_id": 2, "x": 0, "y": 81}, "Coordinates outside"),
             ("click", {"frame_id": 2, "x": 0, "y": 0, "extra": 1}, "Expected arguments"),
+            (
+                "scroll",
+                {"frame_id": 1, "x": 0, "y": 0, "direction": "down", "steps": 1},
+                "Stale frame",
+            ),
+            (
+                "scroll",
+                {"frame_id": 2, "x": 101, "y": 0, "direction": "down", "steps": 1},
+                "Coordinates outside",
+            ),
             ("press_key", {"key": "Nope"}, "Unsupported key"),
             ("type_text", {"text": "a\nb"}, "Use printable text"),
             ("type_text", {"text": ""}, "Use printable text"),
@@ -183,7 +210,7 @@ class X11DesktopTest(IsolatedAsyncioTestCase):
 
 class HttpDesktopTest(IsolatedAsyncioTestCase):
     async def test_disabled_actions_and_missing_support(self):
-        http = HttpDesktop()
+        http = HttpDesktop({})
         self.assertEqual(http.actions, ("screenshot",))
         desktop = Desktop(http)
         self.assertEqual(desktop.actions, ("screenshot",))
@@ -224,7 +251,11 @@ class HttpDesktopTest(IsolatedAsyncioTestCase):
             ("click", {"frame_id": 1, "x": 5, "y": 6}, {"col": 5, "row": 6}),
             ("type_text", {"text": "Nhà cung cấp"}, {"literal": "Nhà cung cấp"}),
             ("press_key", {"key": "Enter"}, {"code": "RETURN"}),
-            ("scroll", {"direction": "up", "steps": 2}, {"delta": -2}),
+            (
+                "scroll",
+                {"frame_id": 4, "x": 1, "y": 2, "direction": "up", "steps": 2},
+                {"delta": -2},
+            ),
         ):
             image = await desktop.run(name, args, env, 9)
             self.assertEqual(image, png(200, 100))
@@ -240,7 +271,7 @@ class HttpDesktopTest(IsolatedAsyncioTestCase):
         self.assertIn("save_report", desktop.actions)
         self.assertEqual(
             [tool["function"]["name"] for tool in desktop.definitions()],
-            ["screenshot", "save_report"],
+            ["screenshot", "click", "type_text", "press_key", "scroll", "save_report"],
         )
         env = AsyncMock()
         report = {"ok": True, "label": "đầu ra"}
@@ -311,7 +342,9 @@ class DesktopForTest(TestCase):
         base = "Open http://gui.local:8000/ with /app/.gui_token."
         desktop = desktop_for(base)
         self.assertIsInstance(desktop.backend, HttpDesktop)
-        self.assertEqual(desktop.actions, ("screenshot",))
+        self.assertEqual(
+            desktop.actions, ("screenshot", "click", "type_text", "press_key", "scroll")
+        )
         self.assertNotIn("save_report", desktop.actions)
         desktop = desktop_for(base + " Save `/app/output/answer.json`.")
         self.assertIn("save_report", desktop.actions)

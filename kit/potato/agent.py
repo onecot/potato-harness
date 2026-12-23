@@ -1,4 +1,4 @@
-"""Potato V2b.1: a shell, Python, vision and desktop agent for Harbor."""
+"""Potato V2b.2: a shell, Python, vision and desktop agent for Harbor."""
 
 import asyncio
 import os
@@ -180,7 +180,7 @@ class Potato(BaseAgent):
         return "Potato"
 
     def version(self) -> str:
-        return "2b.1"
+        return "2b.2"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -206,10 +206,11 @@ class Potato(BaseAgent):
                     "calculations and requested files. After running code take a new screenshot "
                     "before continuing on the desktop."
                 )
-            elif "click" not in desktop.actions:
+            else:
                 prompt += (
-                    "\nDesktop is read-only. If a required interaction is unavailable, "
-                    "finish with the limitation. Do not claim completion or invent a report."
+                    "\nClick only in the requested application. For scroll, point inside the target "
+                    "panel and use the latest frame_id. For a requested JSON report, use "
+                    "save_report with a complete report object after checking the app state."
                 )
         tools = tool_definitions(self.options.planning, desktop)
         if self.options.planning:

@@ -259,9 +259,11 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 ### V2b · Một giao diện điều khiển cho hai loại desktop
 
+**Mục tiêu** — Potato tự thao tác trên cả X11 và HTTP, nhận ra khi thao tác không đạt mục đích và biết sửa sai. V2b kiểm tra tác dụng của từng thao tác GUI. V3 kiểm tra toàn bộ yêu cầu của đề trước khi gọi `finish`, kể cả với file, terminal và API.
+
 **Trạng thái** — đã viết [giao diện chung và lớp X11](kit/potato/desktop.py), [lớp HTTP](kit/potato/desktop_http.py) và [tích hợp tool](kit/potato/tools.py). Kiểm tra tĩnh phân loại đúng 23 đề GUI, 77 đề Public còn lại và 6 đề mẫu giữ bộ tool cũ.
 
-**Giới hạn hiện tại** — X11 có đủ năm thao tác bên dưới. Với HTTP, Potato chỉ công bố `screenshot`, `save_report` nếu cần báo cáo và `finish`. Lớp HTTP đã có đường gửi POST và nhận hàm chuyển đổi riêng cho từng thao tác. Chưa có đặc tả đủ để đăng ký chuyển đổi thật. Bốn đề D5 chỉ nêu địa chỉ dịch vụ và đường dẫn token. Đội tạm dùng quy ước chụp ảnh của D1 và D6 trên cùng dịch vụ. Cần xác minh giả định này khi thử thật.
+**Giới hạn ở V2b và V2b.1** — X11 có đủ năm thao tác bên dưới. Với HTTP, Potato chỉ công bố `screenshot`, `save_report` nếu cần báo cáo và `finish`. Đội đã xác minh giao thức trên desktop thử trước khi bật các thao tác HTTP trong V2b.2.
 
 Trong bộ Public-100, 12 đề dùng màn hình X11 và 11 đề dùng dịch vụ desktop qua HTTP. Trong 23 đề này, 15 đề còn yêu cầu báo cáo `answer.json`, 8 đề lưu trực tiếp trong ứng dụng. Giữ tool GUI ngoài danh sách khi task không cần. Chọn cách điều khiển theo môi trường mà đề cho phép.
 
@@ -274,9 +276,9 @@ Trong bộ Public-100, 12 đề dùng màn hình X11 và 11 đề dùng dịch v
 | `screenshot()` | Trả ảnh, kích thước thực và mã khung hình | X11 thường 1280×800, HTTP 1280×720. Khi thu nhỏ hoặc cắt ảnh, lưu tỷ lệ và độ lệch để đổi ngược tọa độ. |
 | `click(frame_id, x, y)` | Click trái, tọa độ pixel của ảnh model thấy, gốc trên trái | X11 di chuyển rồi click, HTTP gửi một action. Từ chối tọa độ ngoài ảnh hoặc khung cũ, yêu cầu chụp lại. |
 | `type_text(text)`, `press_key(key)` | Tách văn bản Unicode khỏi phím đặc biệt | Ánh xạ Enter, Tab và phím tắt riêng. Kiểm tra tiếng Việt có dấu sau nhập. Không tự bỏ dấu hoặc ghép văn bản thô vào lệnh shell. |
-| `scroll(direction, steps)` | Hướng lên hoặc xuống, số nấc nguyên dương | Đổi sang nút cuộn X11 hoặc đơn vị thực của API. Kiểm tra vị trí sau cuộn thay vì giả định hai màn hình dịch cùng số pixel. |
+| `scroll(frame_id, x, y, direction, steps)` | Chọn vùng cuộn trên khung mới nhất, hướng lên hoặc xuống, số nấc nguyên dương | Đổi sang nút cuộn X11 hoặc đơn vị thực của API. Kiểm tra vị trí sau cuộn thay vì giả định hai màn hình dịch cùng số pixel. |
 
-**Điều kiện qua mốc** — chạy cùng kịch bản chụp → click → nhập tiếng Việt → kiểm tra trên hai môi trường thử phù hợp. Thử thêm khung cũ, sai tọa độ và thao tác không hỗ trợ. Nếu không thể chuyển đổi chính xác, trả lỗi rõ ràng và không gửi hành động. Nếu mất phản hồi sau khi bấm duyệt, đọc lại trạng thái trước khi quyết định thử lại. Chỉ thêm kéo thả hoặc double click khi có nhu cầu. Public không chấm điểm local.
+**Kiểm tra lớp điều khiển** — chạy cùng kịch bản chụp → click → nhập tiếng Việt → kiểm tra trên hai môi trường thử phù hợp. Thử thêm khung cũ, sai tọa độ và thao tác không hỗ trợ. Nếu không thể chuyển đổi chính xác, trả lỗi rõ ràng và không gửi hành động. Nếu mất phản hồi sau khi bấm duyệt, đọc lại trạng thái trước khi quyết định thử lại. Chỉ thêm kéo thả hoặc double click khi có nhu cầu. Public không chấm điểm local.
 
 **Nghiên cứu** — [Agent S3, bảng 1](https://arxiv.org/html/2510.02250v2) kết hợp code và GUI. Trên OSWorld 100 bước, Agent S3 đạt trung bình 62,6% với GPT-5. Mức SOTA 72,6% tác giả báo cáo dùng BJudge chọn giữa 10 lượt với hai model. Chỉ mượn cách phối hợp code và GUI. `kit/README.md` yêu cầu mỗi task Public một lượt trong batch.
 
@@ -304,6 +306,46 @@ Trong bộ Public-100, 12 đề dùng màn hình X11 và 11 đề dùng dịch v
 **D4** — lượt 2 click `(873, 731)` trúng nút lưu trong khi ô đầu nằm quanh `(1128, 636)`. Vị trí này hợp lệ về kích thước ảnh nhưng sai mục tiêu. Ô đầu có sẵn con trỏ nên nhận cả tỷ suất lẫn số hiệu báo cáo. Dòng “Đã lưu đáp án” chỉ xác nhận việc lưu. Cần kiểm tra từng ô trước khi lưu, thử dùng Tab để chuyển ô và đối chiếu vị trí con trỏ trên ảnh mới.
 
 **D1** — đã lấy được ảnh HTTP 1280×720. Các thao tác thay đổi trạng thái vẫn tắt. Mỗi lần chụp đều thành công nên bộ đếm lỗi không tăng. Cần phân biệt lỗi tool với việc gọi tool thành công nhiều lần mà không tiến triển. Khi bài cần thao tác chưa hỗ trợ, ưu tiên dừng sớm và báo rõ giới hạn.
+
+### V2b.2 · Điều khiển desktop HTTP
+
+**Cơ sở** — cả 11 đề GUI qua HTTP dùng cùng image desktop. [Thử nghiệm với biểu mẫu giả](RESEARCH_V2B.md) đã xác nhận tác dụng của click, gõ chữ có dấu và xuống dòng, nhấn Tab, Enter, Ctrl+A và cuộn hai hướng.
+
+**Thay đổi** — [bật các thao tác đã kiểm chứng](README.md#thao-tác-qua-http-ở-v2b2). Cả X11 và HTTP dùng `scroll(frame_id, x, y, direction, steps)` để xác định đúng vùng cuộn. Chỉ gửi thao tác khi mã khung và tọa độ hợp lệ. Sau khi nhận phản hồi thành công, Potato chụp ảnh mới để model kiểm tra. Không tự gửi lại lệnh khi mất phản hồi.
+
+**Cách đo** — chạy lại D1 HTTP và D4 X11, mỗi bài một lượt với V Swift bật thinking, giới hạn 20 lượt, tắt `planning`, `python_state` và `early_output`. D1 kiểm tra khả năng tương tác với ứng dụng và lưu báo cáo. D4 kiểm tra các thao tác X11 sau khi thay đổi tham số cuộn. Đối chiếu ảnh, hành động và kết quả đã lưu vì hai bài Public không có điểm chấm local.
+
+**Thử adapter độc lập** — chạy chính `Desktop(HttpDesktop())` với biểu mẫu giả trên image desktop của BTC, thay lớp vận chuyển `environment.exec` bằng lệnh chạy trong container thử. Cả 11 lần gọi đều trả ảnh PNG 1280×720. Đã kiểm tra click, nhập tiếng Việt hai dòng, chọn và thay toàn bộ bằng Ctrl+A, xuống dòng bằng Enter, cuộn xuống hai nấc rồi lên một nấc. Trang nhận Tab nhưng tiêu điểm chuyển lên thanh trình duyệt, nên cần xem lại ô đang được chọn trước khi gõ. Kịch bản này dùng lệnh định sẵn và không đo khả năng chọn tọa độ của model.
+
+**Kết quả V2b.2** — cả hai bài chưa hoàn thành. Không có thay đổi trong cơ sở dữ liệu của hai ứng dụng.
+
+| Bài | Job | Lượt model trả lời | Token ghi nhận | Lý do dừng |
+|---|---|---:|---:|---|
+| D1 HTTP | `v2b2-http-d1` | 5 | 18.212 | `APITimeoutError` khi gọi model |
+| D4 X11 | `v2b2-x11-d4` | 20 | 125.075 | `turn_limit` |
+
+- **D1** — API nhận cả 4 lần click và Potato lấy được ảnh sau mỗi lần. Ảnh cuối vẫn ở danh sách phiếu chi. Chưa lưu báo cáo. Do lần gọi model tiếp theo hết thời gian, chưa thể kết luận bản này tiết kiệm token hơn V2b.1.
+- **D4** — Python tính đúng 51,52%. Potato gõ nối số hiệu `BC-518/TK` vào ô tỷ suất, để trống hai ô còn lại và chưa lưu. Hai lần click bị chặn vì ảnh hết hiệu lực sau khi chạy Python và vì tọa độ nằm ngoài ảnh.
+
+### Lộ trình còn lại của V2b
+
+Các bước sau là [đề xuất cần kiểm chứng](RESEARCH_V2B.md#v2b3). Thử từng thay đổi riêng với cùng model và ngân sách để đo hiệu quả.
+
+| Phiên bản | Thay đổi dự kiến | Dấu hiệu cần đo |
+|---|---|---|
+| V2b.3 | Chỉ ra vùng thay đổi giữa hai ảnh để model kiểm tra tác dụng của thao tác vừa thực hiện | Phát hiện và sửa được lỗi gõ nhầm ô trên D4 |
+| V2b.3.1 | Nhắc đổi cách khi thao tác lặp mà giao diện không tiến triển | Giảm click vô ích trên D1, tránh cảnh báo nhầm khi trang đang tải |
+| V2b.4 | Nếu vẫn click sai, thử phóng to vùng cần chọn hoặc gắn ID cho phần tử | Tăng số lần chọn đúng ô trên cả bố cục mới, theo dõi số lượt và token |
+
+### Điều kiện chuyển sang V3
+
+Đội dùng hai bài đại diện để kiểm tra Potato tự làm trọn quy trình qua GUI. Vì Public không có bộ chấm local, đối chiếu ảnh, log thao tác và dữ liệu thực tế sau khi lưu.
+
+- **D4 · X11** — đọc báo cáo, tính đúng tỷ suất, điền đúng cả ba ô và lưu đáp án.
+- **D1 · HTTP** — tìm và đọc quy chế, xử lý đúng các phiếu được yêu cầu, lưu báo cáo khớp với trạng thái phiếu.
+- **Cả hai bài** — dùng chung harness, không gắn sẵn tọa độ hoặc đáp án theo đề, không thay đổi dữ liệu ngoài yêu cầu.
+
+Đây là tiêu chí nội bộ. Khi đạt các tiêu chí trên, có thể sang V3 mà không cần triển khai hết các hướng thử nghiệm hoặc giải đủ 100 bài Public.
 
 ## V3 · Chứng minh đã hoàn thành trước khi dừng
 
