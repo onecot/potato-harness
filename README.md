@@ -11,7 +11,8 @@
 - **V2a** (commit `f54f367`) — Potato dùng `view_image` để đọc hóa đơn D4 và ghi đúng ba trường vào CSV. [Xem cách ảnh đi từ container đến model](#đọc-ảnh-qua-bài-d4).
 - **V2a.1** (commit `a0ce7dd`) — Potato nhắc model gom việc vào script, theo dõi số lượt còn lại và rút gọn kết quả cũ. Hai lần thử chưa vượt mốc V2a. [Kết quả sáu bài mẫu](ROADMAP.md#v2a1--quản-lý-lượt-và-lịch-sử).
 - [V2a.2 · Chọn model và ngân sách](ROADMAP.md#v2a2--chọn-model-và-ngân-sách) (commit `d8dd4a6`) — thử V Pro, bật thinking hoặc tăng số lượt mà vẫn dùng cùng prompt và tool.
-- [V2a.3 · Đọc PDF](#đọc-pdf-ở-v2a3) — model đọc văn bản theo từng phần và có thể dùng bản đầy đủ trong script Python.
+- [V2a.3 · Đọc PDF](#đọc-pdf-ở-v2a3) (commit `79b5ab1`) — model đọc văn bản theo từng phần và có thể dùng bản đầy đủ trong script Python.
+- [V2a.3.1 · Giữ trạng thái Python](#giữ-trạng-thái-python-ở-v2a31) — các lần gọi `run_python` trong một bài dùng chung biến, hàm và thư viện đã import.
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -32,7 +33,7 @@ Oracle chạy lời giải mẫu. Để thử agent có sẵn của Harbor, thay
 
 ## Chạy Potato
 
-Từ `kit/` với môi trường trên đã kích hoạt, chạy test giả lập trước. Các test này không dùng Docker hay quota của đội.
+Từ `kit/` với môi trường trên đã kích hoạt, chạy test ngoại tuyến trước. Các test này không dùng Docker hay quota của đội. Trên macOS và Linux, test phiên Python chạy các đoạn mã cố định trong thư mục tạm.
 
 ```bash
 python -m unittest discover -s ../tests -v
@@ -59,7 +60,7 @@ Mở `jobs/<job>/<trial>/agent/trajectory.json`. Bước 1 và 2 là prompt hệ
 
 **Vì sao model biết cần cài thư viện?** Sau bước 4, Potato thêm hai tin nhắn vào `messages`. Tin `assistant` giữ nguyên lệnh model vừa yêu cầu. Tin `tool` chứa mã thoát, stdout và stderr. Cả hai dùng cùng ID cho lệnh đó. Khi nhận lại lịch sử ở bước 5, model thấy `ModuleNotFoundError` và tự chọn cách sửa.
 
-Mặc định Potato cho phép tối đa 20 lượt phản hồi của model, tính cả `finish`. Nếu gặp HTTP 429 hoặc timeout từ gateway, Potato có thể gửi lại request một lần trong cùng lượt. Mỗi lệnh chạy trong shell mới của cùng container. File và thư viện cài trong container vẫn còn ở lượt sau. Xem `extra.stop_reason` ở cấp ngoài cùng để biết vì sao vòng lặp dừng, rồi xem `verifier/checks.json` để biết điểm.
+Mặc định Potato cho phép tối đa 20 lượt phản hồi của model, tính cả `finish`. Nếu gặp HTTP 429 hoặc timeout từ gateway, Potato có thể gửi lại request một lần trong cùng lượt. Mỗi lần gọi `run_shell` mở một shell mới của cùng container. File và thư viện cài trong container vẫn còn ở lượt sau. Xem `extra.stop_reason` ở cấp ngoài cùng để biết vì sao vòng lặp dừng, rồi xem `verifier/checks.json` để biết điểm.
 
 ### Đọc ảnh qua bài D4
 
@@ -120,5 +121,34 @@ track2 run -p tasks/examples -n 1 -i 'd2.*' -i 'd3.*' \
 ```
 
 [Kết quả D2 và D3](ROADMAP.md#v2a3--giảm-số-thao-tác-để-dùng-tool) ghi riêng từng cấu hình và chi phí token.
+
+### Giữ trạng thái Python ở V2a.3.1
+
+Ví dụ hai lần gọi tool từ model trong cùng một task.
+
+```python
+run_python(code="prices = [100, 200]\ndef total(): return sum(prices)")
+run_python(code="prices.append(50)\nprint(total())")  # 350
+```
+
+1. Lần đầu, [PythonSession](kit/potato/python_session.py) dùng `environment.exec` khởi động một tiến trình Python trong container của task. Mỗi lần gọi gửi code qua một Unix socket cục bộ. Mọi đoạn code chạy với cùng một từ điển chứa các biến và hàm.
+2. Model dùng `print()` để nhận kết quả. [Tool](kit/potato/tools.py) trả `return_code`, `stdout`, `stderr` và ghi cùng kết quả vào trajectory. `run_shell` vẫn dùng được để cài thư viện hoặc xử lý file, nhưng shell không thấy các biến Python.
+3. Lỗi thông thường như `ValueError` trả traceback. Những thay đổi đã thực hiện trước khi lỗi vẫn có thể còn hiệu lực. Nếu tiến trình chết hoặc hết thời gian chạy code, Potato báo mất phiên. Lần gọi tiếp theo bắt đầu trống. Kiểm tra file hoặc trạng thái ứng dụng trước khi thử lại vì các thao tác trước đó có thể đã thành công.
+4. Cuối task, Potato yêu cầu tiến trình dừng và xóa socket. Mỗi task có phiên riêng. Dùng lại lệnh D2 và D3 ở trên để [so sánh kết quả](ROADMAP.md#v2a31--giữ-trạng-thái-python).
+
+#### Nhắc model về biến và hàm có sẵn
+
+Phiên Python luôn giữ trạng thái trong từng task. Cờ `--ak python_state=true` chỉ bật lời nhắc. Ví dụ sau khi tạo hàm `total` và danh sách `prices`, model sẽ thấy hai tên này trong `harness_note` ở lượt tiếp theo. Model có thể gọi ngay `print(total())`.
+
+Worker lấy tối đa 12 tên trong phiên hiện tại, ưu tiên hàm rồi đến `dict`, `list` và `set`. Lời nhắc chỉ liệt kê tên, bỏ qua module, tên bắt đầu bằng `_` và tên dài hơn 32 ký tự. Danh sách được cập nhật sau cả những lần chạy có lỗi Python. Khi mất phiên, danh sách được xóa. Trong trajectory, xem `agent.extra.python_state` và `extra.python_names` ở mỗi bước `run_python`.
+
+Lệnh sau chạy D3 ba lần liên tiếp từ `kit/` và dùng quota thật. Đổi `true` cuối dòng thành `false` để đo cùng bài khi tắt lời nhắc.
+
+```bash
+track2 run -p tasks/examples -i 'd3.*' -k 3 -n 1 \
+  --agent-import-path potato.agent:Potato \
+  --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true \
+  --ak max_turns=20 --ak python_state=true
+```
 
 Trong `kit/`, Git chỉ theo dõi phần mã của đội ở `potato/`. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.

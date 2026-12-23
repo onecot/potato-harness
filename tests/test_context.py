@@ -93,6 +93,18 @@ class ContextTest(TestCase):
         self.add_pair("OK")
         self.assertEqual(request_messages(self.history, 15)[-1]["content"], "OK")
 
+    def test_python_names_survive_a_shell_call_without_displacing_final_action(self):
+        self.add_pair('{"return_code": 0, "stdout": "ready"}')
+        self.add_pair('{"return_code": 0, "stdout": "installed"}')
+        before = deepcopy(self.history)
+        messages = request_messages(self.history, 1, ["convert", "lookup"])
+        note = json.loads(messages[-1]["content"])["harness_note"]
+        self.assertIn("convert, lookup", note)
+        self.assertIn("FINAL ACTION", note)
+        self.assertEqual(messages[:-1], request_messages(self.history, 1)[:-1])
+        self.assertEqual(self.history, before)
+        self.assertNotIn("lookup", str(request_messages(self.history, 1, [])))
+
     def test_image_reminder_keeps_image_and_call_id(self):
         self.add_pair([{"type": "image_url", "image_url": {"url": "photo"}}])
         last = request_messages(self.history, 2)[-1]

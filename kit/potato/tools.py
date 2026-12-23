@@ -7,7 +7,7 @@ import re
 import shlex
 from pathlib import Path
 
-from harbor.environments.base import BaseEnvironment
+from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.models.trajectories import (
     ContentPart,
     ImageSource,
@@ -15,6 +15,8 @@ from harbor.models.trajectories import (
     ToolCall,
 )
 from openai.types.chat import ChatCompletion
+
+from .python_session import PythonSession
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 PDF_CHARS = 8000
@@ -24,13 +26,30 @@ RUN_SHELL = {
     "function": {
         "name": "run_shell",
         "description": (
-            "Run a script in the task container. Batch related reads in one command. "
-            "For longer work use a heredoc to save a Python script in /tmp and run it."
+            "Run a fresh shell in the task container for commands and package installation. "
+            "Use run_python for Python code that needs to keep state."
         ),
         "parameters": {
             "type": "object",
             "properties": {"command": {"type": "string"}},
             "required": ["command"],
+            "additionalProperties": False,
+        },
+    },
+}
+RUN_PYTHON = {
+    "type": "function",
+    "function": {
+        "name": "run_python",
+        "description": (
+            "Run Python 3 in the same task container. Imports, variables and functions persist "
+            "across run_python calls. Send only new code. Use print() to see results. "
+            "If a cell raises, earlier assignments may still exist."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"code": {"type": "string"}},
+            "required": ["code"],
             "additionalProperties": False,
         },
     },
@@ -86,7 +105,7 @@ FINISH = {
         },
     },
 }
-TOOLS = [RUN_SHELL, VIEW_IMAGE, READ_PDF, FINISH]
+TOOLS = [RUN_SHELL, RUN_PYTHON, VIEW_IMAGE, READ_PDF, FINISH]
 
 
 def parse_call(response: ChatCompletion) -> ToolCall:
@@ -100,8 +119,8 @@ def parse_call(response: ChatCompletion) -> ToolCall:
         raise ValueError("Expected a function call with an ID")
     name = call.function.name
     args = json.loads(call.function.arguments)
-    if name in ("run_shell", "view_image", "read_pdf"):
-        key = "command" if name == "run_shell" else "path"
+    if name in ("run_shell", "run_python", "view_image", "read_pdf"):
+        key = {"run_shell": "command", "run_python": "code"}.get(name, "path")
         allowed = {key, "offset"} if name == "read_pdf" else {key}
         if not isinstance(args, dict) or key not in args or set(args) - allowed:
             raise ValueError(f"Invalid arguments for {name}")
@@ -216,11 +235,31 @@ python3 -c {shlex.quote(_PDF_WINDOW)} "$text" {offset} {PDF_CHARS}
     return payload
 
 
+def execution_feedback(result: ExecResult, *, document: bool = False) -> str:
+    """Apply the same output limits and redaction to both execution tools."""
+    payload = {
+        "return_code": result.return_code,
+        "stdout": shell_output(result.stdout, limit=4000 if document else 2000),
+        "stderr": shell_output(result.stderr),
+    }
+    if document and payload["stdout"]:
+        payload["source"] = "pdftotext"
+    return json.dumps(payload, ensure_ascii=False)
+
+
 async def execute_tool(
-    call: ToolCall, environment: BaseEnvironment, timeout_sec: int, logs_dir: Path, step_id: int
+    call: ToolCall,
+    environment: BaseEnvironment,
+    timeout_sec: int,
+    logs_dir: Path,
+    step_id: int,
+    python: PythonSession,
 ) -> tuple[str | list[dict], ObservationResult]:
     """Return the API payload and its matching ATIF observation."""
-    if call.function_name == "run_shell":
+    if call.function_name == "run_python":
+        result = await python.run(call.arguments["code"], timeout_sec)
+        feedback = execution_feedback(result)
+    elif call.function_name == "run_shell":
         command = call.arguments["command"]
         if re.fullmatch(r"""\s*cat\s+['"]?[^\s'"]*/\.session['"]?\s*""", command) or (
             command.lstrip().startswith("curl ")
@@ -244,14 +283,7 @@ async def execute_tool(
             return feedback, ObservationResult(source_call_id=call.tool_call_id, content=feedback)
         result = await environment.exec(command, timeout_sec=timeout_sec)
         document = command.lstrip().startswith("pdftotext ") and result.return_code == 0
-        payload = {
-            "return_code": result.return_code,
-            "stdout": shell_output(result.stdout, limit=4000 if document else 2000),
-            "stderr": shell_output(result.stderr),
-        }
-        if document and payload["stdout"]:
-            payload["source"] = "pdftotext"
-        feedback = json.dumps(payload, ensure_ascii=False)
+        feedback = execution_feedback(result, document=document)
     elif call.function_name == "read_pdf":
         payload = await read_pdf(environment=environment, timeout_sec=timeout_sec, **call.arguments)
         feedback = json.dumps(payload, ensure_ascii=False)

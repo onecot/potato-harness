@@ -1,0 +1,104 @@
+"""Exercise the interpreter protocol with fixed test snippets, without Docker or a model."""
+
+import asyncio
+import os
+import tempfile
+from pathlib import Path
+from unittest import IsolatedAsyncioTestCase, skipUnless
+from unittest.mock import AsyncMock
+
+from harbor.environments.base import ExecResult
+from potato.python_session import PythonSession
+
+
+@skipUnless(os.name == "posix", "The task interpreter uses Unix sockets")
+class PythonSessionTest(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.env = AsyncMock()
+        self.env.exec.side_effect = self.exec_fixture
+        self.session = PythonSession(self.env)
+        self.addAsyncCleanup(self.session.close)
+
+    async def exec_fixture(self, command, timeout_sec):
+        process = await asyncio.create_subprocess_shell(
+            command,
+            cwd=self.tmp,
+            env={"PATH": os.environ["PATH"], "PYTHONUTF8": "1"},
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout_sec)
+        return ExecResult(
+            return_code=process.returncode, stdout=stdout.decode(), stderr=stderr.decode()
+        )
+
+    async def test_imports_functions_and_mutations_survive_exceptions(self):
+        result = await self.session.run(
+            "import math\nvalues = [9]\ndef root(): return math.sqrt(sum(values))", 10
+        )
+        self.assertEqual(result.return_code, 0)
+        failed = await self.session.run("values.append(16)\nraise ValueError('bad')", 10)
+        self.assertEqual(failed.return_code, 1)
+        self.assertIn("ValueError: bad", failed.stderr)
+        self.assertEqual(self.session.names, ["root", "values"])
+        result = await self.session.run("print('Tổng', root())", 10)
+        self.assertEqual(result.stdout, "Tổng 5.0\n")
+        self.assertEqual(result.stderr, "")
+
+    async def test_names_prioritize_functions_and_tables_without_showing_values(self):
+        result = await self.session.run(
+            "import os\n_private = 1\nlookup = {'a': 'private value'}\n"
+            "def convert(): return lookup['a']\n"
+            "globals()['not valid'] = 4\n"
+            "for i in range(30): globals()['n' + str(i)] = i",
+            10,
+        )
+        self.assertEqual(result.return_code, 0)
+        self.assertEqual(self.session.names[:2], ["convert", "lookup"])
+        self.assertEqual(len(self.session.names), 12)
+        self.assertNotIn("private value", str(self.session.names))
+        await self.session.run("del convert, lookup\nraise ValueError('bad')", 10)
+        self.assertNotIn("convert", self.session.names)
+        self.assertNotIn("lookup", self.session.names)
+
+    async def test_sessions_are_isolated_and_cleanup_is_idempotent(self):
+        other = PythonSession(self.env)
+        self.addAsyncCleanup(other.close)
+        await self.session.run("x = 12", 10)
+        path = Path(self.session.path)
+        self.assertTrue(path.is_socket())
+        self.assertEqual((await other.run("print('x' in globals())", 10)).stdout, "False\n")
+        await self.session.close()
+        await self.session.close()
+        self.assertFalse(path.exists())
+        self.assertEqual(self.session.names, [])
+        self.assertEqual((await other.run("print(42)", 10)).stdout, "42\n")
+
+    async def test_timeout_resets_state_without_replaying_file_writes(self):
+        await self.session.run("previous = 42", 10)
+        self.assertEqual(self.session.names, ["previous"])
+        result = await self.session.run(
+            "import time\nx = 1\nwith open('log', 'a') as f: f.write('once')\ntime.sleep(5)", 3
+        )
+        self.assertIn("timed out", result.stderr)
+        self.assertIsNone(self.session.path)
+        self.assertEqual(self.session.names, [])
+        result = await self.session.run("print('x' in globals(), open('log').read())", 10)
+        self.assertEqual(result.stdout, "False once\n")
+
+    async def test_capture_subprocess_output_and_limit_large_prints(self):
+        result = await self.session.run(
+            "import subprocess, sys\nsubprocess.run(['echo', 'child'])\n"
+            "print('a' * 50000, 'end')\nprint('warning', file=sys.stderr)",
+            10,
+        )
+        self.assertTrue(result.stdout.startswith("child\n"))
+        self.assertTrue(result.stdout.endswith("end\n"))
+        self.assertLess(len(result.stdout), 17000)
+        self.assertEqual(result.stderr, "warning\n")
+
+    async def test_no_interpreter_when_budget_is_exhausted(self):
+        result = await self.session.run("print(1)", 2)
+        self.assertEqual(result.return_code, 1)
+        self.env.exec.assert_not_awaited()

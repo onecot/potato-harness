@@ -18,7 +18,7 @@ def compact_result(result: dict) -> str:
 def progress_note(used: int, left: int) -> str:
     if left == 1:
         return (
-            "FINAL ACTION. No further calls. If files are still missing, use run_shell now "
+            "FINAL ACTION. No further calls. If files are still missing, use run_python or run_shell now "
             "to write the actual files at the requested paths. Printing results is insufficient."
         )
     if left <= 4:
@@ -28,13 +28,15 @@ def progress_note(used: int, left: int) -> str:
         )
     if used == 3 or used == 10:
         return (
-            f"{left} actions left. Batch remaining reads and processing in one Python script. "
-            "Save the script in /tmp so you can run and patch it without rewriting it."
+            f"{left} actions left. Batch remaining reads and processing in run_python. "
+            "Reuse existing variables and functions. Send only new or corrected code."
         )
     return ""
 
 
-def request_messages(history: list[dict], turns_left: int) -> list[dict]:
+def request_messages(
+    history: list[dict], turns_left: int, python_names: list[str] | None = None
+) -> list[dict]:
     """Keep the task, all assistant calls and a matching result for each ID."""
     budget = f"\nYou have {turns_left} calls left including this one and finish."
     if turns_left == 1:
@@ -63,6 +65,12 @@ def request_messages(history: list[dict], turns_left: int) -> list[dict]:
                 messages[i] = {**message, "content": compact_result(result)}
     # The note belongs to this request only. Do not accumulate reminders in history.
     note = progress_note((len(history) - 2) // 2, turns_left)
+    if python_names:
+        available = ", ".join(python_names)
+        note = (
+            f"Already available in run_python: {available}. "
+            "Reuse these names directly. Only redefine what needs fixing. " + note
+        ).strip()
     last = messages[-1]
     # A sequence of different commands can still lead to the same error page.
     if (

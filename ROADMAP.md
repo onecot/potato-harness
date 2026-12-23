@@ -167,9 +167,48 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 **Giới hạn** — giữ bản có `usage` để kiểm tra tiếp. Chưa thể kết luận lời nhắc giúp tăng điểm. Log lần 2 không có lệnh nào dùng `text_path`. Model vẫn tự chép bảng, lần này ghi đúng `f1`. Có bảy lệnh Python chứa 135 giá trị hex mỗi lệnh. D3 dùng nhiều hơn 128.723 token so với V2a.2. Tổng hai job V2a.3 là 714.798 token. Chưa đo độ ổn định hoặc chạy bốn bài mẫu còn lại trên bản này.
 
+### V2a.3.1 · Giữ trạng thái Python
+
+**Giả thuyết** — ở lượt D3 trọn điểm của V2a.3, bảy đoạn code cùng khai báo một bảng TCVN3 có 134 cặp khóa và giá trị. Mỗi lệnh tự mở Python mới. Với [`run_python(code)`](README.md#giữ-trạng-thái-python-ở-v2a31), Potato có thể khai báo bảng một lần rồi dùng lại. Tham khảo [CodeAct](https://arxiv.org/abs/2402.01030) về thực thi code qua nhiều lượt. Đội tự chọn cách giữ phiên trong container.
+
+**Đo** — chạy D2 và D3 bằng V Swift, bật thinking, 20 lượt, tối đa 8.192 token đầu ra mỗi lượt. So với job `v2a3-pdf-usage` tại commit `79b5ab1`. Kiểm tra cả reward, thời điểm tạo file, mức độ lặp code và tổng token. D2 kiểm tra việc cài thư viện bằng shell xen giữa hai lần gọi Python.
+
+| Job | D2 reward | Lượt D2 | Token D2 | D3 reward | Lượt D3 | Token D3 |
+|---|---:|---:|---:|---:|---:|---:|
+| `v2a3-pdf-usage` | 1 | 7 | 24.236 | 1 | 20 | 391.807 |
+| `v2a31-python` | 1 | 7 | 26.015 | 0 | 20 | 240.290 |
+| `v2a31-python-first` | 1 | 7 | 23.972 | 1 | 20 | 237.691 |
+
+**Lần 1** — D3 bắt đầu gọi Python ở lượt 10. Model dùng `text_path` từ `read_pdf`, không chép lại cả bảng mã, nhưng thử nhiều cách phân tích bảng VNI rồi hết lượt mà chưa tạo CSV và JSON. D2 cài được thư viện qua `run_shell` sau khi `run_python` báo thiếu module, sau đó giải đúng bài.
+
+**Lần 2** — chỉ đổi system prompt so với lần 1. Yêu cầu bắt đầu bằng Python, đọc nhiều đầu vào cùng lúc và ưu tiên những quy tắc áp dụng cho dữ liệu thực tế. Trên D3, lượt 15 dùng lại hàm `decode_tcvn3` của lượt 14, lượt 16 dùng lại bảng `tcvn3_map`. Model vẫn khai báo cùng một bảng 134 mục ở các lượt 14, 19 và 20. Lượt 20 mới ghi cả `data_import.csv` và `answer.json`. Dù dừng vì hết lượt, D3 đạt trọn điểm và không sửa dữ liệu gốc.
+
+**Quyết định** — giữ `run_python` và prompt lần 2 để thử tiếp. So hai lượt D3 đạt trọn điểm, số lần khai báo bảng giảm từ 7 xuống 3. Tổng token giảm 154.116 (39,3%), gồm 224.734 input và 12.957 output ở lần 2. Cả hai lượt đều dùng hết 20 bước. Mỗi cấu hình chỉ chạy một lần, prompt cũng thay đổi nên chưa tách được tác động riêng của phiên Python. Tổng cộng hai job V2a.3.1 ghi nhận 527.968 token, chưa chạy Public-100.
+
+#### Kiểm tra độ ổn định và tái sử dụng code trên D3
+
+**Cách so sánh** — giữ nguyên đề, system prompt của `v2a31-python-first`, bộ tool, V Swift bật thinking và giới hạn 20 lượt. Mốc tắt lời nhắc gồm kết quả có sẵn của job này và hai lần chạy thêm trong `v2a31-repeat`. Loại `v2a31-python` khỏi phép so sánh vì dùng prompt khác. Nhóm còn lại chạy ba lần với [`--ak python_state=true`](README.md#nhắc-model-về-biến-và-hàm-có-sẵn) trong `v2a31-names`. Lời nhắc dùng danh sách tên thực tế từ phiên Python và chỉ xuất hiện trong request hiện tại.
+
+Đếm số lần khai báo nguyên bảng 134 mục trong code Python bằng cách đọc cây cú pháp. Một script tự trích bảng từ PDF có thể không có lần khai báo nào như vậy. Kiểm tra riêng đầu ra và điểm vì một lần chạy hết lượt trước khi tạo file cũng có thể có số lần lặp thấp.
+
+| Lời nhắc | Lần | Reward | Token | Lượt dùng | Lượt đầu ghi đủ hai file | Khai báo bảng |
+|---|---:|---:|---:|---:|---:|---:|
+| Tắt | 1 | 1 | 237.691 | 20 | 20 | 3 |
+| Tắt | 2 | 0 | 224.544 | 20 | — | 0 |
+| Tắt | 3 | 1 | 182.576 | 16 | 13 | 3 |
+| Bật | 1 | 1 | 228.851 | 20 | 18 | 1 |
+| Bật | 2 | 0 | 191.683 | 20 | — | 0 |
+| Bật | 3 | 0 | 194.559 | 20 | — | 0 |
+
+**Kết quả D3** — tắt lời nhắc đạt 2/3 lần trọn điểm, dùng 644.811 token. Bật lời nhắc đạt 1/3 lần trọn điểm, dùng 615.093 token. Ở lần bật đầu tiên, model tạo bảng một lần ở lượt 10, dùng lại hàm giải mã ở lượt 11 và 14, ghi cả hai file ở lượt 18 rồi kiểm tra. Cả ba lần nhận 0 đều hết 20 lượt mà chưa ghi file. Hai lần bật bị 0 vẫn dành các lượt cuối cho bảng mã.
+
+**Kiểm tra D2** — bật lời nhắc trong `v2a31-names-d2` đạt 1 điểm sau 8 lượt và 32.463 token. Tổng chi phí ghi nhận của sáu lượt chạy mới là 1.054.676 token, gồm năm lượt D3 và một lượt D2. Lượt D3 đã có ở `v2a31-python-first` chỉ dùng để so sánh, không cộng lại vào chi phí mới.
+
+**Quyết định** — giữ mặc định `python_state=false`. Chưa có bằng chứng lời nhắc giúp giải đúng ổn định hơn. Ba lần mỗi cấu hình trên cùng một đề chưa đủ để kết luận về các đề khác. Phiên Python vẫn giữ biến và hàm ngay cả khi tắt lời nhắc.
+
 **Các thử nghiệm tiếp theo**
 
-- Trên D3, thử lưu và dùng lại script xử lý bảng mã. Đếm số lần model viết lại bảng, số lượt trước khi có CSV và tổng token. Chỉ thêm `run_python(code)` nếu giúp giảm thao tác so với `run_shell`.
+- Thử ưu tiên tạo đủ đầu ra sớm trên D3 rồi kiểm tra lại với dữ liệu nguồn. Đo số lượt còn lại sau lần ghi đủ hai file đầu tiên cùng với reward. Giữ nguyên tool và giới hạn 20 lượt để kiểm tra riêng thay đổi này.
 - Trên D1, kiểm tra model có áp dụng đúng quy định tính doanh thu sau khi đọc PDF.
 - `http_request(method, url, data)` — thử đọc hộp thư trên D5, đo số lần gặp lại cùng trang lỗi. Chỉ dùng đích được đề cho phép và giữ cookie trong container.
 

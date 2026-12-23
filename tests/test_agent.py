@@ -76,7 +76,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertNotIn("reasoning_effort", request)
         self.assertEqual(
             self.read_trace().agent.extra,
-            {"max_turns": 20, "thinking": False, "max_tokens": 8192},
+            {"max_turns": 20, "thinking": False, "max_tokens": 8192, "python_state": False},
         )
 
     @patch.dict("os.environ", VNPTAI_MODELS="team/v-swift, team/v-flash, team/v-pro")
@@ -372,6 +372,76 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.create.await_count, 2)
         self.env.exec.assert_not_awaited()
 
+    async def test_python_cells_share_a_session_and_log_clean_outputs(self):
+        code = "values = ['a', 'b']\nprint('$(echo no shell)')"
+        self.create.side_effect = [
+            reply(tool(json.dumps({"code": code}), "run_python", "define")),
+            reply(tool('{"code":"print(len(values))"}', "run_python", "use")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.env.exec.side_effect = [
+            ExecResult(
+                return_code=0, stdout=json.dumps([0, "session=hiddenvalue", "", ["values"]])
+            ),
+            ExecResult(return_code=0, stdout=json.dumps([0, "2\n", "", ["values"]])),
+            ExecResult(return_code=0),
+        ]
+        await self.agent.run("Count the values", self.env, self.context)
+        first, second, cleanup = self.env.exec.await_args_list
+        args = shlex.split(first.args[0])
+        self.assertEqual(args[-2], code)
+        self.assertTrue(args[-3])  # Send the worker only when starting a session.
+        self.assertEqual(shlex.split(second.args[0])[-3], "")
+        self.assertEqual(args[-4], shlex.split(second.args[0])[-4])
+        self.assertIn(args[-4], cleanup.args[0])
+        request = self.create.await_args.kwargs
+        self.assertIn("run_python", [t["function"]["name"] for t in request["tools"]])
+        self.assertNotIn("hiddenvalue", str(request["messages"]))
+        self.assertNotIn("Already available", str(request["messages"]))
+        trace = self.read_trace()
+        self.assertNotIn("hiddenvalue", trace.model_dump_json())
+        result = trace.steps[3].observation.results[0]
+        self.assertEqual(result.source_call_id, "use")
+        self.assertEqual(result.content, request["messages"][-1]["content"])
+        self.assertEqual(json.loads(result.content)["stdout"], "2\n")
+
+    async def test_python_state_uses_only_the_latest_snapshot(self):
+        self.agent.options = Potato.parse_options({"python_state": "true"})
+        self.create.side_effect = [
+            reply(tool('{"code":"x = 1"}', "run_python", "define")),
+            reply(tool('{"code":"del x"}', "run_python", "delete")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0, stdout=json.dumps([0, "", "", ["x"]])),
+            ExecResult(return_code=0, stdout=json.dumps([0, "", "", []])),
+            ExecResult(return_code=0),
+        ]
+        await self.agent.run("Inspect", self.env, self.context)
+        _, second, third = self.create.await_args_list
+        note = json.loads(second.kwargs["messages"][-1]["content"])["harness_note"]
+        self.assertIn("Already available in run_python: x.", note)
+        self.assertNotIn("Already available", str(third.kwargs["messages"]))
+        trace = self.read_trace()
+        self.assertTrue(trace.agent.extra["python_state"])
+        self.assertEqual(trace.steps[2].extra["python_names"], ["x"])
+        self.assertEqual(trace.steps[3].extra["python_names"], [])
+        self.assertNotIn("harness_note", trace.steps[2].observation.results[0].content)
+
+    async def test_python_cleanup_does_not_hide_gateway_errors(self):
+        self.create.side_effect = [
+            reply(tool('{"code":"x = 1"}', "run_python")),
+            APIConnectionError(request=httpx.Request("POST", "https://example.invalid")),
+        ]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0, stdout=json.dumps([0, "", "", ["x"]])),
+            RuntimeError("Container stopped"),
+        ]
+        with self.assertRaises(APIConnectionError):
+            await self.agent.run("Inspect", self.env, self.context)
+        self.assertEqual(self.env.exec.await_count, 2)
+        self.assertEqual(self.read_trace().extra["error_type"], "APIConnectionError")
+
     async def test_pdf_text_keeps_rules_in_the_middle(self):
         self.create.side_effect = [
             reply(tool('{"command":"pdftotext -layout /tmp/input.pdf -"}')),
@@ -482,6 +552,11 @@ class PotatoTest(IsolatedAsyncioTestCase):
             reply(tool('{"command":"pwd","other":true}')),
             reply(tool('{"command":42}')),
             reply(tool('{"command":" "}')),
+            reply(tool('{"code":" "}', name="run_python")),
+            reply(tool('{"code":3}', name="run_python")),
+            reply(tool('{"code":"pass","offset":0}', name="run_python")),
+            reply(tool('{"command":"pass"}', name="run_python")),
+            reply(tool('{"code":"print(1)\\u0000"}', name="run_python")),
             reply(tool('{"command":"pwd"}', name="finish")),
             reply(tool('{"reason":true}', name="finish")),
             reply(tool('{"path":42}', name="view_image")),
