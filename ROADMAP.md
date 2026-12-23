@@ -35,19 +35,21 @@ track2 run -p "$task" -a terminus-2
 
 **V1.1 đã kiểm tra xong** — Potato (commit `c51c6df`) nhận đề từ Harbor, chạy một lệnh cố định và lưu hai bước theo định dạng ATIF. Trên D2, lệnh tìm thấy `data.xlsx` và trả mã 0. Không có lượt gọi model, nên bước shell ghi `llm_call_count=0` và không có ID phản hồi API. Bộ chấm cho 0 điểm vì chưa có file kết quả.
 
-**V1.2 đã kiểm tra tool calling** — [Potato](kit/potato/agent.py) cho V Swift chọn một trong ba lệnh chỉ đọc. Trên D2, model chọn `ls -1 /app/files`, shell trả về `data.xlsx` với mã 0. Đã đối chiếu ID phản hồi, ID tool và kết quả trong ATIF. Lượt này dùng 640 token vào và 32 token ra. Bộ chấm đã ghi 0 điểm vì chưa có file kết quả. Tiến trình bị ngắt trước khi Harbor hoàn tất báo cáo tổng hợp, nên không dùng lượt này để đo thời gian. [Cách chạy lại](README.md#v12--thử-một-lượt-gọi-công-cụ).
+**V1.2 đã kiểm tra tool calling** — Potato (commit `d9f8381`) cho V Swift chọn một trong ba lệnh chỉ đọc. Trên D2, model chọn `ls -1 /app/files`, shell trả về `data.xlsx` với mã 0. Đã đối chiếu ID phản hồi, ID tool và kết quả trong ATIF. Lượt này dùng 640 token vào và 32 token ra. Bộ chấm đã ghi 0 điểm vì chưa có file kết quả. Tiến trình bị ngắt trước khi Harbor hoàn tất báo cáo tổng hợp, nên không dùng lượt này để đo thời gian.
 
-**V1.3** — lặp với một model và một tool `run_shell(command)`. Để model tự viết Python qua shell. Chưa cần planner riêng.
+**V1.3 đã qua D2** — [Vòng lặp](kit/potato/agent.py) dùng V Swift với `run_shell(command)` và `finish(reason?)`. Mỗi lượt model chọn đúng một hành động. [Đọc từng bước trên D2](README.md#đọc-vòng-lặp-qua-bài-d2).
 
-1. Gửi đề và mô tả tool qua `AsyncOpenAI`. Đặt timeout theo thời gian còn lại.
-2. Ghi phản hồi vào log. Kiểm tra tên tool và tham số. Trả mã thoát, stdout và stderr gắn đúng `tool_call_id`.
-3. Dừng khi model trả lời xong, hoặc khi hết ngân sách. Ghi riêng lỗi API, lỗi lệnh và trường hợp hết giờ.
+- **Ngân sách do đội chọn** — tối đa 20 lượt, dành 570 giây trong 600 giây của Harbor. Mỗi request và lệnh shell có timeout tối đa 60 giây, giảm theo thời gian còn lại. Giữ tối đa 1.000 ký tự đầu và 1.000 ký tự cuối cho mỗi luồng đầu ra dài.
+- **Lỗi** — lệnh trả mã khác 0 vẫn được gửi lại cho model cùng stdout và stderr. Tool call sai schema sẽ dừng vòng lặp trước khi chạy lệnh. Lỗi gateway được giữ nguyên loại để CLI áp dụng chính sách thử lại.
+- **D2 lần đầu** — 19.055 token, 7/7 ô đúng nhưng có `ValueError` vì model thêm `reason` vào `finish()`. Đã thêm trường chuỗi tùy chọn này vào schema và test.
+- **D2 sau khi sửa** — 7 lệnh shell và 1 lần `finish`, 15.563 token vào và 1.309 token ra. Agent chạy 10,9 giây, cả lượt 32,1 giây. Không có exception. File mở lại được, chỉ D5–D11 đổi giá trị, bộ chấm cho 1.0. Đây là một lượt với phiên bản đã sửa, chưa đủ để kết luận về độ ổn định.
+- **D1 tra cứu** — gặp `RateLimitError` (HTTP 429) cả khi CLI tự thử lại hai lần. Chưa có `answer.json`. Lần đầu đã dùng 206.893 token qua 13 phản hồi do lịch sử chứa nhiều HTML và cả dữ liệu PDF thô. Chưa xác định được hạn mức cụ thể khiến gateway từ chối.
+- **Sau D1** — nhắc model trích dữ liệu trong container, rút ngắn stdout và stderr từ 6.000 xuống 2.000 ký tự mỗi luồng và che giá trị cookie dạng `session=...` trước khi ghi log và gửi cho model. Đã kiểm tra lại bằng dữ liệu ghi sẵn của D1 và D2. Cần chạy lại D1 để đo hiệu quả trên gateway. Giữ log cũ ở máy vì có cookie của shop mô phỏng.
 
 ```bash
 track2 run -p tasks/examples/d2.tra-nhieu-ma.s0004 --agent-import-path potato.agent:Potato
+track2 run -p tasks/examples/d1.tra-cuu-doanh-so.s0001 --agent-import-path potato.agent:Potato
 ```
-
-**Qua mốc** khi D2 đạt 1.0, file mở lại được, chỉ vùng D5–D11 được phép thay đổi và bạn truy được lệnh tạo file. Thử thêm D1 tra cứu (`d1.tra-cuu-doanh-so.s0001`) để xem cùng vòng lặp có xử lý được web chỉ đọc.
 
 **Nghiên cứu** — [ReAct](https://arxiv.org/abs/2210.03629) cho thấy lợi ích của việc xen kẽ hành động và quan sát trên WebShop. [CodeAct](https://arxiv.org/abs/2402.01030) thử 17 LLM và ghi nhận mức tăng tỷ lệ thành công tới 20% khi dùng code thực thi được. Ở đây ta mượn ý tưởng để model gom thao tác vào Python, chưa tái hiện toàn bộ CodeAct.
 
