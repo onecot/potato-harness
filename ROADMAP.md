@@ -259,11 +259,15 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 ### V2b · Một giao diện điều khiển cho hai loại desktop
 
+**Trạng thái** — đã viết [giao diện chung và lớp X11](kit/potato/desktop.py), [lớp HTTP](kit/potato/desktop_http.py) và [tích hợp tool](kit/potato/tools.py). Chưa chạy harness hoặc thao tác trên desktop thật. Kiểm tra tĩnh phân loại đúng 23 đề GUI, 77 đề Public còn lại và 6 đề mẫu giữ bộ tool cũ.
+
+**Giới hạn hiện tại** — X11 có đủ năm thao tác bên dưới. Với HTTP, Potato chỉ công bố `screenshot`, `save_report` nếu cần báo cáo và `finish`. Lớp HTTP đã có đường gửi POST và nhận hàm chuyển đổi riêng cho từng thao tác. Chưa có đặc tả đủ để đăng ký chuyển đổi thật. Bốn đề D5 chỉ nêu địa chỉ dịch vụ và đường dẫn token. Đội tạm dùng quy ước chụp ảnh của D1 và D6 trên cùng dịch vụ. Cần xác minh giả định này khi thử thật.
+
 Trong bộ Public-100, 12 đề dùng màn hình X11 và 11 đề dùng dịch vụ desktop qua HTTP. Trong 23 đề này, 15 đề còn yêu cầu báo cáo `answer.json`, 8 đề lưu trực tiếp trong ứng dụng. Giữ tool GUI ngoài danh sách khi task không cần. Chọn cách điều khiển theo môi trường mà đề cho phép.
 
 1. **X11** — thử D4 xem báo cáo (`d4.xem-bao-cao.s0101`). Chụp màn hình, đọc và điền form, lưu rồi kiểm tra bằng ảnh mới. Dùng `DISPLAY=:99`, lệnh chụp ảnh và `xdotool` qua `environment.exec`.
 2. **HTTP** — thử D1 duyệt phiếu chi (`d1.duyet-phieu-chi-gui.s0104`). Gọi `/v1/screenshot` và `/v1/action` từ trong container. Xác minh tên trường, kiểu và đơn vị theo API thực tế trước khi bật từng thao tác. Không đưa token desktop vào prompt hoặc log.
-3. **Dùng chung** — model gọi cùng một bộ hàm. Hai lớp chuyển đổi chịu trách nhiệm dịch tham số, kiểm tra khả năng hỗ trợ và trả kết quả thống nhất. Tên hàm bên dưới là thiết kế nội bộ. Không suy ra schema JSON của BTC từ tên hàm.
+3. **Dùng chung** — model chỉ thấy các hàm mà môi trường hỗ trợ. Hai lớp chuyển đổi chịu trách nhiệm dịch tham số và trả kết quả thống nhất. Tên hàm bên dưới là thiết kế nội bộ. Không suy ra schema JSON của BTC từ tên hàm.
 
 | Hàm cho model | Quy ước chung | Điểm phải xử lý riêng |
 |---|---|---|

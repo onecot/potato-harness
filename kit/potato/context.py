@@ -44,6 +44,7 @@ def request_messages(
     missing: list[str] | None = None,
     *,
     planning: bool = False,
+    desktop: bool = False,
 ) -> list[dict]:
     """Keep the task, all assistant calls and a matching result for each ID."""
     budget = f"\nYou have {turns_left} calls left including this one and finish."
@@ -87,7 +88,12 @@ def request_messages(
                 messages[i] = {**message, "content": compact_result(result)}
     # The note belongs to this request only. Do not accumulate reminders in history.
     used = (len(history) - 2) // 2
-    note = output_note(missing, used, turns_left) or progress_note(used, turns_left)
+    if desktop:
+        note = ""
+        if turns_left <= 4:
+            note = "Verify saved changes on screen and any requested report. Do not repeat actions."
+    else:
+        note = output_note(missing, used, turns_left) or progress_note(used, turns_left)
     if planning:
         checklist = f"Your prior plan (unverified): {latest_plan}. " if latest_plan else ""
         note = (

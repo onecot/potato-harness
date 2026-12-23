@@ -17,6 +17,7 @@ from harbor.models.trajectories import (
 )
 from openai.types.chat import ChatCompletion
 
+from .desktop import ACTIONS, Desktop
 from .python_session import PythonSession
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
@@ -110,11 +111,18 @@ TOOLS = [RUN_SHELL, RUN_PYTHON, VIEW_IMAGE, READ_PDF, FINISH]
 PLAN_LIMIT = 400
 
 
-def tool_definitions(planning: bool) -> list[dict]:
+def tool_definitions(planning: bool, desktop: Desktop | None = None) -> list[dict]:
     """Request a checklist alongside the action without spending a separate turn."""
-    if not planning:
+    if not planning and not desktop:
         return TOOLS
-    tools = deepcopy(TOOLS)
+    tools = TOOLS
+    if desktop:
+        # Keep the HTTP bearer file out of reach of general-purpose execution tools.
+        local = [] if desktop.backend.name == "http" else TOOLS[:-1]
+        tools = [*desktop.definitions(), *local, FINISH]
+    tools = deepcopy(tools)
+    if not planning:
+        return tools
     for tool in tools:
         function = tool["function"]
         if function["name"] != "finish":
@@ -129,7 +137,9 @@ def tool_definitions(planning: bool) -> list[dict]:
     return tools
 
 
-def parse_call(response: ChatCompletion, *, planning: bool = False) -> ToolCall:
+def parse_call(
+    response: ChatCompletion, *, planning: bool = False, desktop: Desktop | None = None
+) -> ToolCall:
     """Validate the actual response before dispatching a tool."""
     choice = response.choices[0]
     calls = choice.message.tool_calls or []
@@ -140,6 +150,24 @@ def parse_call(response: ChatCompletion, *, planning: bool = False) -> ToolCall:
         raise ValueError("Expected a function call with an ID")
     name = call.function.name
     args = json.loads(call.function.arguments)
+    if not isinstance(args, dict):
+        raise TypeError("Expected an object of tool arguments")
+    if "plan" in args:
+        plan = args["plan"]
+        if (
+            not planning
+            or name == "finish"
+            or not isinstance(plan, str)
+            or not plan.strip()
+            or len(plan) > PLAN_LIMIT
+            or "\x00" in plan
+        ):
+            raise ValueError("Invalid plan")
+    if desktop and (name in ACTIONS or name == "save_report"):
+        # Desktop.run checks the live frame and returns recoverable errors.
+        return ToolCall(tool_call_id=call.id, function_name=name, arguments=args)
+    if desktop and desktop.backend.name == "http" and name != "finish":
+        raise ValueError("Only desktop tools are available for this task")
     if name in ("run_shell", "run_python", "view_image", "read_pdf"):
         key = {"run_shell": "command", "run_python": "code"}.get(name, "path")
         allowed = {key, "offset"} if name == "read_pdf" else {key}
@@ -147,28 +175,15 @@ def parse_call(response: ChatCompletion, *, planning: bool = False) -> ToolCall:
             # Some gateways omit required metadata. Keep a valid action and reuse
             # the last checklist rather than losing the entire trial.
             allowed.add("plan")
-        if not isinstance(args, dict) or key not in args or set(args) - allowed:
+        if key not in args or set(args) - allowed:
             raise ValueError(f"Invalid arguments for {name}")
-        if "plan" in args:
-            plan = args["plan"]
-            if (
-                not isinstance(plan, str)
-                or not plan.strip()
-                or len(plan) > PLAN_LIMIT
-                or "\x00" in plan
-            ):
-                raise ValueError("Invalid plan")
         if "offset" in args and (type(args["offset"]) is not int or args["offset"] < 0):
             raise ValueError("Expected a non-negative integer offset")
         value = args[key]
         if not isinstance(value, str) or not value.strip() or "\x00" in value:
             raise ValueError(f"Invalid {key}")
     elif name == "finish":
-        if (
-            not isinstance(args, dict)
-            or set(args) - {"reason"}
-            or not isinstance(args.get("reason", ""), str)
-        ):
+        if set(args) - {"reason"} or not isinstance(args.get("reason", ""), str):
             raise ValueError("finish only accepts an optional text reason")
     else:
         raise ValueError("Unknown tool")
@@ -281,6 +296,24 @@ def execution_feedback(result: ExecResult, *, document: bool = False) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def image_feedback(
+    image: bytes, logs_dir: Path, step_id: int, call_id: str, caption: str = ""
+) -> tuple[list[dict], ObservationResult]:
+    """Send the image inline, but store a relative file reference in the trajectory."""
+    extension = "png" if image.startswith(b"\x89PNG") else "jpeg"
+    target = logs_dir / f"step-{step_id}.{extension}"
+    target.write_bytes(image)
+    source = ImageSource(media_type=f"image/{extension}", path=target.name)
+    parts = [ContentPart(type="image", source=source)]
+    encoded = base64.b64encode(image).decode("ascii")
+    url = f"data:{source.media_type};base64,{encoded}"
+    feedback = [{"type": "image_url", "image_url": {"url": url}}]
+    if caption:
+        parts.append(ContentPart(type="text", text=caption))
+        feedback.append({"type": "text", "text": caption})
+    return feedback, ObservationResult(source_call_id=call_id, content=parts)
+
+
 async def execute_tool(
     call: ToolCall,
     environment: BaseEnvironment,
@@ -288,8 +321,19 @@ async def execute_tool(
     logs_dir: Path,
     step_id: int,
     python: PythonSession,
+    desktop: Desktop | None = None,
 ) -> tuple[str | list[dict], ObservationResult]:
     """Return the API payload and its matching ATIF observation."""
+    if desktop and (call.function_name in ACTIONS or call.function_name == "save_report"):
+        args = {k: v for k, v in call.arguments.items() if k != "plan"}
+        result = await desktop.run(call.function_name, args, environment, timeout_sec)
+        if isinstance(result, bytes):
+            return image_feedback(
+                result, logs_dir, step_id, call.tool_call_id, desktop.frame.caption()
+            )
+        return result, ObservationResult(source_call_id=call.tool_call_id, content=result)
+    if desktop and call.function_name in ("run_shell", "run_python"):
+        desktop.frame = None
     if call.function_name == "run_python":
         result = await python.run(call.arguments["code"], timeout_sec)
         feedback = execution_feedback(result)
@@ -326,18 +370,7 @@ async def execute_tool(
     elif call.function_name == "view_image":
         image = await view_image(call.arguments["path"], environment, timeout_sec)
         if isinstance(image, bytes):
-            # Send the image inline to VNPT, but keep only a file reference in trajectory.json.
-            extension = "png" if image.startswith(b"\x89PNG") else "jpeg"
-            target = logs_dir / f"step-{step_id}.{extension}"
-            target.write_bytes(image)
-            source = ImageSource(media_type=f"image/{extension}", path=target.name)
-            observation = ObservationResult(
-                source_call_id=call.tool_call_id,
-                content=[ContentPart(type="image", source=source)],
-            )
-            encoded = base64.b64encode(image).decode("ascii")
-            url = f"data:{source.media_type};base64,{encoded}"
-            return [{"type": "image_url", "image_url": {"url": url}}], observation
+            return image_feedback(image, logs_dir, step_id, call.tool_call_id)
         feedback = image
     else:
         raise ValueError("Expected an executable tool")
