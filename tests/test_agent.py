@@ -76,7 +76,13 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertNotIn("reasoning_effort", request)
         self.assertEqual(
             self.read_trace().agent.extra,
-            {"max_turns": 20, "thinking": False, "max_tokens": 8192, "python_state": False},
+            {
+                "max_turns": 20,
+                "thinking": False,
+                "max_tokens": 8192,
+                "python_state": False,
+                "early_output": False,
+            },
         )
 
     @patch.dict("os.environ", VNPTAI_MODELS="team/v-swift, team/v-flash, team/v-pro")
@@ -371,6 +377,45 @@ class PotatoTest(IsolatedAsyncioTestCase):
         sleep.assert_awaited_once_with(30)
         self.assertEqual(self.create.await_count, 2)
         self.env.exec.assert_not_awaited()
+
+    async def test_file_progress_switches_from_writing_to_verification(self):
+        self.create.side_effect = [
+            reply(tool('{"command":"step1"}', call_id="first")),
+            reply(tool('{"command":"step2"}', call_id="second")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.agent.options = Potato.parse_options({"max_turns": 4, "early_output": True})
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0),
+            ExecResult(return_code=0, stdout="present\nmissing\n"),
+            ExecResult(return_code=0),
+            ExecResult(return_code=0, stdout="present\npresent\n"),
+        ]
+        await self.agent.run(
+            "Write `/app/output/a.csv` and `/app/output/b.json`.", self.env, self.context
+        )
+        first, second, third = self.create.await_args_list
+        self.assertIn("by call 3 of 4", first.kwargs["messages"][0]["content"])
+        note = json.loads(second.kwargs["messages"][-1]["content"])["harness_note"]
+        self.assertIn("/app/output/b.json", note)
+        self.assertNotIn("/app/output/a.csv", note)
+        verified = json.loads(third.kwargs["messages"][-1]["content"])["harness_note"]
+        self.assertIn("Check their saved contents", verified)
+        self.assertNotIn("Missing", verified)
+        trace = self.read_trace()
+        self.assertEqual(trace.steps[2].extra["missing_outputs"], ["/app/output/b.json"])
+        self.assertEqual(trace.steps[3].extra["missing_outputs"], [])
+        self.assertNotIn("harness_note", trace.steps[2].observation.results[0].content)
+
+    async def test_early_output_disabled_keeps_the_old_prompt_and_call_count(self):
+        self.agent.options = Potato.parse_options({"early_output": False})
+        self.create.side_effect = [reply(tool('{"command":"pwd"}')), reply(tool("{}", "finish"))]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout="/app")
+        await self.agent.run("Write `/app/output/a.csv`.", self.env, self.context)
+        self.env.exec.assert_awaited_once()
+        trace = self.read_trace()
+        self.assertNotIn("by call", trace.steps[0].message)
+        self.assertNotIn("missing_outputs", trace.steps[2].extra)
 
     async def test_python_cells_share_a_session_and_log_clean_outputs(self):
         code = "values = ['a', 'b']\nprint('$(echo no shell)')"

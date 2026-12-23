@@ -1,4 +1,4 @@
-"""Potato V2a.3.1: a shell, Python and vision agent for Harbor."""
+"""Potato V2a.3.2: a shell, Python and vision agent for Harbor."""
 
 import asyncio
 import os
@@ -21,6 +21,7 @@ from openai.types.chat import ChatCompletion
 from pydantic import Field
 
 from .context import request_messages
+from .outputs import missing_outputs, output_paths, write_target
 from .python_session import PythonSession
 from .tools import TOOLS, execute_tool, parse_call
 
@@ -56,6 +57,7 @@ class PotatoOptions(AgentOptions):
     thinking: bool = False
     max_turns: int = Field(default=20, ge=1, le=40)
     python_state: bool = False
+    early_output: bool = False
 
     def select_model(self, default: str) -> str:
         if self.model_id is None:
@@ -154,7 +156,7 @@ class Potato(BaseAgent):
         return "Potato"
 
     def version(self) -> str:
-        return "2a.3.1"
+        return "2a.3.2"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -168,6 +170,16 @@ class Potato(BaseAgent):
 
         model = self.options.select_model(conn.model_id)
         max_turns = self.options.max_turns
+        paths = output_paths(instruction) if self.options.early_output else []
+        missing = None
+        prompt = SYSTEM_PROMPT
+        if paths:
+            prompt += (
+                f"\nAim to write all requested files by call {write_target(max_turns)} of "
+                f"{max_turns}. First build a complete solution for the actual inputs, "
+                "then reopen the files and correct mistakes. Never invent results or rush "
+                "changes to external state to meet this target."
+            )
         trajectory = Trajectory(
             session_id=self.session_id,
             agent=Agent(
@@ -180,10 +192,11 @@ class Potato(BaseAgent):
                     "thinking": self.options.thinking,
                     "max_tokens": MAX_TOKENS,
                     "python_state": self.options.python_state,
+                    "early_output": self.options.early_output,
                 },
             ),
             steps=[
-                Step(step_id=1, source="system", message=SYSTEM_PROMPT),
+                Step(step_id=1, source="system", message=prompt),
                 Step(step_id=2, source="user", message=instruction),
             ],
         )
@@ -205,6 +218,7 @@ class Potato(BaseAgent):
                             messages,
                             turns_left,
                             python.names if self.options.python_state else None,
+                            missing,
                         ),
                         deadline,
                         thinking=self.options.thinking,
@@ -231,6 +245,11 @@ class Potato(BaseAgent):
                     step.observation = Observation(results=[observation])
                     if self.options.python_state and call.function_name == "run_python":
                         step.extra["python_names"] = python.names
+                    if paths and call.function_name in ("run_python", "run_shell"):
+                        remaining = int(deadline - monotonic())
+                        if remaining > 0:
+                            missing = await missing_outputs(environment, paths, min(3, remaining))
+                            step.extra["missing_outputs"] = missing
                     self._save(trajectory)
 
                     # The next request needs both the assistant's action and its result.

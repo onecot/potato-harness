@@ -12,7 +12,8 @@
 - **V2a.1** (commit `a0ce7dd`) — Potato nhắc model gom việc vào script, theo dõi số lượt còn lại và rút gọn kết quả cũ. Hai lần thử chưa vượt mốc V2a. [Kết quả sáu bài mẫu](ROADMAP.md#v2a1--quản-lý-lượt-và-lịch-sử).
 - [V2a.2 · Chọn model và ngân sách](ROADMAP.md#v2a2--chọn-model-và-ngân-sách) (commit `d8dd4a6`) — thử V Pro, bật thinking hoặc tăng số lượt mà vẫn dùng cùng prompt và tool.
 - [V2a.3 · Đọc PDF](#đọc-pdf-ở-v2a3) (commit `79b5ab1`) — model đọc văn bản theo từng phần và có thể dùng bản đầy đủ trong script Python.
-- [V2a.3.1 · Giữ trạng thái Python](#giữ-trạng-thái-python-ở-v2a31) — các lần gọi `run_python` trong một bài dùng chung biến, hàm và thư viện đã import.
+- [V2a.3.1 · Giữ trạng thái Python](#giữ-trạng-thái-python-ở-v2a31) (commit `4f81cc9`) — các lần gọi `run_python` trong một bài dùng chung biến, hàm và thư viện đã import.
+- [V2a.3.2 · Ghi kết quả sớm](#ghi-kết-quả-sớm-ở-v2a32) — Potato theo dõi các file đề yêu cầu, nhắc model ghi đủ kết quả rồi đọc lại để kiểm tra.
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -149,6 +150,29 @@ track2 run -p tasks/examples -i 'd3.*' -k 3 -n 1 \
   --agent-import-path potato.agent:Potato \
   --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true \
   --ak max_turns=20 --ak python_state=true
+```
+
+### Ghi kết quả sớm ở V2a.3.2
+
+**Mặc định tắt.** Trong ba lần thử D3, chưa lần nào Potato ghi đủ file trước hoặc đúng lượt 12. Lời nhắc chưa cho thấy cải thiện về điểm.
+
+Với `--ak early_output=true`, [Potato](kit/potato/outputs.py) tìm tên file cụ thể mà đề đặt trong dấu backtick ngay dưới `/app/output/`. Tool không tự suy ra tên file từ thư mục hay mẫu đường dẫn. Nếu không nhận ra file nào, agent tiếp tục dùng lời nhắc cũ.
+
+Ví dụ khi có 20 lượt, Potato đặt mục tiêu ghi kết quả thật trong 12 lượt đầu. Đây là mốc nhắc việc của đội. Model vẫn có thể dùng đủ 20 lượt.
+
+1. Sau mỗi lần `run_shell` hoặc `run_python`, Potato dùng một lệnh chỉ đọc trong container để kiểm tra các file. Lệnh này không gọi model. Thời gian kiểm tra tính vào ngân sách của bài.
+2. Nếu còn thiếu file, từ sau lượt 5 Potato nhắc tên file và mốc ghi. Sau lượt 10, Potato đề nghị xử lý dữ liệu và ghi kết quả trong lần gọi kế tiếp.
+3. Khi đã có đủ file thường và không rỗng, Potato đề nghị mở lại, đối chiếu với dữ liệu nguồn và sửa sai. Việc có file chưa đảm bảo nội dung chính xác. Agent vẫn phải kiểm tra các điều kiện trước khi thay đổi dữ liệu ứng dụng.
+
+Xem `extra.missing_outputs` ở từng bước chạy code trong `trajectory.json`. Danh sách rỗng nghĩa là đủ các file được theo dõi. Nếu kiểm tra lỗi hoặc hết thời gian để kiểm tra, không suy ra trạng thái file. Cờ `--ak early_output=false` tắt cả mốc ghi và lệnh kiểm tra.
+
+Để chạy lại [thử nghiệm D3](ROADMAP.md#v2a32--ghi-kết-quả-sớm) từ `kit/`, dùng lệnh dưới đây. Ba lượt thử dùng quota thật.
+
+```bash
+track2 run -p tasks/examples -i 'd3.*' -k 3 -n 1 \
+  --agent-import-path potato.agent:Potato \
+  --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true \
+  --ak max_turns=20 --ak python_state=false --ak early_output=true
 ```
 
 Trong `kit/`, Git chỉ theo dõi phần mã của đội ở `potato/`. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.

@@ -71,6 +71,23 @@ class ContextTest(TestCase):
         self.assertIn("rule 2", messages[7]["content"])
         self.assertIn("rule 0", self.history[3]["content"])
 
+    def test_file_status_replaces_stale_reminders(self):
+        for _ in range(10):
+            self.add_pair('{"return_code": 0, "stdout": "ok"}')
+        before = deepcopy(self.history)
+        path = "/app/output/result.csv"
+        writing = request_messages(self.history, 10, ["rows"], missing=[path])
+        note = json.loads(writing[-1]["content"])["harness_note"]
+        self.assertIn(path, note)
+        self.assertIn("rows", note)
+        self.assertNotIn("Batch", note)
+        self.assertEqual(before, self.history)
+        self.add_pair('{"return_code": 0, "stdout": "saved"}')
+        checking = request_messages(self.history, 9, missing=[])
+        self.assertNotIn(path, str(checking))
+        self.assertIn("Check their saved contents", checking[-1]["content"])
+        self.assertNotIn("harness_note", checking[-3]["content"])
+
     def test_progress_notes_are_not_replayed(self):
         for _ in range(3):
             self.add_pair('{"return_code": 0, "stdout": "ok"}')

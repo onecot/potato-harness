@@ -2,6 +2,8 @@
 
 import json
 
+from .outputs import output_note
+
 RECENT_PAIRS = 5
 OLD_TEXT_LIMIT = 500
 
@@ -35,7 +37,10 @@ def progress_note(used: int, left: int) -> str:
 
 
 def request_messages(
-    history: list[dict], turns_left: int, python_names: list[str] | None = None
+    history: list[dict],
+    turns_left: int,
+    python_names: list[str] | None = None,
+    missing: list[str] | None = None,
 ) -> list[dict]:
     """Keep the task, all assistant calls and a matching result for each ID."""
     budget = f"\nYou have {turns_left} calls left including this one and finish."
@@ -64,7 +69,8 @@ def request_messages(
             elif i < recent_start:
                 messages[i] = {**message, "content": compact_result(result)}
     # The note belongs to this request only. Do not accumulate reminders in history.
-    note = progress_note((len(history) - 2) // 2, turns_left)
+    used = (len(history) - 2) // 2
+    note = output_note(missing, used, turns_left) or progress_note(used, turns_left)
     if python_names:
         available = ", ".join(python_names)
         note = (

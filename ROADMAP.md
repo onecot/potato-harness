@@ -206,9 +206,27 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 **Quyết định** — giữ mặc định `python_state=false`. Chưa có bằng chứng lời nhắc giúp giải đúng ổn định hơn. Ba lần mỗi cấu hình trên cùng một đề chưa đủ để kết luận về các đề khác. Phiên Python vẫn giữ biến và hàm ngay cả khi tắt lời nhắc.
 
+### V2a.3.2 · Ghi kết quả sớm
+
+**Giả thuyết** — ba lần D3 nhận 0 ở phép thử trên đều chưa ghi đủ file. Thử [đặt mốc ghi và theo dõi đầu ra](README.md#ghi-kết-quả-sớm-ở-v2a32) để dành thời gian mở lại file, kiểm tra và sửa. Mục tiêu nội bộ của đội là ghi đủ kết quả trong 60% số lượt đầu, làm tròn lên. Với 20 lượt, mốc này là lượt 12. Không tự tạo file mẫu hoặc ghi thay model.
+
+**Cách đo** — dùng V Swift bật thinking, trần 8.192 token đầu ra, 20 lượt và `python_state=false`. Giữ nguyên bộ tool. Bật `early_output` trong job `v2a32-early-d3` với ba lượt thử tuần tự. So với ba lần tắt lời nhắc tên biến của V2a.3.1. Bản cũ xác định lượt ghi qua lệnh trong trajectory. Bản mới dùng kết quả kiểm tra file trong container sau mỗi lần chạy code. Chỉ số này đo sự tồn tại của file không rỗng. Bộ chấm kiểm tra nội dung sau khi agent dừng.
+
+| D3 | Reward | Token | Lượt đầu đủ file | Lượt còn lại lúc đó | Dừng |
+|---|---:|---:|---:|---:|---|
+| Lần 1 | 1 | 238.808 | 16 | 4 | `finish` ở lượt 19 |
+| Lần 2 | 0 | 253.479 | — | — | Hết 20 lượt |
+| Lần 3 | 0 | 215.063 | — | — | Hết 20 lượt |
+
+**Kết quả D3** — không lần nào ghi đủ file trong 12 lượt đầu. Lần 1 ghi đủ ở lượt 16 rồi kiểm tra lại. Lần 2 gặp hai lỗi `TypeError`, đến lượt cuối chỉ in các dòng dữ liệu ra màn hình. Lần 3 vẫn đang xử lý bảng mã khi hết lượt. Hai lần này đều chưa ghi file nào.
+
+**Kiểm tra D2** — job `v2a32-early-d2` ghi file ở lượt 4, đạt 1 điểm sau 6 lượt và dùng 19.739 token. Tổng cộng ba lần D3 và một lần D2 dùng 727.089 token.
+
+**Quyết định** — giữ mặc định `early_output=false`. Khi bật, D3 đạt trọn điểm 1/3 lần và dùng 707.350 token. V2a.3.1 đạt 2/3 lần với 644.811 token. Mẫu nhỏ nên chưa thể kết luận lời nhắc làm giảm điểm, nhưng chưa có bằng chứng để bật mặc định.
+
 **Các thử nghiệm tiếp theo**
 
-- Thử ưu tiên tạo đủ đầu ra sớm trên D3 rồi kiểm tra lại với dữ liệu nguồn. Đo số lượt còn lại sau lần ghi đủ hai file đầu tiên cùng với reward. Giữ nguyên tool và giới hạn 20 lượt để kiểm tra riêng thay đổi này.
+- Trên D3, kiểm tra khi nào agent đã có đủ dữ liệu để ghi file và còn thiếu bước xử lý nào ở hai lần hết lượt.
 - Trên D1, kiểm tra model có áp dụng đúng quy định tính doanh thu sau khi đọc PDF.
 - `http_request(method, url, data)` — thử đọc hộp thư trên D5, đo số lần gặp lại cùng trang lỗi. Chỉ dùng đích được đề cho phép và giữ cookie trong container.
 
