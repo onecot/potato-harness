@@ -103,6 +103,19 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertNotIn("not-a-real-key", data)
         return Trajectory.model_validate_json(data)
 
+    async def test_desktop_warns_then_stops_after_three_identical_errors(self):
+        self.create.side_effect = [
+            reply(tool('{"frame_id":"echo"}', "screenshot", f"shot-{i}")) for i in range(3)
+        ]
+        self.env.exec.return_value = ExecResult(return_code=1, stdout="")
+        await self.agent.run("Use DISPLAY=:99", self.env, self.context)
+        self.assertEqual(self.create.await_count, 3)
+        self.assertIn("Same error twice", self.create.await_args.kwargs["messages"][-1]["content"])
+        trace = self.read_trace()
+        self.assertEqual(trace.extra["stop_reason"], "repeated_desktop_error")
+        self.assertEqual(trace.steps[-1].extra["consecutive_desktop_errors"], 3)
+        self.assertNotIn("Same error twice", trace.steps[-2].observation.results[0].content)
+
     async def test_default_configuration_uses_harbor_model_without_thinking(self):
         self.create.return_value = reply(tool("{}", "finish"))
         await self.agent.run("Inspect", self.env, self.context)

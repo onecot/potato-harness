@@ -30,7 +30,7 @@ KEYS = {
     "Shift+Tab": "shift+Tab",
 }
 ACTIONS = {
-    "screenshot": ("Get a fresh desktop frame at native resolution.", {}),
+    "screenshot": ("Capture the screen. No input needed. Returns an image and frame_id.", {}),
     "click": (
         "Left click in the latest screenshot. Use integer pixels from its top left.",
         {
@@ -183,6 +183,19 @@ class Desktop:
         self.frame: Frame | None = None
         self.sequence = 0
         self.actions = backend.actions + (("save_report",) if report else ())
+        self.last_error: tuple[str, str] | None = None
+        self.error_count = 0
+
+    def observe(self, name: str, feedback: str | list[dict]) -> int:
+        """Screen actions return an image on success and plain text on failure."""
+        if name not in ACTIONS or not isinstance(feedback, str):
+            self.last_error = None
+            self.error_count = 0
+        else:
+            error = (name, feedback)
+            self.error_count = self.error_count + 1 if error == self.last_error else 1
+            self.last_error = error
+        return self.error_count
 
     def definitions(self) -> list[dict]:
         tools = [definition(name, *ACTIONS[name]) for name in self.backend.actions]
@@ -214,6 +227,10 @@ class Desktop:
                 return "Report could not be confirmed."
             return "Report write failed." if result.return_code else "Report saved and read back."
 
+        # V Swift sometimes echoes output fields as inputs. Capture is always
+        # full-screen and never passes any model-supplied arguments to the backend.
+        if name == "screenshot":
+            args = {}
         if error := argument_error(name, args, self.frame):
             return error
         try:

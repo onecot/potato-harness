@@ -1,4 +1,4 @@
-"""Potato V2b: a shell, Python, vision and desktop agent for Harbor."""
+"""Potato V2b.1: a shell, Python, vision and desktop agent for Harbor."""
 
 import asyncio
 import os
@@ -180,7 +180,7 @@ class Potato(BaseAgent):
         return "Potato"
 
     def version(self) -> str:
-        return "2b"
+        return "2b.1"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -290,6 +290,18 @@ class Potato(BaseAgent):
                         desktop,
                     )
                     step.observation = Observation(results=[observation])
+                    if desktop:
+                        failures = desktop.observe(call.function_name, feedback)
+                        if failures:
+                            step.extra["consecutive_desktop_errors"] = failures
+                        if failures == 2:
+                            feedback += (
+                                " Same error twice. Correct the arguments or change approach. "
+                                "A third consecutive identical error will stop this trial."
+                            )
+                        elif failures >= 3:
+                            trajectory.extra = {"stop_reason": "repeated_desktop_error"}
+                            return
                     if self.options.python_state and call.function_name == "run_python":
                         step.extra["python_names"] = python.names
                     if paths and call.function_name in ("run_python", "run_shell"):

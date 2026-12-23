@@ -15,7 +15,8 @@
 - [V2a.3.1 · Giữ trạng thái Python](#giữ-trạng-thái-python-ở-v2a31) (commit `4f81cc9`) — các lần gọi `run_python` trong một bài dùng chung biến, hàm và thư viện đã import.
 - [V2a.3.2 · Ghi kết quả sớm](#ghi-kết-quả-sớm-ở-v2a32) (commit `a4e2d90`) — Potato theo dõi các file đề yêu cầu, nhắc model ghi đủ kết quả rồi đọc lại để kiểm tra.
 - [V2a.4 · Lập kế hoạch](#lập-kế-hoạch-ở-v2a4) (commit `6cf6e8a`) — Model cập nhật danh sách việc còn thiếu ngay khi gọi tool. Potato gửi lại bản mới nhất kèm kết quả thực thi.
-- [V2b · Điều khiển desktop](#điều-khiển-desktop-ở-v2b) — X11 có năm tool. Desktop HTTP hỗ trợ chụp ảnh và lưu báo cáo. Chưa bật thao tác thay đổi màn hình qua HTTP.
+- [V2b · Điều khiển desktop](#điều-khiển-desktop-ở-v2b) (commit `926e2b2`) — X11 có năm tool. Desktop HTTP hỗ trợ chụp ảnh và lưu báo cáo. Chưa bật thao tác thay đổi màn hình qua HTTP.
+- [V2b.1 · Xử lý lỗi desktop](#xử-lý-lỗi-desktop-ở-v2b1) — Bỏ qua dữ liệu thừa khi chụp ảnh và phát hiện sớm thao tác lặp cùng một lỗi.
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -205,7 +206,7 @@ track2 run -p tasks/examples -i 'd6.*' -k 1 -n 1 \
 
 ### Điều khiển desktop ở V2b
 
-**Đang triển khai, mới kiểm tra ngoại tuyến.** [Potato](kit/potato/agent.py) mặc định chọn desktop theo mô tả môi trường trong đề. Bài thông thường giữ nguyên bộ tool cũ. Trên bài GUI, model bắt đầu bằng `screenshot()` và dùng lời nhắc kiểm tra màn hình thay cho mốc ghi file sớm.
+[Potato](kit/potato/agent.py) mặc định chọn desktop theo mô tả môi trường trong đề. Bài thông thường giữ nguyên bộ tool cũ. Trên bài GUI, model bắt đầu bằng `screenshot()` và dùng lời nhắc kiểm tra màn hình thay cho mốc ghi file sớm.
 
 1. [X11](kit/potato/desktop.py) nhận diện `DISPLAY=:99`. Potato dùng ImageMagick để chụp ảnh và `xdotool` để thao tác trong container. Model vẫn có thể đọc PDF cục bộ và dùng Python tính toán, ghi file.
 2. [HTTP](kit/potato/desktop_http.py) nhận diện `http://gui.local:8000` cùng đường dẫn `/app/.gui_token`. Một đoạn Python trong container đọc token và tải ảnh. Model không nhận token hay quyền gọi shell, Python và tool đọc file tùy ý. Nếu đề yêu cầu `/app/output/answer.json`, tool `save_report(report)` ghi đối tượng JSON rồi đọc lại để đối chiếu.
@@ -219,5 +220,11 @@ Ví dụ, ảnh trả về ghi `frame_id=3, 1280x800 pixels`. Để bấm vào �
 Potato giữ kích thước ảnh gốc. Sau mỗi thao tác, model nhận ảnh mới và mã mới. Nếu mất phản hồi, Potato bỏ mã cũ và yêu cầu chụp lại, tránh tự bấm lần hai. Có thể dùng `type_text` cho một dòng chữ, `press_key` cho phím đặc biệt và `scroll` cho 1–10 nấc cuộn.
 
 **Giới hạn HTTP** — tài liệu đi kèm chưa nêu tên trường JSON, cách mã hóa phím và đơn vị cuộn của `/v1/action`. Hiện `VERIFIED_ACTIONS` để trống. Chỉ đăng ký từng phép chuyển đổi sau khi xác minh với API của BTC. Các tên trường trong [test giả lập](tests/test_desktop.py) chỉ dùng để kiểm tra cách chuyển đổi.
+
+### Xử lý lỗi desktop ở V2b.1
+
+V Swift từng gửi `frame_id` và `native_image_bytes` khi gọi `screenshot()`. [Desktop.run](kit/potato/desktop.py) luôn chụp toàn màn hình với `{}`, bỏ qua các trường này. Lời gọi gốc vẫn nằm trong `trajectory.json`. Các thao tác click, nhập chữ, nhấn phím và cuộn vẫn phải có đúng tham số hợp lệ.
+
+Potato đếm lỗi liên tiếp của năm tool màn hình. Nếu cùng tool trả cùng thông báo lỗi hai lần liên tiếp, [agent](kit/potato/agent.py) nhắc model sửa tham số hoặc đổi cách làm. Lần thứ ba, agent dừng với `stop_reason=repeated_desktop_error`. Đổi tool, đổi lỗi hoặc nhận ảnh thành công sẽ ngắt chuỗi lỗi. Xem `extra.consecutive_desktop_errors` ở từng bước trong log.
 
 Trong `kit/`, Git chỉ theo dõi phần mã của đội ở `potato/`. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.

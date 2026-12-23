@@ -152,7 +152,7 @@ def parse_call(
     args = json.loads(call.function.arguments)
     if not isinstance(args, dict):
         raise TypeError("Expected an object of tool arguments")
-    if "plan" in args:
+    if "plan" in args and (planning or name != "screenshot"):
         plan = args["plan"]
         if (
             not planning

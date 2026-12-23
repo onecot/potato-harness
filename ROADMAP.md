@@ -259,7 +259,7 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 ### V2b · Một giao diện điều khiển cho hai loại desktop
 
-**Trạng thái** — đã viết [giao diện chung và lớp X11](kit/potato/desktop.py), [lớp HTTP](kit/potato/desktop_http.py) và [tích hợp tool](kit/potato/tools.py). Chưa chạy harness hoặc thao tác trên desktop thật. Kiểm tra tĩnh phân loại đúng 23 đề GUI, 77 đề Public còn lại và 6 đề mẫu giữ bộ tool cũ.
+**Trạng thái** — đã viết [giao diện chung và lớp X11](kit/potato/desktop.py), [lớp HTTP](kit/potato/desktop_http.py) và [tích hợp tool](kit/potato/tools.py). Kiểm tra tĩnh phân loại đúng 23 đề GUI, 77 đề Public còn lại và 6 đề mẫu giữ bộ tool cũ.
 
 **Giới hạn hiện tại** — X11 có đủ năm thao tác bên dưới. Với HTTP, Potato chỉ công bố `screenshot`, `save_report` nếu cần báo cáo và `finish`. Lớp HTTP đã có đường gửi POST và nhận hàm chuyển đổi riêng cho từng thao tác. Chưa có đặc tả đủ để đăng ký chuyển đổi thật. Bốn đề D5 chỉ nêu địa chỉ dịch vụ và đường dẫn token. Đội tạm dùng quy ước chụp ảnh của D1 và D6 trên cùng dịch vụ. Cần xác minh giả định này khi thử thật.
 
@@ -279,6 +279,31 @@ Trong bộ Public-100, 12 đề dùng màn hình X11 và 11 đề dùng dịch v
 **Điều kiện qua mốc** — chạy cùng kịch bản chụp → click → nhập tiếng Việt → kiểm tra trên hai môi trường thử phù hợp. Thử thêm khung cũ, sai tọa độ và thao tác không hỗ trợ. Nếu không thể chuyển đổi chính xác, trả lỗi rõ ràng và không gửi hành động. Nếu mất phản hồi sau khi bấm duyệt, đọc lại trạng thái trước khi quyết định thử lại. Chỉ thêm kéo thả hoặc double click khi có nhu cầu. Public không chấm điểm local.
 
 **Nghiên cứu** — [Agent S3, bảng 1](https://arxiv.org/html/2510.02250v2) kết hợp code và GUI. Trên OSWorld 100 bước, Agent S3 đạt trung bình 62,6% với GPT-5. Mức SOTA 72,6% tác giả báo cáo dùng BJudge chọn giữa 10 lượt với hai model. Chỉ mượn cách phối hợp code và GUI. `kit/README.md` yêu cầu mỗi task Public một lượt trong batch.
+
+**Kết quả V2b** — V Swift bật thinking, tối đa 20 lượt, tắt `planning`, `early_output` và `python_state`. Cả hai bài Public đều hết lượt và không có bộ chấm local. Cột ảnh chỉ đếm các lần gọi trực tiếp `screenshot()`.
+
+| Bài | Job | Lượt | Token | Ảnh thành công / số lần gọi | Quan sát |
+|---|---|---:|---:|---:|---|
+| D4 X11 | `v2b-x11-d4` | 20 | 57.025 | 0/17 | Chụp được một ảnh qua shell và đọc bằng `view_image`, thiếu mã khung để click |
+| D1 HTTP | `v2b-http-d1` | 20 | 45.536 | 0/20 | Tất cả lời gọi đều bị từ chối trước khi gửi HTTP |
+| D2 Excel mẫu | `v2b-excel-d2` | 7 | 24.208 | — | Đạt 1 điểm, đúng 7/7 ô |
+
+### V2b.1 · Xử lý lỗi desktop
+
+**Nguyên nhân** — V Swift truyền thừa `frame_id` ở D4 và cả `native_image_bytes` ở D1. V2b từ chối ngay trong bước kiểm tra tham số. Phản hồi ngắn `Expected arguments: none.` không kích hoạt cơ chế nhận diện các trang lỗi dài lặp lại.
+
+**Thay đổi** — [chụp toàn màn hình với tham số rỗng](README.md#xử-lý-lỗi-desktop-ở-v2b1), giữ kiểm tra nghiêm ngặt cho thao tác thay đổi trạng thái. Cảnh báo khi cùng tool màn hình trả cùng lỗi hai lần liên tiếp, dừng ở lần thứ ba. Đây là ngưỡng thử nghiệm của đội. Đo lại D4 và D1 với cấu hình V2b. Kiểm tra ảnh trả về và thao tác đã lưu trên giao diện, vì `finish` không chứng minh bài đã hoàn thành.
+
+**Benchmark V2b.1** — hai lượt chạy Public dùng 231.712 token. Cả hai đều hết 20 lượt. Không có điểm chấm local.
+
+| Bài | Job | Token | Gọi trực tiếp `screenshot` thành công | Trạng thái cuối |
+|---|---|---:|---:|---|
+| D4 X11 | `v2b1-x11-d4` | 119.823 | 3/3 | Có lưu, dữ liệu dồn vào ô đầu, hai ô còn lại trống |
+| D1 HTTP | `v2b1-http-d1` | 111.889 | 20/20 | Chỉ chụp ảnh, chưa xử lý phiếu hay ghi báo cáo |
+
+**D4** — lượt 2 click `(873, 731)` trúng nút lưu trong khi ô đầu nằm quanh `(1128, 636)`. Vị trí này hợp lệ về kích thước ảnh nhưng sai mục tiêu. Ô đầu có sẵn con trỏ nên nhận cả tỷ suất lẫn số hiệu báo cáo. Dòng “Đã lưu đáp án” chỉ xác nhận việc lưu. Cần kiểm tra từng ô trước khi lưu, thử dùng Tab để chuyển ô và đối chiếu vị trí con trỏ trên ảnh mới.
+
+**D1** — đã lấy được ảnh HTTP 1280×720. Các thao tác thay đổi trạng thái vẫn tắt. Mỗi lần chụp đều thành công nên bộ đếm lỗi không tăng. Cần phân biệt lỗi tool với việc gọi tool thành công nhiều lần mà không tiến triển. Khi bài cần thao tác chưa hỗ trợ, ưu tiên dừng sớm và báo rõ giới hạn.
 
 ## V3 · Chứng minh đã hoàn thành trước khi dừng
 

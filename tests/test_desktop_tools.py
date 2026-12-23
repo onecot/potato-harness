@@ -40,6 +40,32 @@ def response(name, **args):
 
 
 class DesktopToolTest(IsolatedAsyncioTestCase):
+    async def test_screenshot_ignores_echoed_output_fields_only_for_capture(self):
+        for desktop in (Desktop(X11()), desktop_for("http://gui.local:8000 /app/.gui_token")):
+            env = AsyncMock()
+            env.exec.return_value = ExecResult(return_code=0, stdout=PNG)
+            supplied = {"frame_id": "old", "native_image_bytes": "unused", "path": "/tmp/ignore"}
+            call = parse_call(response("screenshot", **supplied), desktop=desktop)
+            with tempfile.TemporaryDirectory() as folder:
+                feedback, _ = await execute_tool(
+                    call, env, 10, Path(folder), 3, AsyncMock(), desktop
+                )
+            self.assertIn("frame_id=1", feedback[1]["text"])
+            self.assertEqual(call.arguments, supplied)
+            env.exec.assert_awaited_once_with(
+                desktop.backend.command("screenshot", {}), timeout_sec=10
+            )
+
+    def test_error_streak_resets_on_change_or_success(self):
+        desktop = Desktop(X11())
+        self.assertEqual(desktop.observe("click", "stale"), 1)
+        self.assertEqual(desktop.observe("click", "stale"), 2)
+        self.assertEqual(desktop.observe("click", "outside"), 1)
+        self.assertEqual(desktop.observe("scroll", "outside"), 1)
+        self.assertEqual(desktop.observe("scroll", [{"type": "image_url"}]), 0)
+        self.assertEqual(desktop.observe("scroll", "outside"), 1)
+        self.assertEqual(desktop.observe("run_python", "outside"), 0)
+
     def test_http_only_offers_supported_actions_and_fixed_report(self):
         desktop = desktop_for("http://gui.local:8000 /app/.gui_token /app/output/answer.json")
         tools = tool_definitions(False, desktop)
