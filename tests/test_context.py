@@ -129,3 +129,58 @@ class ContextTest(TestCase):
         self.assertEqual(last["content"][0], self.history[-1]["content"][0])
         self.assertIn("2 actions left", last["content"][1]["text"])
         self.assertEqual(len(self.history[-1]["content"]), 1)
+
+    def add_call(self, arguments, content='{"return_code": 0, "stdout": "ok"}', name="run_shell"):
+        call_id = f"call-{len(self.history)}"
+        self.history.extend(
+            [
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(arguments)},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": call_id, "content": content},
+            ]
+        )
+
+    def test_planning_replays_only_latest_plan_and_keeps_original_history(self):
+        self.add_call({"command": "ls", "plan": "first plan"})
+        self.add_call({"command": "pwd", "plan": "second plan"})
+        before = deepcopy(self.history)
+        messages = request_messages(self.history, 10, planning=True)
+        note = json.loads(messages[-1]["content"])["harness_note"]
+        self.assertIn("second plan", note)
+        self.assertNotIn("first plan", note)
+        self.assertEqual(
+            json.loads(messages[2]["tool_calls"][0]["function"]["arguments"]), {"command": "ls"}
+        )
+        self.assertEqual(
+            json.loads(messages[4]["tool_calls"][0]["function"]["arguments"]), {"command": "pwd"}
+        )
+        self.assertEqual(messages[4]["tool_calls"][0]["id"], before[4]["tool_calls"][0]["id"])
+        self.assertEqual(messages[5]["tool_call_id"], before[5]["tool_call_id"])
+        self.assertEqual(self.history, before)
+        self.assertIn("first plan", self.history[2]["tool_calls"][0]["function"]["arguments"])
+
+    def test_planning_falls_back_to_prior_plan_when_latest_omits_it(self):
+        self.add_call({"command": "ls", "plan": "carry over"})
+        self.add_call({"command": "pwd"})
+        messages = request_messages(self.history, 10, planning=True)
+        note = json.loads(messages[-1]["content"])["harness_note"]
+        self.assertIn("carry over", note)
+
+    def test_planning_works_with_image_feedback_and_existing_notes(self):
+        image = [{"type": "image_url", "image_url": {"url": "photo"}}]
+        self.add_call({"path": "/app/photo.png", "plan": "inspect screenshot"}, image, "view_image")
+        messages = request_messages(self.history, 2, missing=["/app/out.csv"], planning=True)
+        content = messages[-1]["content"]
+        self.assertEqual(content[0], image[0])
+        note = content[1]["text"]
+        self.assertIn("inspect screenshot", note)
+        self.assertIn("/app/out.csv", note)
+        self.assertEqual(self.history[-1]["content"], image)

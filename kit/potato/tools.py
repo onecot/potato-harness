@@ -5,6 +5,7 @@ import binascii
 import json
 import re
 import shlex
+from copy import deepcopy
 from pathlib import Path
 
 from harbor.environments.base import BaseEnvironment, ExecResult
@@ -106,9 +107,29 @@ FINISH = {
     },
 }
 TOOLS = [RUN_SHELL, RUN_PYTHON, VIEW_IMAGE, READ_PDF, FINISH]
+PLAN_LIMIT = 400
 
 
-def parse_call(response: ChatCompletion) -> ToolCall:
+def tool_definitions(planning: bool) -> list[dict]:
+    """Request a checklist alongside the action without spending a separate turn."""
+    if not planning:
+        return TOOLS
+    tools = deepcopy(TOOLS)
+    for tool in tools:
+        function = tool["function"]
+        if function["name"] != "finish":
+            params = function["parameters"]
+            params["properties"]["plan"] = {
+                "type": "string",
+                "description": "Short checklist before this action: verified, pending, conditions.",
+                "minLength": 1,
+                "maxLength": PLAN_LIMIT,
+            }
+            params["required"].append("plan")
+    return tools
+
+
+def parse_call(response: ChatCompletion, *, planning: bool = False) -> ToolCall:
     """Validate the actual response before dispatching a tool."""
     choice = response.choices[0]
     calls = choice.message.tool_calls or []
@@ -122,8 +143,21 @@ def parse_call(response: ChatCompletion) -> ToolCall:
     if name in ("run_shell", "run_python", "view_image", "read_pdf"):
         key = {"run_shell": "command", "run_python": "code"}.get(name, "path")
         allowed = {key, "offset"} if name == "read_pdf" else {key}
+        if planning:
+            # Some gateways omit required metadata. Keep a valid action and reuse
+            # the last checklist rather than losing the entire trial.
+            allowed.add("plan")
         if not isinstance(args, dict) or key not in args or set(args) - allowed:
             raise ValueError(f"Invalid arguments for {name}")
+        if "plan" in args:
+            plan = args["plan"]
+            if (
+                not isinstance(plan, str)
+                or not plan.strip()
+                or len(plan) > PLAN_LIMIT
+                or "\x00" in plan
+            ):
+                raise ValueError("Invalid plan")
         if "offset" in args and (type(args["offset"]) is not int or args["offset"] < 0):
             raise ValueError("Expected a non-negative integer offset")
         value = args[key]
@@ -285,7 +319,9 @@ async def execute_tool(
         document = command.lstrip().startswith("pdftotext ") and result.return_code == 0
         feedback = execution_feedback(result, document=document)
     elif call.function_name == "read_pdf":
-        payload = await read_pdf(environment=environment, timeout_sec=timeout_sec, **call.arguments)
+        payload = await read_pdf(
+            call.arguments["path"], environment, timeout_sec, offset=call.arguments.get("offset", 0)
+        )
         feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "view_image":
         image = await view_image(call.arguments["path"], environment, timeout_sec)

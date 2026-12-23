@@ -1,4 +1,4 @@
-"""Potato V2a.3.2: a shell, Python and vision agent for Harbor."""
+"""Potato V2a.4: a shell, Python and vision agent for Harbor."""
 
 import asyncio
 import os
@@ -23,7 +23,7 @@ from pydantic import Field
 from .context import request_messages
 from .outputs import missing_outputs, output_paths, write_target
 from .python_session import PythonSession
-from .tools import TOOLS, execute_tool, parse_call
+from .tools import execute_tool, parse_call, tool_definitions
 
 MAX_TOKENS = 8192  # Shared by all trials, including those with thinking enabled.
 TIME_BUDGET = 570  # Leave 30 seconds before Harbor's 600-second cutoff.
@@ -49,6 +49,13 @@ Before retrying any state change, check whether it already succeeded.
 
 Save all requested outputs, verify the files or application state, then call finish."""
 
+PLAN_PROMPT = """
+Include a short plan in each non-finish tool call. Start with the user's deliverables.
+After each result update the whole checklist: verified facts, pending items, checks before
+changing data. Track each requested item. Only mark an action done after checking its result.
+For external changes, first check the current state and applicable rules, then read back
+the affected records. Verify outputs before finish. Keep secrets and raw data out of the plan."""
+
 
 class PotatoOptions(AgentOptions):
     """Track 2 experiment settings passed through Harbor's --ak flag."""
@@ -58,6 +65,7 @@ class PotatoOptions(AgentOptions):
     max_turns: int = Field(default=20, ge=1, le=40)
     python_state: bool = False
     early_output: bool = False
+    planning: bool = False
 
     def select_model(self, default: str) -> str:
         if self.model_id is None:
@@ -116,7 +124,12 @@ def remaining_timeout(deadline: float) -> int:
 
 
 async def ask_model(
-    client: AsyncOpenAI, model: str, messages: list[dict], deadline: float, thinking: bool
+    client: AsyncOpenAI,
+    model: str,
+    messages: list[dict],
+    deadline: float,
+    thinking: bool,
+    tools: list[dict],
 ) -> tuple[ChatCompletion, int]:
     """Retry one timeout or throttled request without repeating shell actions."""
     waited = 0
@@ -125,7 +138,7 @@ async def ask_model(
             response = await client.chat.completions.create(
                 model=model,
                 messages=messages,
-                tools=TOOLS,
+                tools=tools,
                 tool_choice="required",
                 parallel_tool_calls=False,
                 max_tokens=MAX_TOKENS,
@@ -156,7 +169,7 @@ class Potato(BaseAgent):
         return "Potato"
 
     def version(self) -> str:
-        return "2a.3.2"
+        return "2a.4"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -173,6 +186,9 @@ class Potato(BaseAgent):
         paths = output_paths(instruction) if self.options.early_output else []
         missing = None
         prompt = SYSTEM_PROMPT
+        tools = tool_definitions(self.options.planning)
+        if self.options.planning:
+            prompt += PLAN_PROMPT
         if paths:
             prompt += (
                 f"\nAim to write all requested files by call {write_target(max_turns)} of "
@@ -186,13 +202,14 @@ class Potato(BaseAgent):
                 name=self.name(),
                 version=self.version(),
                 model_name=model,
-                tool_definitions=TOOLS,
+                tool_definitions=tools,
                 extra={
                     "max_turns": max_turns,
                     "thinking": self.options.thinking,
                     "max_tokens": MAX_TOKENS,
                     "python_state": self.options.python_state,
                     "early_output": self.options.early_output,
+                    "planning": self.options.planning,
                 },
             ),
             steps=[
@@ -219,16 +236,18 @@ class Potato(BaseAgent):
                             turns_left,
                             python.names if self.options.python_state else None,
                             missing,
+                            planning=self.options.planning,
                         ),
                         deadline,
                         thinking=self.options.thinking,
+                        tools=tools,
                     )
                     step = record_response(trajectory, response, context)
                     step.extra["turns_left"] = turns_left
                     if waited:
                         step.extra["retry_wait_sec"] = waited
                     self._save(trajectory)
-                    call = parse_call(response)
+                    call = parse_call(response, planning=self.options.planning)
                     step.tool_calls = [call]
                     if call.function_name == "finish":
                         trajectory.extra = {"stop_reason": "finish"}

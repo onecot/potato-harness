@@ -232,7 +232,28 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 ### V2a.4 · Lập kế hoạch và theo dõi việc còn thiếu
 
-Một agent giữ danh sách ngắn gồm dữ liệu cần đọc, điều kiện được phép thay đổi và đầu ra cần kiểm tra. Cập nhật sau mỗi kết quả tool. Thử trên D6 và một bài đã đạt trọn điểm. Đối chiếu trạng thái trước và sau khi thao tác. Tham khảo [Plan-and-Solve](https://arxiv.org/abs/2305.04091) về chia nhỏ bài toán và [ReAct](https://arxiv.org/abs/2210.03629) về điều chỉnh hành động theo quan sát.
+**Giả thuyết** — khi một bài có nhiều yêu cầu, việc ghi rõ từng mục còn thiếu có thể giúp model kiểm tra điều kiện trước khi thao tác và tránh bỏ sót đầu ra. Tham khảo [Plan-and-Solve](https://arxiv.org/abs/2305.04091) về chia nhỏ bài toán và [ReAct](https://arxiv.org/abs/2210.03629) về điều chỉnh hành động theo quan sát. Cách gắn [kế hoạch vào lần gọi tool](README.md#lập-kế-hoạch-ở-v2a4) và giới hạn 400 ký tự là thử nghiệm của đội.
+
+**Cách đo** — V Swift bật thinking, 20 lượt, trần 8.192 token đầu ra mỗi lượt, giữ phiên Python và tắt cả `python_state` lẫn `early_output`. D6 có ba yêu cầu hỗ trợ. Kiểm tra model có đọc chính sách, xem trạng thái đơn trước khi sửa, đọc lại sau khi sửa và vượt qua điều kiện không gây tác động phụ hay không. D2 kiểm tra lại khả năng xử lý Excel. Dùng lại lần D2 của `v2a31-python-first` làm mốc để tiết kiệm quota.
+
+| Bài | Trường `plan` | Job | Điểm | Lượt | Token | Có kế hoạch / số thao tác |
+|---|---|---|---:|---:|---:|---:|
+| D6 | Tắt | `v2a4-control-d6` | 1 | 16 | 118.485 | — |
+| D6 | Tùy chọn | `v2a4-plan-d6` | 1 | 15 | 109.579 | 0/14 |
+| D6 | Bắt buộc | `v2a4-required-d6` | 1 | 16 | 142.207 | 2/15 |
+| D2 | Tắt | `v2a31-python-first` | 1 | 7 | 23.972 | — |
+| D2 | Tùy chọn | `v2a4-plan-d2` | 1 | 6 | 23.806 | 2/5 |
+| D2 | Bắt buộc | `v2a4-required-d2` | 1 | 7 | 24.126 | 3/6 |
+
+**D6 đối chứng** — cả năm tiêu chí đều đạt. Bộ chấm xác nhận không có tác động phụ. Agent đọc lại `answer.json` và kiểm tra trạng thái đóng của ba yêu cầu.
+
+**Thử lần đầu** — prompt yêu cầu lập kế hoạch nhưng schema cho phép bỏ qua. Trên D6, model đọc chính sách và đơn trước khi sửa, sau đó chỉ đọc lại `answer.json`. Cả 14 thao tác đều thiếu `plan`, nên điểm tối đa chưa cho thấy tác dụng của việc lập kế hoạch. Trên D2, chỉ hai thao tác đầu có `plan`. Số thao tác trong cột cuối không tính `finish`.
+
+**Điều chỉnh** — đưa `plan` vào danh sách `required` của bốn tool thao tác khi bật `planning`. Giữ nguyên prompt và giới hạn lượt. Đếm số lần model thực sự gửi kế hoạch và kiểm tra bằng chứng trong kết quả tool.
+
+**Kết quả** — trên D6, model cập nhật kế hoạch ở hai thao tác đầu rồi bỏ qua trong 13 thao tác còn lại. Model đọc chính sách và kiểm tra đơn trước khi sửa. Sau khi sửa, model nhận phản hồi của trang quản trị và kiểm tra lại `answer.json`, nhưng chưa truy vấn lại đơn để xác nhận. Cả năm tiêu chí và điều kiện không gây tác động phụ đều đạt. Trên D2, ba thao tác đầu có kế hoạch, ba thao tác sau dùng lại kế hoạch cũ. Cả hai bài đều gọi `finish`. Năm lần chạy mới dùng tổng cộng 418.203 token, không cộng lại lần D2 cũ.
+
+**Quyết định** — giữ `planning=false` mặc định. Mỗi cấu hình mới chỉ chạy một lần trên mỗi bài. Cả hai bài đã đạt trọn điểm khi tắt tính năng. Khi bật, kế hoạch vẫn dễ lỗi thời vì harness chấp nhận lệnh hợp lệ thiếu `plan`. Một hướng thử tiếp là giữ kế hoạch mới nhất ngay trong lời gọi tool của model ở lịch sử gửi đi, rồi đo lại tỷ lệ cập nhật và việc đọc lại trạng thái sau khi sửa.
 
 **Mục tiêu trước V2b** — đạt trọn điểm 4–5/6 bài mẫu với chi phí hợp lý và không thay đổi dữ liệu ngoài yêu cầu. Đây là mục tiêu nội bộ của đội. Hiệu quả của từng hướng trên Track 2 cần được đo riêng.
 

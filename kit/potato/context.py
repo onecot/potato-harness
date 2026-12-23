@@ -1,6 +1,7 @@
 """Build a smaller view of the history without editing the original observations."""
 
 import json
+from copy import deepcopy
 
 from .outputs import output_note
 
@@ -41,6 +42,8 @@ def request_messages(
     turns_left: int,
     python_names: list[str] | None = None,
     missing: list[str] | None = None,
+    *,
+    planning: bool = False,
 ) -> list[dict]:
     """Keep the task, all assistant calls and a matching result for each ID."""
     budget = f"\nYou have {turns_left} calls left including this one and finish."
@@ -51,10 +54,24 @@ def request_messages(
 
     # PDF instructions can still matter when the model writes the final files.
     documents_left = 2
+    latest_plan = None
     seen_image = False
     recent_start = len(history) - 2 * RECENT_PAIRS
     for i in range(len(history) - 1, 1, -1):
         message = history[i]
+        if planning and message["role"] == "assistant":
+            # Walk backwards through validated calls. Replay only the newest checklist
+            # next to the latest observation, leaving the trajectory and history intact.
+            args = json.loads(message["tool_calls"][0]["function"]["arguments"])
+            if "plan" in args:
+                plan = args.pop("plan")
+                if latest_plan is None:
+                    latest_plan = plan
+                messages[i] = deepcopy(message)
+                messages[i]["tool_calls"][0]["function"]["arguments"] = json.dumps(
+                    args, ensure_ascii=False
+                )
+            continue
         if message["role"] != "tool":
             continue
         content = message["content"]
@@ -71,6 +88,11 @@ def request_messages(
     # The note belongs to this request only. Do not accumulate reminders in history.
     used = (len(history) - 2) // 2
     note = output_note(missing, used, turns_left) or progress_note(used, turns_left)
+    if planning:
+        checklist = f"Your prior plan (unverified): {latest_plan}. " if latest_plan else ""
+        note = (
+            checklist + "Update plan from this result. Check pending items before finish. " + note
+        ).strip()
     if python_names:
         available = ", ".join(python_names)
         note = (

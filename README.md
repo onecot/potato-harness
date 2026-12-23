@@ -13,7 +13,8 @@
 - [V2a.2 · Chọn model và ngân sách](ROADMAP.md#v2a2--chọn-model-và-ngân-sách) (commit `d8dd4a6`) — thử V Pro, bật thinking hoặc tăng số lượt mà vẫn dùng cùng prompt và tool.
 - [V2a.3 · Đọc PDF](#đọc-pdf-ở-v2a3) (commit `79b5ab1`) — model đọc văn bản theo từng phần và có thể dùng bản đầy đủ trong script Python.
 - [V2a.3.1 · Giữ trạng thái Python](#giữ-trạng-thái-python-ở-v2a31) (commit `4f81cc9`) — các lần gọi `run_python` trong một bài dùng chung biến, hàm và thư viện đã import.
-- [V2a.3.2 · Ghi kết quả sớm](#ghi-kết-quả-sớm-ở-v2a32) — Potato theo dõi các file đề yêu cầu, nhắc model ghi đủ kết quả rồi đọc lại để kiểm tra.
+- [V2a.3.2 · Ghi kết quả sớm](#ghi-kết-quả-sớm-ở-v2a32) (commit `a4e2d90`) — Potato theo dõi các file đề yêu cầu, nhắc model ghi đủ kết quả rồi đọc lại để kiểm tra.
+- [V2a.4 · Lập kế hoạch](#lập-kế-hoạch-ở-v2a4) — Model cập nhật danh sách việc còn thiếu ngay khi gọi tool. Potato gửi lại bản mới nhất kèm kết quả thực thi.
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -173,6 +174,32 @@ track2 run -p tasks/examples -i 'd3.*' -k 3 -n 1 \
   --agent-import-path potato.agent:Potato \
   --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true \
   --ak max_turns=20 --ak python_state=false --ak early_output=true
+```
+
+### Lập kế hoạch ở V2a.4
+
+Bật bằng `--ak planning=true`. Mặc định tắt vì [thử nghiệm D6 và D2](ROADMAP.md#v2a4--lập-kế-hoạch-và-theo-dõi-việc-còn-thiếu) cho thấy model thường ngừng cập nhật kế hoạch sau vài thao tác đầu. Ví dụ trên D6, model có thể gọi `read_pdf` với các tham số sau.
+
+```json
+{
+  "path": "/app/files/chinh_sach_huy_doi_don.pdf",
+  "plan": "Cần kiểm tra YC-812, YC-815, YC-820. Đọc chính sách và đối chiếu từng đơn trước khi sửa. Sau đó kiểm tra lại đơn và ghi answer.json."
+}
+```
+
+1. [Agent](kit/potato/agent.py) yêu cầu model ghi việc đã xác nhận, việc còn thiếu và điều kiện cần kiểm tra trước khi thay đổi dữ liệu. Khi bật tính năng, schema của bốn tool thao tác yêu cầu trường `plan` tối đa 400 ký tự. `finish` giữ nguyên.
+2. [Tool](kit/potato/tools.py) chỉ thực thi hành động được yêu cầu. Kế hoạch đi cùng lệnh nên không cần thêm lượt gọi model, nhưng vẫn tốn token.
+3. [Hàm tạo context](kit/potato/context.py) đưa kế hoạch gần nhất vào `harness_note` cạnh kết quả mới. Nếu model vẫn bỏ qua trường này, Potato giữ lệnh hợp lệ và dùng lại kế hoạch gần nhất nếu có. Lịch sử gửi đi bỏ các bản kế hoạch cũ. Trong `trajectory.json`, từng bản vẫn nằm ở `steps[].tool_calls[].arguments.plan`.
+
+Kế hoạch do model tự ghi. Muốn biết đơn hàng đã đổi hay chưa, cần đọc lại trạng thái thực tế. Harness không tự xác minh từng mục hay chặn hành động dựa trên kế hoạch.
+
+Chạy một lần từ `kit/` bằng quota thật. Đổi `d6.*` thành `d2.*` để thử bài Excel hoặc đổi `planning=true` thành `planning=false` để chạy đối chứng.
+
+```bash
+track2 run -p tasks/examples -i 'd6.*' -k 1 -n 1 \
+  --agent-import-path potato.agent:Potato \
+  --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true \
+  --ak max_turns=20 --ak python_state=false --ak early_output=false --ak planning=true
 ```
 
 Trong `kit/`, Git chỉ theo dõi phần mã của đội ở `potato/`. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.

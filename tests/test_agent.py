@@ -5,8 +5,8 @@ import json
 import shlex
 import tempfile
 from pathlib import Path
-from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, patch
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import ANY, AsyncMock, patch
 
 import httpx
 from harbor.environments.base import ExecResult
@@ -15,6 +15,7 @@ from harbor.models.trajectories import Trajectory
 from openai import APIConnectionError, APITimeoutError, RateLimitError
 from openai.types.chat import ChatCompletion
 from potato.agent import Potato
+from potato.tools import PLAN_LIMIT, parse_call, tool_definitions
 
 
 def reply(*calls, response_id="response-1"):
@@ -42,6 +43,42 @@ def tool(arguments, name="run_shell", call_id="call-1"):
         "type": "function",
         "function": {"name": name, "arguments": arguments},
     }
+
+
+class PlanningArgsTest(TestCase):
+    def test_planning_does_not_mutate_the_default_schema(self):
+        enabled = tool_definitions(True)
+        self.assertIn("plan", enabled[0]["function"]["parameters"]["properties"])
+        for definition in enabled:
+            function = definition["function"]
+            self.assertEqual(
+                "plan" in function["parameters"].get("required", []), function["name"] != "finish"
+            )
+        for definition in tool_definitions(False):
+            self.assertNotIn("plan", definition["function"]["parameters"]["properties"])
+            self.assertNotIn("plan", definition["function"]["parameters"].get("required", []))
+
+    def test_missing_plan_preserves_a_valid_action(self):
+        call = parse_call(reply(tool('{"command":"ls"}')), planning=True)
+        self.assertEqual(call.arguments, {"command": "ls"})
+
+    def test_accepts_valid_plan_on_nonfinish_call(self):
+        args = {"command": "ls", "plan": "list files first"}
+        call = parse_call(reply(tool(json.dumps(args))), planning=True)
+        self.assertEqual(call.arguments, args)
+
+    def test_rejects_invalid_plan_values(self):
+        for plan in ["", "   ", 123, "x" * (PLAN_LIMIT + 1), "ok\x00bad"]:
+            with self.subTest(plan=plan), self.assertRaises(ValueError):
+                parse_call(reply(tool(json.dumps({"command": "ls", "plan": plan}))), planning=True)
+
+    def test_rejects_plan_on_finish(self):
+        with self.assertRaises(ValueError):
+            parse_call(reply(tool('{"reason":"done","plan":"done"}', "finish")), planning=True)
+
+    def test_rejects_plan_when_planning_disabled(self):
+        with self.assertRaises(ValueError):
+            parse_call(reply(tool('{"command":"ls","plan":"list files"}')))
 
 
 class PotatoTest(IsolatedAsyncioTestCase):
@@ -82,8 +119,39 @@ class PotatoTest(IsolatedAsyncioTestCase):
                 "max_tokens": 8192,
                 "python_state": False,
                 "early_output": False,
+                "planning": False,
             },
         )
+
+    async def test_planning_tracks_work_without_extra_actions(self):
+        self.agent.options = Potato.parse_options({"planning": "true"})
+        first = {"path": "/rules.pdf", "offset": 5, "plan": "Read rules, check eligibility"}
+        second = {"command": "ls", "plan": "Rules read, verify saved output"}
+        self.create.side_effect = [
+            reply(tool(json.dumps(first), "read_pdf")),
+            reply(tool(json.dumps(second), call_id="call-2")),
+            reply(tool("{}", "finish", "call-3")),
+        ]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout="answer.json")
+        with patch("potato.tools.read_pdf", return_value={"stdout": "rules"}) as pdf:
+            await self.agent.run("Read rules and check output", self.env, self.context)
+        pdf.assert_awaited_once_with("/rules.pdf", self.env, ANY, offset=5)
+        self.env.exec.assert_awaited_once()
+        self.assertEqual(self.env.exec.await_args.args, ("ls",))
+        self.assertEqual(self.create.await_count, 3)
+        trace = self.read_trace()
+        self.assertTrue(trace.agent.extra["planning"])
+        self.assertEqual(trace.steps[2].tool_calls[0].arguments, first)
+        self.assertEqual(trace.steps[3].tool_calls[0].arguments, second)
+        for definition in self.create.await_args.kwargs["tools"]:
+            function = definition["function"]
+            self.assertEqual(
+                "plan" in function["parameters"]["properties"], function["name"] != "finish"
+            )
+        for request, action in zip(self.create.await_args_list[1:], [first, second], strict=True):
+            last = request.kwargs["messages"][-1]
+            self.assertIn(action["plan"], json.loads(last["content"])["harness_note"])
+        self.assertNotIn(first["plan"], json.dumps(self.create.await_args.kwargs["messages"]))
 
     @patch.dict("os.environ", VNPTAI_MODELS="team/v-swift, team/v-flash, team/v-pro")
     async def test_model_options_reach_request_and_trace(self):
