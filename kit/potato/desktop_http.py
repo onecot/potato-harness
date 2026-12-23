@@ -7,7 +7,27 @@ from collections.abc import Callable, Mapping
 MAX_SCREEN_BYTES = 4 * 1024 * 1024
 Encoder = Callable[[dict], dict]
 # Verified on the public desktop image with a synthetic form (RESEARCH_V2B.md).
-HTTP_KEYS = {"Tab": ["Tab"], "Enter": ["Enter"], "Ctrl+A": ["ctrl", "a"]}
+HTTP_KEYS = {
+    "Tab": ["Tab"],
+    "Enter": ["Enter"],
+    "Backspace": ["BackSpace"],
+    "Delete": ["Delete"],
+    "Escape": ["Escape"],
+    "Space": ["space"],
+    "Up": ["Up"],
+    "Down": ["Down"],
+    "Left": ["Left"],
+    "Right": ["Right"],
+    "Home": ["Home"],
+    "End": ["End"],
+    "PageUp": ["Page_Up"],
+    "PageDown": ["Page_Down"],
+    "Ctrl+A": ["ctrl", "a"],
+    "Ctrl+S": ["ctrl", "s"],
+    "Shift+Tab": ["shift", "Tab"],
+    "Alt+Left": ["alt", "Left"],
+    "Ctrl+W": ["ctrl", "w"],
+}
 
 
 def scroll_payload(args: dict) -> dict:

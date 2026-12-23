@@ -1,8 +1,9 @@
-"""Potato V2b.2: a shell, Python, vision and desktop agent for Harbor."""
+"""Potato V2b.4: a shell, Python, vision and desktop agent for Harbor."""
 
 import asyncio
 import os
 from time import monotonic
+from typing import Literal
 
 from harbor.agents.base import AgentCapabilities, BaseAgent
 from harbor.agents.options import AgentOptions
@@ -13,6 +14,7 @@ from harbor.models.trajectories import (
     Agent,
     Metrics,
     Observation,
+    ObservationResult,
     Step,
     Trajectory,
 )
@@ -59,6 +61,32 @@ If a response is lost, take a screenshot and verify the state before considering
 Check rules and scope before changing any records. Never guess missing data. Verify saved
 results and any requested report before finish. Report any unresolved items honestly."""
 
+BROWSER_PROMPT = """
+Chỉ thao tác trong ứng dụng được giao. Không bấm thanh địa chỉ, hồ sơ hay cài đặt trình duyệt.
+- Khi cần đọc quy định, mở tài liệu trước. Nếu chưa tải, chụp lại. Đọc từ đầu, cuộn từng
+  nấc nhỏ. Nếu có tab tài liệu riêng và vẫn thấy tab ứng dụng, dùng Ctrl+W để đóng tài liệu.
+- Chỉ áp dụng các điều kiện ghi trong quy định. Đối chiếu từng điều kiện độc lập với hồ sơ,
+  kể cả ngưỡng số và thứ tự ưu tiên. Với chữ ký, đọc đúng tên vai trò bắt buộc và nhìn nét
+  mực ngay dưới nhãn đó. Ô trống ở vai trò khác không chứng minh thiếu chữ ký bắt buộc.
+  Không tự thêm điều kiện dựa trên các chỗ trống hoặc theo thông lệ.
+- Nếu danh sách có ô tìm kiếm hoặc lọc, lọc ngay theo phạm vi được giao trước khi xử lý
+  để thấy đủ các mục cần làm mà không phải duyệt nhiều trang. Xử lý lần lượt từng mục còn chờ.
+  Đọc mã, trạng thái và chứng từ của chính mục đó trước khi quyết định. Khi cuộn, dùng
+  frame_id ảnh mới nhất. Sau mỗi lần chuyển màn hình, xem lại nhãn cạnh ID màu hồng vì số có thể đổi.
+- Nếu phần cần kiểm tra bị cắt ở đáy ảnh, phải cuộn xuống xem đủ trước khi chọn thao tác.
+  Nếu thao tác cần điền trường bắt buộc (như ô mã lý do) ngay trên trang hiện tại, hãy dùng
+  click_target vào ô nhập (field) và type_text trước khi bấm nút hành động. Với hộp chọn thả
+  xuống (dropdown), bấm vào hộp rồi dùng phím Down/Up và Enter để chọn giá trị đúng. Kiểm tra
+  nội dung đã hiện trong ô. Trên trang xác nhận đối chiếu lại mã hồ sơ, thao tác và các trường
+  bắt buộc. Quay lại sửa nếu sai hoặc thiếu. Không đảo quyết định chỉ để hết lỗi. Khi đã thành
+  công, bấm đúng liên kết quay về danh sách mục đang xử lý (tránh bấm nhầm Trang chủ). Không
+  dùng Back để quay lại trang đã xác nhận. Không gửi lại hoặc sửa mục đã xử lý.
+- Sau khi lọc danh sách và thấy đủ các mã cần xử lý (ví dụ trang 1/1), ghi nhớ đủ danh sách
+  mã đó trong plan. Sau mỗi thông báo thành công, nếu cần báo cáo JSON, gọi save_report với
+  kết quả đã xác minh. Mỗi lần ghi thay thế toàn bộ báo cáo. Khi đã xử lý hết mọi mã trong
+  phạm vi và báo cáo khớp, gọi finish ngay, không quay lại duyệt danh sách.
+"""
+
 PLAN_PROMPT = """
 Include a short plan in each non-finish tool call. Start with the user's deliverables.
 After each result update the whole checklist: verified facts, pending items, checks before
@@ -77,6 +105,7 @@ class PotatoOptions(AgentOptions):
     early_output: bool = False
     planning: bool = False
     desktop: bool = True
+    desktop_vision: Literal["off", "feedback", "targets"] = "targets"
 
     def select_model(self, default: str) -> str:
         if self.model_id is None:
@@ -141,9 +170,13 @@ async def ask_model(
     deadline: float,
     thinking: bool,
     tools: list[dict],
+    *,
+    browser: bool = False,
 ) -> tuple[ChatCompletion, int]:
-    """Retry one timeout or throttled request without repeating shell actions."""
+    """Retry only model requests, never replay desktop or shell actions."""
     waited = 0
+    timeouts = 0
+    empty_retried = False
     while True:
         try:
             response = await client.chat.completions.create(
@@ -157,16 +190,39 @@ async def ask_model(
                 timeout=remaining_timeout(deadline),
                 **thinking_params(model, thinking),
             )
+            choice = response.choices[0] if response.choices else None
+            if (
+                choice
+                and choice.finish_reason == "stop"
+                and not choice.message.tool_calls
+                and not (choice.message.content or "").strip()
+                and not empty_retried
+                and monotonic() + 2 < deadline
+            ):
+                empty_retried = True
+                await asyncio.sleep(1)
+                waited += 1
+                continue
             return response, waited
         except (APITimeoutError, RateLimitError) as exc:
             delay = 1
             if isinstance(exc, RateLimitError):
                 retry_after = exc.response.headers.get("retry-after", "")
                 delay = max(1, int(retry_after)) if retry_after.isdecimal() else 30
-            if waited or monotonic() + delay + 1 >= deadline:
+            else:
+                timeouts += 1
+            # Preserve an in-progress browser session across a second timeout.
+            # Only use this extra attempt after two timeouts, never for throttling.
+            if waited:
+                if not (browser and timeouts == 2 and isinstance(exc, APITimeoutError)):
+                    raise
+                delay = 3
+                if monotonic() + delay + 60 >= deadline:
+                    raise
+            if monotonic() + delay + 1 >= deadline:
                 raise
             await asyncio.sleep(delay)
-            waited = delay
+            waited += delay
 
 
 class Potato(BaseAgent):
@@ -180,7 +236,7 @@ class Potato(BaseAgent):
         return "Potato"
 
     def version(self) -> str:
-        return "2b.2"
+        return "2b.4"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -195,26 +251,48 @@ class Potato(BaseAgent):
         model = self.options.select_model(conn.model_id)
         max_turns = self.options.max_turns
         desktop = desktop_for(instruction) if self.options.desktop else None
+        browser = desktop is not None and desktop.backend.name == "http"
         paths = output_paths(instruction) if self.options.early_output and not desktop else []
         missing = None
         prompt = SYSTEM_PROMPT
         if desktop:
             prompt = DESKTOP_PROMPT
+            targets = self.options.desktop_vision == "targets"
+            if self.options.desktop_vision != "off" and desktop.enable_feedback(targets=targets):
+                prompt += (
+                    "\nFirst check what changed in the last screen, then compare with your goal. "
+                    "A successful tool response alone does not prove a click worked. "
+                    "Check the field label before typing. If text went to the wrong field, "
+                    "restore it before proceeding. Never blindly append or submit twice."
+                )
+                if targets:
+                    prompt += (
+                        "\nUse click_target(frame_id, target_id) for pink numbered targets. "
+                        "Use the ID beside the desired control on the latest image, not its "
+                        "position in the page. Labels are visual hints only. Check the actual "
+                        "text. Use pixel click only for unmarked items."
+                    )
             if desktop.backend.name == "x11":
                 prompt += (
                     "\nUse read_pdf for local PDF instructions. Use persistent run_python for "
                     "calculations and requested files. After running code take a new screenshot "
-                    "before continuing on the desktop."
+                    "and click_target the intended field before typing. If Ctrl+A moves the cursor "
+                    "instead of selecting all, use Ctrl+/ or End with Backspace."
+                    "\nNếu đề yêu cầu đọc từng trang trên màn hình, hãy lần lượt xem đến trang "
+                    "cuối theo chỉ báo số trang, kể cả khi đã thấy dữ liệu cần tìm. Kiểm tra "
+                    "chuyển đúng trang sau mỗi lần bấm. Sau đó mới điền và lưu kết quả."
                 )
             else:
-                prompt += (
-                    "\nClick only in the requested application. For scroll, point inside the target "
-                    "panel and use the latest frame_id. For a requested JSON report, use "
-                    "save_report with a complete report object after checking the app state."
-                )
+                prompt += BROWSER_PROMPT
         tools = tool_definitions(self.options.planning, desktop)
         if self.options.planning:
             prompt += PLAN_PROMPT
+            if browser:
+                prompt += (
+                    "\nTrong plan, ghi ngắn gọn dữ kiện từ tài liệu, mã mục cần làm, "
+                    "điều kiện đạt hoặc vi phạm và kết quả đã lưu của từng mục. "
+                    "Ghi lại dữ kiện ở mỗi lượt để không mất khi ảnh cũ bị lược bỏ."
+                )
         if paths:
             prompt += (
                 f"\nAim to write all requested files by call {write_target(max_turns)} of "
@@ -236,7 +314,14 @@ class Potato(BaseAgent):
                     "python_state": self.options.python_state,
                     "early_output": self.options.early_output and desktop is None,
                     "planning": self.options.planning,
-                    **({"desktop": desktop.backend.name} if desktop else {}),
+                    **(
+                        {
+                            "desktop": desktop.backend.name,
+                            "desktop_vision": self.options.desktop_vision if desktop.visual else "off",
+                        }
+                        if desktop
+                        else {}
+                    ),
                 },
             ),
             steps=[
@@ -246,6 +331,7 @@ class Potato(BaseAgent):
         )
         self._save(trajectory)
         messages = [{"role": s.source, "content": s.message} for s in trajectory.steps]
+        form_views: tuple[int, ...] = ()
         deadline = monotonic() + TIME_BUDGET
         python = PythonSession(environment)
 
@@ -255,6 +341,23 @@ class Potato(BaseAgent):
             ) as client:
                 for turn in range(max_turns):
                     turns_left = max_turns - turn
+                    # Once we have possible receipts, reserve the final call for
+                    # reporting. The model may stop if the evidence is insufficient.
+                    available = tools
+                    report_only = turns_left == 1 and bool(form_views)
+                    check_form = bool(form_views) and form_views[-1] == len(messages) - 1
+                    if report_only:
+                        available = [
+                            spec
+                            for spec in tools
+                            if spec["function"]["name"] in ("save_report", "finish")
+                        ]
+                    elif check_form:
+                        available = [
+                            spec
+                            for spec in tools
+                            if spec["function"]["name"] in ("save_report", "screenshot")
+                        ]
                     response, waited = await ask_model(
                         client,
                         model,
@@ -265,10 +368,14 @@ class Potato(BaseAgent):
                             missing,
                             planning=self.options.planning,
                             desktop=desktop is not None,
+                            browser=browser,
+                            report_status=desktop.report_status if browser else None,
+                            form_views=form_views,
                         ),
                         deadline,
                         thinking=self.options.thinking,
-                        tools=tools,
+                        tools=available,
+                        browser=browser,
                     )
                     step = record_response(trajectory, response, context)
                     step.extra["turns_left"] = turns_left
@@ -277,21 +384,58 @@ class Potato(BaseAgent):
                     self._save(trajectory)
                     call = parse_call(response, planning=self.options.planning, desktop=desktop)
                     step.tool_calls = [call]
-                    if call.function_name == "finish":
-                        trajectory.extra = {"stop_reason": "finish"}
+                    if (report_only or check_form) and not any(
+                        spec["function"]["name"] == call.function_name for spec in available
+                    ):
+                        feedback = (
+                            "No action sent. Check the previous image. Save verified results "
+                            "with save_report or take a screenshot if uncertain."
+                        )
+                        observation = ObservationResult(
+                            source_call_id=call.tool_call_id, content=feedback
+                        )
+                        step.extra["unavailable_tool"] = call.function_name
+                    elif call.function_name == "finish":
+                        missing_report = browser and desktop.report_status == ""
+                        trajectory.extra = {
+                            "stop_reason": "missing_report" if missing_report else "finish"
+                        }
                         return
 
-                    feedback, observation = await execute_tool(
-                        call,
-                        environment,
-                        remaining_timeout(deadline),
-                        self.logs_dir,
-                        step.step_id,
-                        python,
-                        desktop,
-                    )
+                    else:
+                        feedback, observation = await execute_tool(
+                            call,
+                            environment,
+                            remaining_timeout(deadline),
+                            self.logs_dir,
+                            step.step_id,
+                            python,
+                            desktop,
+                        )
                     step.observation = Observation(results=[observation])
                     if desktop:
+                        if (
+                            desktop.visual
+                            and desktop.frame
+                            and call.function_name in desktop.actions
+                            and isinstance(feedback, list)
+                        ):
+                            if (
+                                browser
+                                and desktop.report_status is not None
+                                and desktop.visual.button_disappeared
+                            ):
+                                # The assistant call precedes its tool result in messages.
+                                form_views = (*form_views[-1:], len(messages) + 1)
+                                step.extra["form_view"] = True
+                            step.extra["screen"] = {
+                                "frame_id": desktop.frame.frame_id,
+                                "no_progress_streak": desktop.visual.streak,
+                                "targets": [
+                                    {"id": i, "kind": target.kind, "center": target.center}
+                                    for i, target in enumerate(desktop.visual.targets, 1)
+                                ],
+                            }
                         failures = desktop.observe(call.function_name, feedback)
                         if failures:
                             step.extra["consecutive_desktop_errors"] = failures

@@ -91,7 +91,29 @@ Giữ nguyên dữ liệu đề và kết quả cũ. Đánh giá việc lưu b�
 2. [VLAA-GUI, bảng 11](https://arxiv.org/pdf/2604.21375#page=25) cho thấy hiệu quả của việc ép đổi cách phụ thuộc vào số bước. Với Gemini 3 Flash trên OSWorld, ở 50 bước tỷ lệ hoàn thành tăng 4,24 điểm phần trăm, ở 15 bước giảm 6,15 điểm. Với Sonnet 4.6 ở 15 bước lại tăng 1,43 điểm. Số bước trong paper và số lượt gọi model của Potato không tương đương. Chưa có căn cứ chọn ngưỡng dừng cứng ở 20 lượt.
 3. [RegionFocus, ICCV 2025, bảng 2 và mục Runtime Analysis](https://openaccess.thecvf.com/content/ICCV2025/papers/Luo_Visual_Test-time_Scaling_for_GUI_Agent_Grounding_ICCV_2025_paper.pdf) thử trên các website tương tác của WebVoyager. Qwen2.5-VL-7B đạt 32,5% khi chạy gốc và 41,1% khi dùng RegionFocus. Mỗi lần kích hoạt cần sáu lượt suy luận để chọn vùng, đề xuất và tổng hợp hành động. Để dành cho trường hợp đã biết click trượt nhưng vẫn không xác định được đúng vị trí.
 
-### Thử nghiệm đề xuất cho Potato
+### Thử nghiệm điều hướng HTTP
+
+Trên một trang HTML tự tạo trong container dùng cùng image desktop với D1, bốn tổ hợp sau đều nhận HTTP 200. Đã đối chiếu ảnh trước và sau. Môi trường thử dùng mạng riêng và token giả.
+
+| Dữ liệu `keys` | Thay đổi quan sát được |
+|---|---|
+| `["alt", "Left"]` | Quay từ trang 2 về trang 1 trong cùng tab |
+| `["ctrl", "w"]` | Đóng tab mới mở, trở về tab biểu mẫu còn lại |
+| `["shift", "Tab"]` | Tiêu điểm chuyển về nút đánh dấu trang của trình duyệt |
+| `["Page_Down"]` | Trang cuộn xuống, vị trí thanh cuộn thay đổi |
+| `["Down"]`, `["Up"]`, `["Enter"]` | Đổi mục trong hộp chọn `<select>` từ `CD` sang `DD` |
+| `["End"]`, `["BackSpace"]`, `["Home"]`, `["Delete"]`, `["Left"]`, `["Right"]`, `["space"]` | Chỉnh sửa trực tiếp nội dung `<input>` từ `abc` thành `b ` |
+| `["Escape"]`, `["Page_Up"]`, `["ctrl", "s"]` | Trang HTML ghi nhận đúng sự kiện phím `Escape`, `PageUp` và `Ctrl+s` |
+
+Chỉ dùng Ctrl+W khi vẫn nhìn thấy tab gốc. Cần kiểm tra nơi nhận bàn phím sau khi bấm Tab hoặc Shift+Tab.
+
+### Kiểm tra ngoại tuyến trên V2b.4
+
+Chạy `VisualFeedback(True)` trên PNG gốc từ hai job V2b.2. Ở D1, cả năm ảnh đều có mục tiêu cho ô tìm kiếm, liên kết quy chế và liên kết mở phiếu. Ở D4, cả 17 ảnh có đủ ba ô nhập, nút chuyển trang và nút lưu. Nhiều ảnh cùng một bố cục nên đây là phép thử hồi quy. Khi đổi bố cục, [kiểm thử ảnh tự tạo](tests/test_targets.py) kiểm tra thêm tâm ô sau khi điền, khung bảng nhạt và nhiễu màu ở viền chữ.
+
+Trong job `v2b4-http-d1-plan`, ảnh bước 11 gom nút xác nhận và liên kết quay lại thành một liên kết duy nhất. Vì vậy cảnh báo dựa trên nút bấm đã bỏ sót thao tác lặp. Sau khi tách nền màu đặc khỏi chữ liên kết, phát lại ảnh ở bước 11, 12, 14 và 15 đã nhận diện được hai mục riêng và báo nguy cơ gửi trùng ở vị trí cũ. Ảnh lưu trong job này đã có nhãn. Phép thử đó không thay thế kiểm tra log của lần chạy mới.
+
+### Thiết kế thử nghiệm cho Potato
 
 **Bản đầu.** Giữ ảnh gốc sau thao tác. Dùng code so với ảnh ngay trước đó ở cùng kích thước và cùng phiên desktop. Gửi thêm vùng thay đổi quan sát được và thao tác đã thực thi trong phản hồi tool. Khi ảnh cũ mất hiệu lực hoặc lệnh bị từ chối, báo thiếu dữ liệu hoặc chưa thực thi. Không tính đó là một lần click vô hiệu.
 

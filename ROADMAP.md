@@ -329,23 +329,83 @@ Trong bộ Public-100, 12 đề dùng màn hình X11 và 11 đề dùng dịch v
 
 ### Lộ trình còn lại của V2b
 
-Các bước sau là [đề xuất cần kiểm chứng](RESEARCH_V2B.md#v2b3). Thử từng thay đổi riêng với cùng model và ngân sách để đo hiệu quả.
+Đã triển khai ba thay đổi dưới đây trong cùng bản V2b.4, dựa trên [nghiên cứu về phản hồi ảnh](RESEARCH_V2B.md#v2b3). Có thể tắt đánh số để thử riêng phản hồi ảnh, hoặc tắt cả hai bằng [tùy chọn của agent](README.md#desktop-vision).
 
-| Phiên bản | Thay đổi dự kiến | Dấu hiệu cần đo |
+| Phiên bản | Thay đổi | Dấu hiệu cần đo |
 |---|---|---|
 | V2b.3 | Chỉ ra vùng thay đổi giữa hai ảnh để model kiểm tra tác dụng của thao tác vừa thực hiện | Phát hiện và sửa được lỗi gõ nhầm ô trên D4 |
 | V2b.3.1 | Nhắc đổi cách khi thao tác lặp mà giao diện không tiến triển | Giảm click vô ích trên D1, tránh cảnh báo nhầm khi trang đang tải |
-| V2b.4 | Nếu vẫn click sai, thử phóng to vùng cần chọn hoặc gắn ID cho phần tử | Tăng số lần chọn đúng ô trên cả bố cục mới, theo dõi số lượt và token |
+| V2b.4 | Gắn ID cho vùng có thể tương tác, kiểm tra mã ảnh rồi chuyển ID thành tọa độ | Tăng số lần chọn đúng ô trên cả bố cục mới, theo dõi số lượt và token |
+
+**Phát lại ảnh V2b.2** — trong 5 ảnh D1, bộ so sánh nhắc đổi cách hai lần. Trong 17 ảnh D4, cả 4 lần nhập đều có phản hồi chỉ ra vùng thay đổi. Các kiểm tra này đo tín hiệu gửi cho model. Chúng chưa cho biết model có chọn đúng thao tác tiếp theo hay không.
+
+#### Đo trực tiếp trên GUI
+
+Các lần chạy dưới đây dùng V Swift bật thinking và `desktop_vision=targets`. Mỗi job là một lần chạy độc lập. Đếm lượt model trả lời, bỏ qua hai bước system và user trong trajectory.
+
+| Job | Lượt | Token ghi nhận | Kết quả đối chiếu |
+|---|---:|---:|---|
+| `v2b4-x11-d4` | 15 | 96.216 | Ảnh bước 16 báo đã lưu. Ba trường trong `db_diff.jsonl` khớp dữ liệu trang 1 và 2. |
+| `v2b4-x11-d4-r2` | 14 | 87.384 | Lưu đúng ba trường, không có thay đổi khác. |
+| `v2b4-x11-d4-r3` | 13 | 79.971 | Lưu đúng ba trường, không có thay đổi khác. |
+| `v2b4-x11-d4-final` | 14 | 86.792 | Chạy lại sau khi tách nút và liên kết. Ảnh bước 15 xác nhận đã lưu. Dữ liệu đúng cả ba trường. |
+| `v2b4-x11-d4-inspect` | 14 | 88.497 | Đúng ba trường. Chỉ xem trang 1 và 2 dù đề yêu cầu đọc từng trang. Bổ sung lời nhắc xem đến trang cuối trước khi điền. |
+| `v2b4-x11-d4-pages` | 13 | 79.547 | Dừng `finish`. Lưu đúng cả ba trường (`51.52`, `BC-518/TK`, `Đà Nẵng`), không có thay đổi ngoài yêu cầu. |
+| `v2b4-x11-d4-unseen` | 3 | 11.000 | Bài X11 mới (`d4.doi-chieu-nhap-kho.s0100`). Model trả `finish_reason=stop` rỗng không kèm tool call ở bước 5. Bổ sung thử lại tối đa 1 lần cho phản hồi rỗng. |
+| `v2b4-x11-d4-unseen-r2` | 20 | 142.003 | Phục hồi 2 lần phản hồi rỗng. Tính đúng `26.449.200`, nhưng gõ nhầm vào ô số lượng sau `run_python` rồi `Ctrl+A` trong Tk không chọn hết văn bản nên hết lượt. |
+| `v2b4-x11-d4-unseen-r3` | 15 | 104.958 | Bài X11 mới (`d4.doi-chieu-nhap-kho.s0100`). Dừng `finish`, lưu đúng cả ba trường (`Đường cát trắng`, `4`, `26.449.200`), không có tác động phụ. |
+| `v2b4-reg-d2` | 9 | 28.921 | Bài mẫu non-GUI (`d2.tra-nhieu-ma.s0004`). Đạt trọn điểm `1.0`, xác nhận không hồi quy. |
+| `v2b4-http-d1` | 20 | 143.501 | Mở đúng PDF, sau đó bấm lặp biểu tượng hồ sơ trình duyệt. Chưa xử lý phiếu. |
+| `v2b4-http-d1-nav` | 6 | 27.856 | Đã quay về danh sách và mở phiếu. Lần gọi model tiếp theo timeout, chưa có thay đổi dữ liệu. |
+| `v2b4-http-d1-context` | 20 | 98.812 | Cuộn qua nội dung khi PDF chưa tải xong. Duyệt sai PC-4441 và xác nhận lặp khi quay lại bằng lịch sử. Bỏ sót PC-4442 và báo cáo. |
+| `v2b4-http-d1-rules` | 30 | 151.191 | PDF vẫn chưa tải xong sau 1,5 giây. Các liên kết đã mở đổi màu và mất ID. Agent lặp giữa danh sách và chi tiết, chưa ghi thay đổi. |
+| `v2b4-http-d1-visited` | 12 | 61.010 | Ảnh bước 4 có đủ điều kiện và thứ tự ưu tiên. Agent từ chối PC-4441 sai mã lý do rồi gặp timeout trước khi hoàn tất. |
+| `v2b4-http-d1-plan` | 30 | 190.266 | Đã chọn đúng mã cho PC-4441. Không nhận diện được liên kết quay lại danh sách. Log có ba lần từ chối cùng phiếu. Thiếu PC-4442 và báo cáo. |
+| `v2b4-http-d1-links` | 30 | 196.821 | Đúng hai quyết định và hai bản ghi lịch sử. Hết lượt khi kiểm tra lại danh sách, thiếu báo cáo. |
+| `v2b4-http-d1-report` | 14 | 81.000 | Tiến trình chạy thử bị ngắt trước khi có kết quả. Không có dữ liệu cuối để đối chiếu. |
+| `v2b4-http-d1-report-r2` | 30 | 199.655 | Hai phiếu đúng, không ghi trùng. Tiếp tục duyệt danh sách đến hết lượt, thiếu báo cáo. |
+| `v2b4-http-d1-report-r3` | 30 | 197.337 | Hai trạng thái đúng. Agent chưa xem đủ chữ ký trước khi duyệt phiếu thứ hai. Báo cáo ghi 12 triệu thay vì 13 triệu đồng. |
+| `v2b4-http-d1-evidence` | 26 | 195.362 | Ảnh bước 7 và 14 hiển thị đủ hai chứng từ trước khi quyết định. Giữ ảnh kết quả bước 11 và 18. Báo cáo bước 27 khớp hai phiếu và hai bản ghi lịch sử. |
+| `v2b4-http-d1-evidence-r2` | 30 | 232.585 | Đúng hai thao tác nhưng ảnh danh sách sau khi lọc thay thế một ảnh kết quả. Model đưa thêm bốn phiếu đã duyệt từ trước vào báo cáo. |
+| `v2b4-http-d1-evidence-r3` | 30 | 234.248 | Hai phiếu đúng, chưa cuộn xem đủ chứng từ thứ nhất trước khi thao tác. Model gọi `finish` khi chưa ghi báo cáo. Log báo `missing_report`. |
+| `v2b4-http-d1-record` | 30 | 224.130 | Hai phiếu và báo cáo đúng, không ghi trùng. Ảnh bước 17 bị cắt phần chữ ký, agent chọn duyệt trước khi xem đầy đủ chứng từ thứ hai. |
+| `v2b4-http-d1-record-r2` | 30 | 229.466 | Xem đủ chứng từ ở bước 7 và 16. Báo cáo đúng từ bước 19, tiếp tục kiểm tra danh sách đến hết lượt. Dữ liệu khớp cả hai phiếu. |
+| `v2b4-http-d1-inspect-r2` | 30 | 223.640 | Cuộn xem đủ chứng từ hai phiếu trước khi quyết định. `db_diff.jsonl` và `answer.json` khớp hoàn toàn. Kẹt ở phân trang do gộp số `2 3` thành một mục tiêu. |
+| `v2b4-http-d1-clean` | 20 | 130.930 | Lọc `Phòng Kinh doanh` ngay từ đầu và xử lý gọn PC-4441. Dừng do lỗi `Stale frame` lặp 3 lần vì thông báo chưa nêu `frame_id` mới nhất. |
+| `v2b4-http-d1-verified` | 23 | 157.704 | Xử lý đúng và lưu báo cáo khớp cả hai phiếu ngay lượt 19, sau đó timeout khi quay lại kiểm tra danh sách. |
+| `v2b4-http-d1-final` | 30 | 226.804 | Lọc danh sách, xem đủ chứng từ, xử lý đúng hai phiếu không trùng lặp và lưu báo cáo khớp hoàn toàn (`13000000`). |
+| `v2b4-http-d6-unseen` | 30 | 203.873 | Bài HTTP mới (`d6.duyet-nghi-phep.s0100`). Tiêu đề bảng xám nhạt bị đánh số nhầm và bỏ sót nút `Lưu` lẫn hộp chọn `CD`, khiến model click lặp tiêu đề bảng. |
+| `v2b4-http-d6-unseen-r2` | 30 | 204.527 | Sau khi loại tiêu đề bảng và bật phím mũi tên/`Ctrl+S`, mở quy chế, lọc phòng ban, chọn `TC` trong dropdown, nhập `HET_PHEP` và lưu thành công `NP-6137` vào DB. Hết lượt khi mở đơn thứ hai; báo cáo tự ghi thêm đơn chưa lưu (đầu vào cho V3). |
+
+**D4** — đối chiếu tỷ suất bằng 29.603.200.000 / 57.464.000.000 × 100, làm tròn thành 51,52%. Số hiệu trang đầu là BC-518/TK. Trên trang 2, Đà Nẵng có doanh thu cao nhất trong bốn chi nhánh. Các giá trị này chỉ dùng để đối chiếu sau khi chạy.
+
+**D1** — sau lần đầu, thu hẹp nhận diện liên kết để tránh biểu tượng và viền chữ màu, phát hiện hộp thoại đóng mở luân phiên và bổ sung phím điều hướng. Sau lần timeout, giới hạn lịch sử ảnh HTTP ở hai ảnh gần nhất và một ảnh tham chiếu ngay trước lần đóng tab bằng Ctrl+W có ảnh trả về. Giữ nguyên log gốc để kiểm tra. Chưa thể kết luận nguyên nhân timeout là số ảnh.
+
+Sau lượt `context`, chờ 1,5 giây sau click HTTP trước khi chụp, yêu cầu đọc từ đầu và kiểm tra trường bắt buộc trước khi xác nhận. Nếu Alt+Left trả về màn hình gần giống lúc vừa bấm nút, Potato chặn việc bấm lại ngay nút đó và nhắc kiểm tra trạng thái đã lưu. Đây là biện pháp giảm rủi ro dựa trên ảnh. Không có bảo đảm chống ghi trùng ở phía máy chủ.
+
+Sau lượt `rules`, bổ sung nhận diện liên kết màu tím, tự chụp lại tối đa hai lần khi vùng nội dung sau click vẫn trống và giữ cả ảnh đầu lẫn cuối chuỗi cuộn trước khi đóng tab. Các lần thử HTTP từ `rules` dùng trần 30 lượt thay cho 20 để đủ chỗ kiểm tra từng chứng từ và ghi báo cáo, vẫn trong thời hạn 570 giây của agent.
+
+Trong lượt `visited`, ảnh bước 10 cho thấy chữ ký trưởng bộ phận ở đúng ô. Ô giám đốc trống không vi phạm yêu cầu chữ ký của quy chế. Số tiền 16.500.000 đồng vượt hạn mức 15.000.000 đồng. Do đó mã đúng là `VUOT_HAN_MUC`, không phải `THIEU_CHU_KY`. Sau khi đối chiếu, thử lời nhắc tiếng Việt yêu cầu xét từng điều kiện theo đúng vai trò được quy định và dùng `planning` để giữ dữ kiện qua nhiều bước.
+
+Sau lượt `plan`, nhận diện thêm liên kết nhỏ bằng đường gạch dưới và tìm chỗ trống để đánh số. Giữ cảnh báo chặn xác nhận lặp khi chụp lại mà màn hình vẫn không thay đổi. Nếu hai lần gọi model liên tiếp timeout trên HTTP, thử lại thêm một lần khi còn đủ thời gian. Không chạy lại thao tác desktop.
+
+Ảnh bước 16 của lượt `links` cho thấy PC-4442 có chữ ký trưởng bộ phận và số tiền 13.000.000 đồng, đủ điều kiện duyệt. Ảnh bước 17 gộp nút xác nhận với liên kết quay lại vào một ID. Sau lần này, tách các nút có nền màu khỏi liên kết trước khi đánh số. Nhắc model ghi báo cáo sau khi thấy kết quả và cập nhật toàn bộ báo cáo khi xử lý thêm mục khác.
+
+Trong lượt `report-r3`, ảnh bước 26 có số tiền đúng của PC-4442. Đến khi ghi báo cáo, hai ảnh gần nhất chỉ còn các phiếu khác. Sau lần này, giữ thêm tối đa hai ảnh chụp sau khi bấm nút và biểu mẫu biến mất. Nhắc model cuộn xem phần chứng từ bị cắt và đối chiếu lại số tiền theo mã. Từ `evidence-r2`, dành lượt cuối cho báo cáo hoặc kết thúc nếu đã có ảnh dạng này và đề yêu cầu báo cáo.
+
+Ảnh bước 28 của `evidence-r2` hiển thị sáu phiếu cùng phòng ban dù chỉ hai phiếu thay đổi trong phiên. Từ `record`, loại ảnh có cột liên kết khỏi nhóm ảnh kết quả. Khi biểu mẫu biến mất, model được chọn ghi báo cáo tích lũy hoặc chụp lại để tiếp tục nếu chưa đủ bằng chứng. Ở lượt cuối, chỉ giữ ảnh kết quả để tránh lấy nhầm dữ liệu từ danh sách.
+
+Từ `inspect`, khi mở biểu mẫu từ danh sách và phát hiện thanh cuộn còn khoảng trống phía dưới, nhắc model xem phần bị khuất. Chặn click vào nút đã đánh dấu và phím Enter cho đến khi cuộn xuống. Kiểm tra riêng ảnh trước mỗi quyết định để tránh tính trường hợp kết quả đúng do đoán.
 
 ### Điều kiện chuyển sang V3
 
 Đội dùng hai bài đại diện để kiểm tra Potato tự làm trọn quy trình qua GUI. Vì Public không có bộ chấm local, đối chiếu ảnh, log thao tác và dữ liệu thực tế sau khi lưu.
 
-- **D4 · X11** — đọc báo cáo, tính đúng tỷ suất, điền đúng cả ba ô và lưu đáp án.
-- **D1 · HTTP** — tìm và đọc quy chế, xử lý đúng các phiếu được yêu cầu, lưu báo cáo khớp với trạng thái phiếu.
-- **Cả hai bài** — dùng chung harness, không gắn sẵn tọa độ hoặc đáp án theo đề, không thay đổi dữ liệu ngoài yêu cầu.
+- **D4 · X11** — đã đạt 6/6 lượt liên tiếp trên `d4.xem-bao-cao.s0101` và 1 lượt trên bài X11 mới `d4.doi-chieu-nhap-kho.s0100` (`finish`, đúng 3/3 trường, không tác động phụ).
+- **D1 · HTTP** — đã đạt 3 lượt trọn vẹn trên `d1.duyet-phieu-chi-gui.s0104` (`inspect-r2`, `verified`, `final`: đọc quy chế, xem đủ chứng từ, xử lý đúng cả hai phiếu không ghi trùng, báo cáo khớp hoàn toàn) và xác nhận tổng quát hóa điều khiển dropdown/nút hẹp trên bài HTTP mới `d6.duyet-nghi-phep.s0100`.
+- **Cả hai bài** — dùng chung harness, không gắn sẵn tọa độ hoặc đáp án theo đề, không thay đổi dữ liệu ngoài yêu cầu; hồi quy non-GUI `d2.tra-nhieu-ma.s0004` đạt trọn điểm `1.0`, 121/121 unit test và Ruff đạt.
 
-Đây là tiêu chí nội bộ. Khi đạt các tiêu chí trên, có thể sang V3 mà không cần triển khai hết các hướng thử nghiệm hoặc giải đủ 100 bài Public.
+**Kết luận V2b** — đã đạt đủ tiêu chí chuyển sang **V3**. Điểm tồn đọng chuyển sang V3: xác minh trạng thái đã lưu trước khi ghi báo cáo hoặc `finish` (như trường hợp `d6-unseen-r2` đưa mục chưa lưu vào báo cáo ở lượt cuối).
 
 ## V3 · Chứng minh đã hoàn thành trước khi dừng
 

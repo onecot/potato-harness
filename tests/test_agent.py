@@ -103,6 +103,83 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertNotIn("not-a-real-key", data)
         return Trajectory.model_validate_json(data)
 
+    async def test_desktop_target_click_and_no_progress_are_auditable(self):
+        import cv2
+        import numpy as np
+
+        image = np.full((150, 400, 3), 230, np.uint8)
+        cv2.rectangle(image, (90, 50), (185, 82), (25, 75, 230), -1)
+        raw = cv2.imencode(".png", image)[1].tobytes()
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=base64.b64encode(raw).decode())
+        self.create.side_effect = [
+            reply(tool("{}", "screenshot", "shot")),
+            reply(tool('{"frame_id":1,"target_id":1}', "click_target", "first")),
+            reply(tool('{"frame_id":2,"target_id":1}', "click_target", "second")),
+            reply(tool("{}", "finish", "end")),
+        ]
+        await self.agent.run("Use DISPLAY=:99", self.env, self.context)
+        trace = self.read_trace()
+        self.assertEqual(trace.agent.extra["desktop_vision"], "targets")
+        screen = trace.steps[2].extra["screen"]
+        self.assertEqual(screen["frame_id"], 1)
+        x, y = screen["targets"][0]["center"]
+        self.assertTrue(90 < x < 185 and 50 < y < 82)
+        self.assertIn(f"mousemove {x} {y}", self.env.exec.await_args_list[1].args[0])
+        self.assertEqual(trace.steps[4].extra["screen"]["no_progress_streak"], 2)
+        self.assertIn("without clear progress", trace.steps[4].observation.results[0].content[1].text)
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+
+    async def test_http_report_last_call_retains_the_form_result(self):
+        import cv2
+        import numpy as np
+
+        def screen(image):
+            data = cv2.imencode(".png", image)[1].tobytes()
+            return ExecResult(return_code=0, stdout=base64.b64encode(data).decode())
+
+        page = np.full((150, 400, 3), 230, np.uint8)
+        form = page.copy()
+        cv2.rectangle(form, (90, 50), (185, 82), (25, 75, 230), -1)
+        self.agent.options.max_turns = 6
+        self.env.exec.side_effect = [
+            screen(form), screen(page), screen(form), screen(form), ExecResult(return_code=0)
+        ]
+        self.create.side_effect = [
+            reply(tool("{}", "screenshot", "start")),
+            reply(tool('{"frame_id":1,"target_id":1}', "click_target", "submit")),
+            reply(tool('{"frame_id":2,"x":100,"y":62}', "click", "invalid")),
+            reply(tool("{}", "screenshot", "next")),
+            reply(tool("{}", "screenshot", "later")),
+            reply(tool('{"report":{"count":1}}', "save_report", "report")),
+        ]
+        await self.agent.run(
+            "http://gui.local:8000/ /app/.gui_token /app/output/answer.json", self.env, self.context
+        )
+        last = self.create.await_args.kwargs
+        check = self.create.await_args_list[2].kwargs
+        self.assertEqual(
+            {t["function"]["name"] for t in check["tools"]}, {"save_report", "screenshot"}
+        )
+        self.assertIn("screenshot", check["messages"][-1]["content"][-1]["text"])
+        self.assertEqual(self.read_trace().steps[4].extra["unavailable_tool"], "click")
+        self.assertEqual(self.env.exec.await_count, 5)
+        self.assertIn(
+            "click", {t["function"]["name"] for t in self.create.await_args_list[3].kwargs["tools"]}
+        )
+        self.assertEqual({t["function"]["name"] for t in last["tools"]}, {"save_report", "finish"})
+        self.assertIsInstance(last["messages"][5]["content"], list)
+        self.assertIsInstance(last["messages"][7]["content"], str)
+        self.assertTrue(self.read_trace().steps[3].extra["form_view"])
+        self.assertIn("read back", self.read_trace().steps[-1].observation.results[0].content)
+
+    async def test_http_finish_without_required_report_is_recorded_as_incomplete(self):
+        self.create.return_value = reply(tool("{}", "finish"))
+        await self.agent.run(
+            "http://gui.local:8000/ /app/.gui_token /app/output/answer.json", self.env, self.context
+        )
+        self.assertEqual(self.read_trace().extra["stop_reason"], "missing_report")
+        self.env.exec.assert_not_awaited()
+
     async def test_desktop_warns_then_stops_after_three_identical_errors(self):
         self.create.side_effect = [
             reply(tool('{"frame_id":"echo"}', "screenshot", f"shot-{i}")) for i in range(3)
@@ -115,6 +192,23 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(trace.extra["stop_reason"], "repeated_desktop_error")
         self.assertEqual(trace.steps[-1].extra["consecutive_desktop_errors"], 3)
         self.assertNotIn("Same error twice", trace.steps[-2].observation.results[0].content)
+
+    async def test_numbered_tool_only_available_in_targets_mode(self):
+        for mode in ("off", "feedback", "targets"):
+            with self.subTest(mode=mode):
+                self.agent.options.desktop_vision = mode
+                self.create.return_value = reply(tool("{}", "finish"))
+                await self.agent.run(
+                    "Open http://gui.local:8000/ with /app/.gui_token",
+                    self.env,
+                    self.context,
+                )
+                request = self.create.await_args.kwargs
+                tools = {item["function"]["name"] for item in request["tools"]}
+                self.assertEqual("click_target" in tools, mode == "targets")
+                self.assertIn("click", tools)
+                self.assertFalse(tools.intersection({"run_shell", "run_python", "read_pdf"}))
+                self.assertEqual(self.read_trace().agent.extra["desktop_vision"], mode)
 
     async def test_default_configuration_uses_harbor_model_without_thinking(self):
         self.create.return_value = reply(tool("{}", "finish"))
@@ -445,6 +539,63 @@ class PotatoTest(IsolatedAsyncioTestCase):
         first, second = self.create.await_args_list
         self.assertEqual(first.kwargs["messages"], second.kwargs["messages"])
         self.assertEqual(self.read_trace().steps[-1].extra["retry_wait_sec"], 1)
+
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_browser_second_timeout_does_not_resubmit_a_form(self, sleep):
+        image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=image)
+        error = APITimeoutError(httpx.Request("POST", "https://example.invalid"))
+        self.create.side_effect = [
+            reply(tool("{}", "screenshot", "capture")),
+            reply(tool('{"key":"Enter"}', "press_key", "submit")),
+            error,
+            error,
+            reply(tool("{}", "finish", "done")),
+        ]
+        await self.agent.run("Use http://gui.local:8000/ with /app/.gui_token", self.env, self.context)
+        self.assertEqual(self.env.exec.await_count, 2)
+        self.assertEqual(self.create.await_count, 5)
+        self.assertEqual([c.args[0] for c in sleep.await_args_list], [1, 3])
+        self.assertEqual(self.read_trace().steps[-1].extra["retry_wait_sec"], 4)
+
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_empty_stop_response_is_retried_once(self, sleep):
+        blank = ChatCompletion.model_validate(
+            {
+                "id": "response-empty",
+                "object": "chat.completion",
+                "model": "test-model",
+                "created": 1,
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": ""},
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 0, "total_tokens": 10},
+            }
+        )
+        self.create.side_effect = [blank, reply(tool("{}", "finish", "done"))]
+        await self.agent.run("Inspect", self.env, self.context)
+        self.assertEqual(self.create.await_count, 2)
+        sleep.assert_awaited_once_with(1)
+        self.assertEqual(self.read_trace().extra["stop_reason"], "finish")
+
+        self.create.reset_mock(side_effect=True)
+        sleep.reset_mock()
+        self.create.side_effect = [blank, blank]
+        with self.assertRaises(ValueError):
+            await self.agent.run("Inspect", self.env, self.context)
+        self.assertEqual(self.create.await_count, 2)
+
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_browser_extra_retry_is_bounded(self, sleep):
+        self.create.side_effect = APITimeoutError(httpx.Request("POST", "https://example.invalid"))
+        with self.assertRaises(APITimeoutError):
+            await self.agent.run("Use http://gui.local:8000/ with /app/.gui_token", self.env, self.context)
+        self.assertEqual(self.create.await_count, 3)
+        self.env.exec.assert_not_awaited()
 
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
     async def test_throttling_is_bounded(self, sleep):

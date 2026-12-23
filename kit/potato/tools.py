@@ -163,7 +163,7 @@ def parse_call(
             or "\x00" in plan
         ):
             raise ValueError("Invalid plan")
-    if desktop and (name in ACTIONS or name == "save_report"):
+    if desktop and (name in ACTIONS or name in desktop.actions):
         # Desktop.run checks the live frame and returns recoverable errors.
         return ToolCall(tool_call_id=call.id, function_name=name, arguments=args)
     if desktop and desktop.backend.name == "http" and name != "finish":
@@ -324,16 +324,16 @@ async def execute_tool(
     desktop: Desktop | None = None,
 ) -> tuple[str | list[dict], ObservationResult]:
     """Return the API payload and its matching ATIF observation."""
-    if desktop and (call.function_name in ACTIONS or call.function_name == "save_report"):
+    if desktop and (call.function_name in ACTIONS or call.function_name in desktop.actions):
         args = {k: v for k, v in call.arguments.items() if k != "plan"}
         result = await desktop.run(call.function_name, args, environment, timeout_sec)
         if isinstance(result, bytes):
             return image_feedback(
-                result, logs_dir, step_id, call.tool_call_id, desktop.frame.caption()
+                result, logs_dir, step_id, call.tool_call_id, desktop.caption()
             )
         return result, ObservationResult(source_call_id=call.tool_call_id, content=result)
     if desktop and call.function_name in ("run_shell", "run_python"):
-        desktop.frame = None
+        desktop.invalidate()
     if call.function_name == "run_python":
         result = await python.run(call.arguments["code"], timeout_sec)
         feedback = execution_feedback(result)

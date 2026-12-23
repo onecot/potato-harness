@@ -18,6 +18,7 @@
 - [V2b · Điều khiển desktop](#điều-khiển-desktop-ở-v2b) (commit `926e2b2`) — X11 có năm tool. Desktop HTTP hỗ trợ chụp ảnh và lưu báo cáo. Chưa bật thao tác thay đổi màn hình qua HTTP.
 - [V2b.1 · Xử lý lỗi desktop](#xử-lý-lỗi-desktop-ở-v2b1) (commit `4c8cb4c`) — Bỏ qua dữ liệu thừa khi chụp ảnh và phát hiện sớm thao tác lặp cùng một lỗi.
 - [V2b.2 · Thao tác qua HTTP](#thao-tác-qua-http-ở-v2b2) — Kích hoạt click, nhập văn bản nhiều dòng, nhấn phím và cuộn đúng vùng.
+- [V2b.3–V2b.4 · Phản hồi ảnh và chọn mục theo số](#desktop-vision) — So sánh ảnh sau thao tác, nhắc khi có dấu hiệu lặp và đánh số các mục có thể click.
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -41,6 +42,7 @@ Oracle chạy lời giải mẫu. Để thử agent có sẵn của Harbor, thay
 Từ `kit/` với môi trường trên đã kích hoạt, chạy test ngoại tuyến trước. Các test này không dùng Docker hay quota của đội. Trên macOS và Linux, test phiên Python chạy các đoạn mã cố định trong thư mục tạm.
 
 ```bash
+uv pip install -r ../requirements-gui.txt
 python -m unittest discover -s ../tests -v
 ```
 
@@ -203,6 +205,56 @@ track2 run -p tasks/examples -i 'd6.*' -k 1 -n 1 \
   --agent-import-path potato.agent:Potato \
   --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true \
   --ak max_turns=20 --ak python_state=false --ak early_output=false --ak planning=true
+```
+
+<a id="desktop-vision"></a>
+
+### Phản hồi ảnh và chọn mục theo số
+
+Cài [NumPy và OpenCV](requirements-gui.txt) trong môi trường Python chạy Potato. Hai thư viện xử lý ảnh đã nhận từ desktop. Chỉ những bài dùng desktop và bật phân tích ảnh mới nạp chúng. Nếu thiếu thư viện, agent cảnh báo và chuyển về `off`. Kiểm tra chế độ thực tế tại `agent.extra.desktop_vision` trong trajectory.
+
+| Tùy chọn khi chạy | Phản hồi sau thao tác |
+|---|---|
+| `--ak desktop_vision=off` | Ảnh nguyên gốc, kích thước và mã khung. |
+| `--ak desktop_vision=feedback` | Thêm vị trí các vùng thay đổi và cảnh báo sau hai thao tác tương tự liên tục mà chưa thấy tiến triển rõ ràng. |
+| `--ak desktop_vision=targets` (mặc định) | Thêm số màu hồng trên ảnh và tool `click_target(frame_id, target_id)`. |
+
+[Bộ phân tích ảnh](kit/potato/visual.py) so sánh hai ảnh gốc cùng kích thước trước khi đánh số. Một thay đổi nhỏ gần con trỏ có thể là chuyển ô nhập hoặc chỉ là di chuột. Khi gõ, Potato chỉ ra ID ô ở ảnh trước nếu vùng thay đổi nằm trong ô. Model vẫn cần đọc nhãn và kiểm tra nội dung mới. Potato cũng phát hiện trường hợp click cùng vị trí làm hộp thoại liên tục mở rồi đóng. Cảnh báo không tự gửi lại lệnh, cũng không tự dừng bài.
+
+[Bộ định vị](kit/potato/targets.py) tìm vùng có hình dạng và màu sắc giống ô nhập, nút hoặc liên kết. Khi model chọn một số, Potato kiểm tra mã khung mới nhất rồi click vào tâm vùng tương ứng bằng X11 hoặc HTTP. Số có thể thay đổi ở mỗi ảnh. Khi một mục không được đánh số, model vẫn có thể dùng tọa độ pixel. Dữ liệu ảnh trong trajectory là ảnh model đã thấy, có thể kèm số màu hồng.
+
+Trong `steps[].extra.screen`, xem `targets` của khung trước để đối chiếu ID với tọa độ click. `no_progress_streak` đếm các thao tác cùng loại liên tiếp thiếu thay đổi rõ ràng. Trên HTTP, các [phím đã kiểm chứng](RESEARCH_V2B.md#thử-nghiệm-điều-hướng-http) gồm `Tab`, `Enter`, `Backspace`, `Delete`, `Escape`, `Space`, mũi tên `Up`/`Down`/`Left`/`Right`, `Home`, `End`, `PageUp`, `PageDown`, `Shift+Tab`, `Alt+Left`, `Ctrl+A`, `Ctrl+S` và `Ctrl+W`.
+
+Khi nhận `frame_id` lệch khung mới nhất, Potato trả rõ mã khung hiện tại để model sửa ngay thay vì lặp lỗi. Nếu API model trả phản hồi rỗng (`finish_reason=stop`, không có tool call) dù đã bật `tool_choice=required`, Potato thử gọi lại tối đa một lần mà không chạy lại thao tác desktop. Bộ định vị bỏ qua tiêu đề bảng màu xám nhạt có viền mờ, tách các số trang ngắn nằm gần nhau và nhận diện thêm nút hẹp cùng hộp chọn `<select>` có viền rõ.
+
+Với desktop HTTP, mỗi lần gọi model giữ hai ảnh gần nhất và tối đa hai ảnh tham chiếu ở đầu và cuối chuỗi cuộn trước khi đóng tab bằng Ctrl+W. Khi bấm vào liên kết mà vùng nội dung còn trống, Potato chụp lại tối đa hai lần, mỗi lần cách nhau một giây. Nếu tài liệu có nhiều trang, model vẫn cần kiểm tra lại phần còn thiếu trước khi thao tác.
+
+Potato chặn Ctrl+W lúc mới vào bài và sau mỗi lần đóng tab, kể cả khi mất phản hồi. Chỉ sau một lần click hoặc Enter có ảnh trả về, phím này mới khả dụng trở lại. Model vẫn phải nhìn ảnh để chắc chắn tab ứng dụng còn mở.
+
+Nếu dịch vụ HTTP đã nhận thao tác nhưng lần chụp tiếp theo thất bại, Potato báo riêng hai trạng thái, xóa khung cũ và yêu cầu chụp lại. Khi mất hẳn phản hồi, kết quả vẫn chưa xác định. Cả hai trường hợp đều không tự gửi lại thao tác.
+
+Ở chế độ `targets`, nếu Alt+Left đưa trình duyệt về biểu mẫu vừa gửi, Potato có thể chặn lần click lại cùng nút đã nhận diện và nhắc kiểm tra kết quả từ danh sách. So sánh ảnh không phát hiện được mọi trường hợp ghi trùng.
+
+Với đề HTTP cần báo cáo, khi từ danh sách mở biểu mẫu có ô nhập, nút và thanh cuộn còn khoảng trống phía dưới, Potato yêu cầu cuộn xuống trước khi bấm nút đã nhận diện hoặc nhấn Enter. Đây là cách giảm nguy cơ bỏ qua phần bị cắt. Model vẫn cần đọc và kiểm tra nội dung sau khi cuộn.
+
+Với bài HTTP yêu cầu `answer.json`, Potato nhắc model ghi kết quả đã xác minh và giữ nội dung lần ghi thành công gần nhất trong lời nhắc nếu đủ ngắn. Mỗi lần gọi `save_report` ghi đè toàn bộ báo cáo. Đọc lại file chỉ xác nhận dữ liệu đã ghi, model vẫn phải đối chiếu với kết quả trên màn hình.
+
+Với `targets` và đề yêu cầu báo cáo HTTP, Potato đánh dấu `steps[].extra.form_view` khi sau click vào nút, ảnh không còn nút, ô nhập hoặc cột liên kết. Agent giữ tối đa hai ảnh như vậy. Model kiểm tra ảnh và chọn ghi báo cáo tích lũy bằng `save_report` hoặc gọi `screenshot` để tiếp tục nếu chưa thấy kết quả. Đây có thể là trang lỗi hoặc trang đang tải.
+
+Nếu đã có ảnh dạng này, lượt cuối chỉ giữ các ảnh đó và cho chọn `save_report` hoặc `finish`. Nếu model gọi `finish` mà chưa có lần ghi báo cáo thành công, log ghi `stop_reason=missing_report`.
+
+Để chạy lại từng bài đại diện từ `kit/`, dùng các lệnh dưới đây. Mỗi lệnh dùng quota thật. Đối chiếu ảnh trong `agent/`, các thay đổi trong `db_diff.jsonl` và báo cáo nếu đề yêu cầu. [Nhật ký chạy thử](ROADMAP.md#đo-trực-tiếp-trên-gui) ghi kết quả từng lần.
+
+```bash
+track2 run -p tasks/public/d1.duyet-phieu-chi-gui.s0104 \
+  --agent-import-path potato.agent:Potato \
+  --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true \
+  --ak desktop_vision=targets --ak max_turns=30 --ak planning=true
+
+track2 run -p tasks/public/d4.xem-bao-cao.s0101 \
+  --agent-import-path potato.agent:Potato \
+  --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true \
+  --ak desktop_vision=targets --ak max_turns=20
 ```
 
 ### Điều khiển desktop ở V2b

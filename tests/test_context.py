@@ -23,6 +23,18 @@ class ContextTest(TestCase):
             ]
         )
 
+    def test_report_reminder_is_scoped_to_http_and_does_not_accumulate(self):
+        for _ in range(8):
+            self.add_call({}, [{"type": "text", "text": "screen"}], "screenshot")
+        before = deepcopy(self.history)
+        options = {"desktop": True, "browser": True}
+        pending = request_messages(self.history, 12, report_status="", **options)
+        self.assertIn("save_report", pending[-1]["content"][-1]["text"])
+        saved = request_messages(self.history, 3, report_status='{"items":[7]}', **options)
+        self.assertIn('{"items":[7]}', saved[-1]["content"][-1]["text"])
+        self.assertEqual(request_messages(self.history, 12, **options)[-1], before[-1])
+        self.assertEqual(self.history, before)
+
     def test_preserves_originals_and_shortens_only_old_results(self):
         for index in range(RECENT_PAIRS + 1):
             self.add_pair(
@@ -146,6 +158,70 @@ class ContextTest(TestCase):
                 },
                 {"role": "tool", "tool_call_id": call_id, "content": content},
             ]
+        )
+
+    def test_browser_keeps_only_last_two_form_results_alongside_latest_views(self):
+        for n in range(7):
+            self.add_call({}, [{"type": "image_url", "image_url": {"url": str(n)}}], "click")
+        before = deepcopy(self.history)
+        messages = request_messages(
+            self.history, 6, desktop=True, browser=True, report_status="", form_views=(3, 5, 9)
+        )
+        self.assertEqual(self.history, before)
+        self.assertEqual(
+            [i for i, msg in enumerate(messages) if isinstance(msg.get("content"), list)],
+            [5, 9, 13, 15],
+        )
+
+    def test_browser_keeps_latest_pair_and_last_closed_document(self):
+        def image(name):
+            return [{"type": "image_url", "image_url": {"url": name}}]
+
+        self.add_call({}, image("old"), "screenshot")
+        self.add_call({"key": "Ctrl+W"}, image("list"), "press_key")
+        self.add_call({}, image("rules"), "screenshot")
+        self.add_call({"key": "Ctrl+W"}, image("back"), "press_key")
+        for n in range(8):
+            self.add_call({}, image(str(n)), "screenshot")
+        before = deepcopy(self.history)
+        messages = request_messages(self.history, 10, desktop=True, browser=True)
+        self.assertEqual(self.history, before)
+        self.assertEqual(
+            [m["content"] for m in messages if isinstance(m.get("content"), list)],
+            [image("rules"), image("6"), image("7")],
+        )
+
+    def test_failed_close_does_not_replace_reference_or_drop_latest_image(self):
+        def image(name):
+            return [{"type": "image_url", "image_url": {"url": name}}]
+
+        self.add_call({}, image("rules"), "screenshot")
+        self.add_call({"key": "Ctrl+W"}, image("list"), "press_key")
+        self.add_call({"key": "Ctrl+W"}, "Outcome unknown", "press_key")
+        self.add_call({}, image("record"), "screenshot")
+        self.add_call({}, image("attachment"), "screenshot")
+        self.add_call({}, "stale", "click_target")
+        messages = request_messages(self.history, 10, desktop=True, browser=True)
+        self.assertEqual(
+            [m["content"] for m in messages if isinstance(m.get("content"), list)],
+            [image("rules"), image("record"), image("attachment")],
+        )
+
+    def test_browser_retains_both_ends_of_a_scrolled_reference(self):
+        def image(name):
+            return [{"type": "image_url", "image_url": {"url": name}}]
+
+        self.add_call({}, image("before"), "screenshot")
+        self.add_call({}, image("top"), "click_target")
+        self.add_call({}, image("middle"), "scroll")
+        self.add_call({}, image("bottom"), "scroll")
+        self.add_call({"key": "Ctrl+W"}, image("list"), "press_key")
+        self.add_call({}, image("record"), "click_target")
+        self.add_call({}, image("details"), "scroll")
+        messages = request_messages(self.history, 10, desktop=True, browser=True)
+        self.assertEqual(
+            [m["content"] for m in messages if isinstance(m.get("content"), list)],
+            [image("top"), image("bottom"), image("record"), image("details")],
         )
 
     def test_planning_replays_only_latest_plan_and_keeps_original_history(self):

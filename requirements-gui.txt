@@ -1,0 +1,3 @@
+# Host-side screenshot analysis. No access to application internals.
+numpy>=1.26,<3
+opencv-python-headless>=4.10,<5

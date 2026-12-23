@@ -9,6 +9,36 @@ RECENT_PAIRS = 5
 OLD_TEXT_LIMIT = 500
 
 
+def browser_images(history: list[dict]) -> set[int]:
+    """Keep the latest transition and the document views before closing a tab."""
+    selected = set()
+    pinned = False
+    for index in range(len(history) - 1, 2, -2):
+        if not isinstance(history[index]["content"], list):
+            continue
+        if len(selected) < 2:
+            selected.add(index)
+        if not pinned and index + 2 < len(history):
+            call = history[index + 1]["tool_calls"][0].get("function", {})
+            if (
+                call.get("name") == "press_key"
+                and json.loads(call["arguments"]).get("key") == "Ctrl+W"
+                and isinstance(history[index + 2]["content"], list)
+            ):
+                selected.add(index)
+                # The top of a document often contains conditions or thresholds
+                # that scroll out of view before its last section is read.
+                start = index
+                while start > 3:
+                    action = history[start - 1]["tool_calls"][0].get("function", {})
+                    if action.get("name") != "scroll" or not isinstance(history[start - 2]["content"], list):
+                        break
+                    start -= 2
+                selected.add(start)
+                pinned = True
+    return selected
+
+
 def compact_result(result: dict) -> str:
     """Keep exit codes and short output previews for older shell calls."""
     for key in ("stdout", "stderr"):
@@ -45,6 +75,9 @@ def request_messages(
     *,
     planning: bool = False,
     desktop: bool = False,
+    browser: bool = False,
+    report_status: str | None = None,
+    form_views: tuple[int, ...] = (),
 ) -> list[dict]:
     """Keep the task, all assistant calls and a matching result for each ID."""
     budget = f"\nYou have {turns_left} calls left including this one and finish."
@@ -57,6 +90,13 @@ def request_messages(
     documents_left = 2
     latest_plan = None
     seen_image = False
+    retained = browser_images(history) if browser else None
+    if retained is not None:
+        if turns_left == 1 and form_views:
+            # The final report is about changes made in this session. A later
+            # search result can include unrelated records in the same state.
+            retained.clear()
+        retained.update(form_views[-2:])
     recent_start = len(history) - 2 * RECENT_PAIRS
     for i in range(len(history) - 1, 1, -1):
         message = history[i]
@@ -77,7 +117,8 @@ def request_messages(
             continue
         content = message["content"]
         if isinstance(content, list):
-            if seen_image and i < recent_start:
+            omit = i not in retained if retained is not None else seen_image and i < recent_start
+            if omit:
                 messages[i] = {**message, "content": "Older image omitted. Reopen if needed."}
             seen_image = True
         elif content.startswith("{") and len(content) > OLD_TEXT_LIMIT:
@@ -90,10 +131,41 @@ def request_messages(
     used = (len(history) - 2) // 2
     if desktop:
         note = ""
-        if turns_left <= 4:
+        if browser and report_status is not None and (used >= 8 or turns_left <= 4):
+            if report_status:
+                saved = report_status if len(report_status) <= 800 else "(xem lần save_report thành công)"
+                note = (
+                    f"Báo cáo đã lưu lần gần nhất: {saved}. Nếu có kết quả mới, gọi lại "
+                    "save_report với toàn bộ kết quả. Nếu đã đủ và khớp, gọi finish."
+                )
+            else:
+                note = (
+                    "Chưa ghi answer.json. Khi thấy thông báo thành công, gọi save_report ngay "
+                    "với các kết quả đã xác minh. Không đoán. Nếu còn mục khác, cập nhật sau."
+                )
+                if turns_left <= 3:
+                    note += " Sắp hết lượt. Ưu tiên ghi báo cáo ngay, không duyệt lại danh sách."
+        elif turns_left <= 4:
             note = "Verify saved changes on screen and any requested report. Do not repeat actions."
     else:
         note = output_note(missing, used, turns_left) or progress_note(used, turns_left)
+    if browser and form_views and report_status is not None:
+        note += (
+            " Đối chiếu mã, giá trị và trạng thái trên từng ảnh sau khi nút biến mất. "
+            "Chỉ tính các mục chính bạn đã xử lý. Không lấy số ở dòng khác."
+        )
+        if turns_left == 1:
+            note += (
+                " Lượt cuối chỉ còn save_report và finish. Hãy ghi báo cáo theo đúng mẫu "
+                "từ kết quả đã xác minh trong phiên này. Loại các mục đã xử lý từ trước, "
+                "kể cả khi cùng nhóm. Nếu không đủ dữ kiện, dùng finish nêu rõ phần còn thiếu."
+            )
+        elif form_views[-1] == len(history) - 1:
+            note = (
+                "Kiểm tra ảnh vừa nhận. Nếu thấy trạng thái mới đã lưu, gọi save_report ngay "
+                "theo mẫu đề bài, cộng dồn với báo cáo đã lưu trong phiên này. Nếu chưa rõ "
+                "hoặc đây không phải kết quả thay đổi, gọi screenshot để tiếp tục. " + note
+            )
     if planning:
         checklist = f"Your prior plan (unverified): {latest_plan}. " if latest_plan else ""
         note = (

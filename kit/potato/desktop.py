@@ -5,11 +5,17 @@ import json
 import re
 import shlex
 import struct
+import warnings
 from dataclasses import dataclass
+from time import monotonic
+from typing import TYPE_CHECKING
 
 from harbor.environments.base import BaseEnvironment
 
 from .desktop_http import HTTP_KEYS, MAX_SCREEN_BYTES, HttpDesktop
+
+if TYPE_CHECKING:
+    from .visual import VisualFeedback
 
 KEYS = {
     "Enter": "Return",
@@ -27,6 +33,8 @@ KEYS = {
     "PageUp": "Prior",
     "PageDown": "Next",
     "Ctrl+A": "ctrl+a",
+    "Ctrl+S": "ctrl+s",
+    "Ctrl+/": "ctrl+slash",
     "Shift+Tab": "shift+Tab",
 }
 POINT = {
@@ -34,6 +42,8 @@ POINT = {
     "x": {"type": "integer", "minimum": 0},
     "y": {"type": "integer", "minimum": 0},
 }
+# Not part of the Base64 alphabet. Emitted only after the service acknowledges an action.
+HTTP_ACK = "action-ok:"
 ACTIONS = {
     "screenshot": ("Capture the screen. No input needed. Returns an image and frame_id.", {}),
     "click": (
@@ -144,7 +154,7 @@ def argument_error(
         return "Call screenshot first."
     if name in ("click", "scroll"):
         if args["frame_id"] != frame.frame_id:
-            return "Stale frame. Use the latest screenshot."
+            return f"Stale frame. Latest frame_id is {frame.frame_id}."
         if args["x"] >= frame.width or args["y"] >= frame.height:
             return "Coordinates outside the latest screenshot."
     return None
@@ -198,7 +208,10 @@ class Desktop:
         self.specs = ACTIONS.copy()
         if backend.name == "http":
             self.specs["press_key"] = (
-                "Press one supported key or shortcut.",
+                (
+                    "Alt+Left goes back in the same tab. Only use Ctrl+W to close a new "
+                    "document tab if you can see the original app tab. Verify focus after Tab."
+                ),
                 {"key": {"type": "string", "enum": list(HTTP_KEYS)}},
             )
             self.specs["type_text"] = (
@@ -208,12 +221,55 @@ class Desktop:
         self.frame: Frame | None = None
         self.sequence = 0
         self.actions = backend.actions + (("save_report",) if report else ())
+        # None means no report requested. An empty string means no verified write yet.
+        self.report_status: str | None = "" if report else None
+        self.may_have_opened_tab = False
         self.last_error: tuple[str, str] | None = None
         self.error_count = 0
+        self.visual: VisualFeedback | None = None
+
+    def enable_feedback(self, *, targets: bool) -> bool:
+        try:
+            from .visual import VisualFeedback
+        except ImportError as exc:
+            if exc.name not in ("cv2", "numpy"):
+                raise
+            warnings.warn(
+                "Visual feedback disabled. Install requirements-gui.txt in the agent environment.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            return False
+
+        self.visual = VisualFeedback(targets)
+        if targets and "click" in self.actions:
+            self.specs["click_target"] = (
+                (
+                    "Click the center of a numbered control on the latest image. Prefer this "
+                    "over guessing pixel coordinates. IDs change on every screenshot."
+                ),
+                {"frame_id": POINT["frame_id"], "target_id": {"type": "integer", "minimum": 1}},
+            )
+            self.actions = (*self.actions, "click_target")
+        return True
+
+    def invalidate(self):
+        self.frame = None
+        if self.visual:
+            self.visual.reset()
+
+    def caption(self) -> str:
+        caption = self.frame.caption()
+        if self.report_status is not None and self.visual and self.visual.unseen_form:
+            caption += (
+                " Biểu mẫu mới còn phần khuất bên dưới. Hãy cuộn xuống xem đủ "
+                "chứng từ trước khi bấm nút."
+            )
+        return f"{caption} {self.visual.note}".strip() if self.visual else caption
 
     def observe(self, name: str, feedback: str | list[dict]) -> int:
         """Screen actions return an image on success and plain text on failure."""
-        if name not in ACTIONS or not isinstance(feedback, str):
+        if name not in self.specs or not isinstance(feedback, str):
             self.last_error = None
             self.error_count = 0
         else:
@@ -223,7 +279,7 @@ class Desktop:
         return self.error_count
 
     def definitions(self) -> list[dict]:
-        tools = [definition(name, *self.specs[name]) for name in self.backend.actions]
+        tools = [definition(name, *self.specs[name]) for name in self.actions if name in self.specs]
         if "save_report" in self.actions:
             tools.append(
                 definition(
@@ -250,7 +306,10 @@ class Desktop:
                 result = await environment.exec(command, timeout_sec=timeout_sec)
             except (ValueError, TimeoutError, RuntimeError):
                 return "Report could not be confirmed."
-            return "Report write failed." if result.return_code else "Report saved and read back."
+            if result.return_code:
+                return "Report write failed."
+            self.report_status = payload
+            return "Report saved and read back."
 
         # V Swift sometimes echoes output fields as inputs. Capture is always
         # full-screen and never passes any model-supplied arguments to the backend.
@@ -260,6 +319,36 @@ class Desktop:
             name, args, self.frame, self.specs[name][1], multiline=self.backend.name == "http"
         ):
             return error
+        if name == "click_target":
+            if args["frame_id"] != self.frame.frame_id:
+                return f"Stale frame. Latest frame_id is {self.frame.frame_id}."
+            if not self.visual or args["target_id"] > len(self.visual.targets):
+                return "No such target on the latest screen. Check IDs or use pixel click."
+            x, y = self.visual.targets[args["target_id"] - 1].center
+            args = {"frame_id": self.frame.frame_id, "x": int(x), "y": int(y)}
+            name = "click"
+            if error := argument_error(name, args, self.frame, POINT, multiline=False):
+                return error
+        if name == "click" and self.visual and self.visual.replay_risk(args["x"], args["y"]):
+            return (
+                "Possible duplicate submission after browser Back. No click sent. "
+                "Use the list link to check saved state. Do not submit this form again."
+            )
+        if self.report_status is not None and self.visual and self.visual.unseen_form:
+            hits_button = name == "click" and any(
+                t.kind == "button"
+                and t.x <= args["x"] < t.x + t.w
+                and t.y <= args["y"] < t.y + t.h
+                for t in self.visual.targets
+            )
+            if hits_button or (name == "press_key" and args["key"] == "Enter"):
+                return "No input sent. Scroll down to inspect the rest of the form before submitting."
+        if name == "press_key" and args["key"] == "Ctrl+W":
+            # A click or Enter can open a new tab. Only the model can verify
+            # the original tab is visible. Never repeat a close on lost ACK.
+            if not self.may_have_opened_tab:
+                return "No new tab action since start or last close. Ctrl+W not sent."
+            self.may_have_opened_tab = False
         try:
             capture = self.backend.command("screenshot", {})
             if name == "screenshot":
@@ -269,21 +358,51 @@ class Desktop:
                 action = self.backend.command(
                     name, {k: v for k, v in args.items() if k != "frame_id"}
                 )
-                command = f"{action} >/dev/null && sleep 0.3 && {capture}"
+                ack = f"printf '{HTTP_ACK}' && " if self.backend.name == "http" else ""
+                # A browser click can launch a PDF viewer. Capturing the blank
+                # loading pane makes the next scroll skip the document entirely.
+                delay = 1.5 if self.backend.name == "http" and name == "click" else 0.3
+                command = f"{action} >/dev/null && {ack}sleep {delay} && {capture}"
         except (KeyError, ValueError):
             return "Unsupported conversion. No command sent."
 
         # A failed response cannot tell us whether the action was already applied.
         self.frame = None
+        acknowledged = False
+        deadline = monotonic() + timeout_sec
         try:
             result = await environment.exec(command, timeout_sec=timeout_sec)
+            output = (result.stdout or "").strip()
+            if self.backend.name == "http" and name != "screenshot" and output.startswith(HTTP_ACK):
+                acknowledged = True
+                output = output.removeprefix(HTTP_ACK)
             if result.return_code:
                 raise ValueError("Desktop command failed")
-            image, width, height = decode_screen((result.stdout or "").strip())
+            image, width, height = decode_screen(output)
+            if self.visual and self.backend.name == "http" and name == "click":
+                # A loading pane is not evidence. Retry a read, never the action.
+                for _ in range(2):
+                    remaining = int(deadline - monotonic())
+                    if remaining < 2 or not self.visual.looks_empty(image):
+                        break
+                    result = await environment.exec(f"sleep 1 && {capture}", timeout_sec=remaining)
+                    if result.return_code:
+                        break
+                    image, width, height = decode_screen((result.stdout or "").strip())
         except (ValueError, TimeoutError, RuntimeError):
+            self.invalidate()
             if name == "screenshot":
                 return "Screenshot unavailable. Check the desktop before continuing."
+            if acknowledged:
+                return (
+                    "Desktop accepted the action but capture failed. Do not resend. "
+                    "Take a screenshot and verify the application state."
+                )
             return "Outcome unknown. Take a new screenshot and check state before retrying."
         self.sequence += 1
+        if name == "click" or (name == "press_key" and args["key"] == "Enter"):
+            self.may_have_opened_tab = True
         self.frame = Frame(self.sequence, width, height)
+        if self.visual:
+            return self.visual.update(image, name, args)
         return image
