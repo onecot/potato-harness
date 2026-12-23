@@ -1,6 +1,8 @@
 """Run from kit/ with python -m unittest discover -s ../tests."""
 
+import base64
 import json
+import shlex
 import tempfile
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
@@ -108,6 +110,96 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.context.n_input_tokens, 126)
         self.assertEqual(self.context.n_output_tokens, 24)
 
+    async def test_image_is_sent_as_tool_result_and_logged_as_a_file(self):
+        # A 1x1 PNG. The path is deliberately unsafe to interpolate into a shell.
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        path = "/app/files/it's $(echo hi).png"
+        self.create.side_effect = [
+            reply(tool(json.dumps({"path": path}), "view_image", "image-id")),
+            reply(tool("{}", "finish", "done"), response_id="r2"),
+        ]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=png)
+        await self.agent.run("Inspect the image", self.env, self.context)
+
+        command = self.env.exec.await_args.args[0]
+        self.assertIn(shlex.quote(path), command)
+        request = self.create.await_args.kwargs
+        self.assertIn("view_image", [t["function"]["name"] for t in request["tools"]])
+        feedback = request["messages"][-1]
+        self.assertEqual(feedback["role"], "tool")
+        self.assertEqual(feedback["tool_call_id"], "image-id")
+        self.assertEqual(
+            feedback["content"],
+            [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + png}}],
+        )
+        trace = self.read_trace()
+        self.assertTrue(trace.has_multimodal_content())
+        self.assertNotIn(png, trace.model_dump_json())
+        result = trace.steps[2].observation.results[0]
+        self.assertEqual(result.source_call_id, "image-id")
+        source = result.content[0].source
+        self.assertEqual(source.media_type, "image/png")
+        self.assertEqual((self.agent.logs_dir / source.path).read_bytes(), base64.b64decode(png))
+
+    async def test_jpeg_payload_bypasses_shell_text_clipping(self):
+        # Mock the JPEG boundary markers and a payload larger than the shell text limit.
+        data = b"\xff\xd8\xff" + b"x" * 2500 + b"\xff\xd9"
+        encoded = base64.b64encode(data).decode()
+        self.create.side_effect = [
+            reply(tool('{"path":"/tmp/photo"}', "view_image")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=encoded)
+        await self.agent.run("Inspect the photo", self.env, self.context)
+        content = self.create.await_args.kwargs["messages"][-1]["content"]
+        self.assertEqual(content[0]["image_url"]["url"], "data:image/jpeg;base64," + encoded)
+
+    async def test_binary_shell_output_is_omitted_but_errors_survive(self):
+        self.create.side_effect = [
+            reply(tool('{"command":"cat data.xlsx"}')),
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.env.exec.return_value = ExecResult(
+            return_code=0, stdout="PK\x03\x04\x00\ufffd" * 500, stderr="Cảnh báo"
+        )
+        await self.agent.run("Inspect the workbook", self.env, self.context)
+        output = json.loads(self.create.await_args.kwargs["messages"][-1]["content"])
+        self.assertIn("Binary output omitted", output["stdout"])
+        self.assertEqual(output["stderr"], "Cảnh báo")
+        self.assertNotIn("\ufffd", self.read_trace().model_dump_json())
+
+    async def test_failed_image_returns_feedback_and_allows_another_call(self):
+        self.create.side_effect = [
+            reply(tool('{"path":"/app/missing.png"}', "view_image")),
+            reply(tool('{"command":"ls"}', call_id="retry")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=1, stderr="No such file"),
+            ExecResult(return_code=0, stdout="files"),
+        ]
+        await self.agent.run("Find the image", self.env, self.context)
+        history = self.create.await_args.kwargs["messages"]
+        self.assertIn("Cannot read", history[3]["content"])
+        self.assertEqual(history[3]["tool_call_id"], "call-1")
+        self.assertEqual(history[5]["tool_call_id"], "retry")
+        self.assertFalse(self.read_trace().has_multimodal_content())
+
+    @patch("potato.tools.MAX_IMAGE_BYTES", 16)
+    async def test_invalid_image_data_is_not_forwarded(self):
+        for data in ["invalid!", "YWJj", base64.b64encode(b"a" * 17).decode()]:
+            with self.subTest(data=data):
+                self.create.side_effect = [
+                    reply(tool('{"path":"/tmp/image.png"}', "view_image")),
+                    reply(tool("{}", "finish", "done")),
+                ]
+                self.env.exec.return_value = ExecResult(return_code=0, stdout=data)
+                await self.agent.run("Inspect image", self.env, self.context)
+                content = self.create.await_args.kwargs["messages"][-1]["content"]
+                self.assertIsInstance(content, str)
+                self.assertNotIn(data, content)
+                self.assertFalse(self.read_trace().has_multimodal_content())
+
     async def test_finish_accepts_an_optional_summary_without_running_shell(self):
         self.create.return_value = reply(tool('{"reason":"Saved and checked"}', "finish"))
         await self.agent.run("Complete the task", self.env, self.context)
@@ -131,6 +223,21 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertIn("session=[redacted]", history[-1]["content"])
         self.assertNotIn("private-cookie", str(history))
         self.assertNotIn("private-cookie", self.read_trace().model_dump_json())
+
+    async def test_session_dump_is_skipped_but_in_container_use_is_allowed(self):
+        request = 'curl -b "$(cat /app/.session)" http://shop.local/admin'
+        self.create.side_effect = [
+            reply(tool(json.dumps({"command": cmd}), call_id=f"call-{i}"))
+            for i, cmd in enumerate(["cat /app/.session | xxd", "od -c /app/.session", request])
+        ] + [reply(tool("{}", "finish", "done"))]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout="OK")
+        await self.agent.run("Read the admin page", self.env, self.context)
+        self.env.exec.assert_awaited_once_with(request, timeout_sec=60)
+        trace = self.read_trace()
+        for step in trace.steps[2:4]:
+            result = step.observation.results[0]
+            self.assertIn("Do not dump", result.content)
+            self.assertEqual(result.source_call_id, step.tool_calls[0].tool_call_id)
 
     @patch("potato.agent.MAX_TURNS", 1)
     async def test_turn_limit_and_output_clipping(self):
@@ -174,6 +281,9 @@ class PotatoTest(IsolatedAsyncioTestCase):
             reply(tool('{"command":" "}')),
             reply(tool('{"command":"pwd"}', name="finish")),
             reply(tool('{"reason":true}', name="finish")),
+            reply(tool('{"path":42}', name="view_image")),
+            reply(tool('{"path":" "}', name="view_image")),
+            reply(tool('{"path":"/tmp/a.png","extra":true}', name="view_image")),
             reply(tool("{}", call_id="")),
         ):
             with self.subTest(response=response):

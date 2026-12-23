@@ -7,7 +7,8 @@
 - [V0 · Đo kết quả ban đầu](V0.md) — Oracle và Terminus-2 với V Swift đều đạt 1.0 ở bài Excel D2. Một lượt Terminus-2 dùng 41.445 token.
 - **V1.1** (commit `c51c6df`) — Potato nhận đề D2 và chạy lệnh cố định trong container, không gọi model.
 - **V1.2** (commit `d9f8381`) — V Swift chọn một trong ba lệnh chỉ đọc và tìm thấy `data.xlsx` với 672 token.
-- [V1.3 · Vòng lặp của Potato](kit/potato/agent.py) — V Swift tự cài thư viện, viết Python, lưu và kiểm tra file. D2 đạt 1.0 với 16.872 token trong lượt chạy sau khi sửa `finish`. [Xem lộ trình và kết quả](ROADMAP.md#v1--viết-vòng-lặp-nhỏ-nhất).
+- **V1.3** (commit `1d94f49`) — V Swift tự cài thư viện, viết Python, lưu và kiểm tra file. D2 đạt 1.0 với 16.872 token trong lượt chạy sau khi sửa `finish`. [Xem lộ trình và kết quả](ROADMAP.md#v1--viết-vòng-lặp-nhỏ-nhất).
+- [V2a · Đọc ảnh](kit/potato/tools.py) — Potato dùng `view_image` để đọc hóa đơn D4 và ghi đúng ba trường vào CSV. [Xem cách ảnh đi từ container đến model](#đọc-ảnh-qua-bài-d4).
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -26,7 +27,7 @@ track2 run -p tasks/examples/d2.tra-nhieu-ma.s0004 -a oracle
 
 Oracle chạy lời giải mẫu. Để thử agent có sẵn của Harbor, thay `oracle` bằng `terminus-2`. Lượt này dùng quota của đội.
 
-## V1.3 · Chạy vòng lặp
+## Chạy Potato
 
 Từ `kit/` với môi trường trên đã kích hoạt, chạy test giả lập trước. Các test này không dùng Docker hay quota của đội.
 
@@ -34,10 +35,11 @@ Từ `kit/` với môi trường trên đã kích hoạt, chạy test giả lậ
 python -m unittest discover -s ../tests -v
 ```
 
-Lệnh sau dùng **quota thật** của model đầu tiên trong `VNPTAI_MODELS` của `.env.team`. Đặt V Swift đầu tiên để dùng cùng model với V0. Trên Mac Apple Silicon, chạy `unset DOCKER_DEFAULT_PLATFORM` trước để Docker tự chọn kiến trúc cho từng image.
+Mỗi lệnh sau dùng **quota thật** của model đầu tiên trong `VNPTAI_MODELS` của `.env.team`. Đặt V Swift đầu tiên để dùng cùng model với V0. Trên Mac Apple Silicon, chạy `unset DOCKER_DEFAULT_PLATFORM` trước để Docker tự chọn kiến trúc cho từng image.
 
 ```bash
 track2 run -p tasks/examples/d2.tra-nhieu-ma.s0004 --agent-import-path potato.agent:Potato
+track2 run -p tasks/examples/d4.tong-tien-hoa-don.s0008 --agent-import-path potato.agent:Potato
 ```
 
 ### Đọc vòng lặp qua bài D2
@@ -55,5 +57,15 @@ Mở `jobs/<job>/<trial>/agent/trajectory.json`. Bước 1 và 2 là prompt hệ
 **Vì sao model biết cần cài thư viện?** Sau bước 4, Potato thêm hai tin nhắn vào `messages`. Tin `assistant` giữ nguyên lệnh model vừa yêu cầu. Tin `tool` chứa mã thoát, stdout và stderr. Cả hai dùng cùng ID cho lệnh đó. Khi nhận lại lịch sử ở bước 5, model thấy `ModuleNotFoundError` và tự chọn cách sửa.
 
 Potato cho phép tối đa 20 lượt gọi model, tính cả `finish`. Mỗi lệnh chạy trong shell mới của cùng container. File và thư viện cài trong container vẫn còn ở lượt sau. Xem `extra.stop_reason` ở cấp ngoài cùng để biết vì sao vòng lặp dừng, rồi xem `verifier/checks.json` để biết điểm.
+
+### Đọc ảnh qua bài D4
+
+Ở lượt `v2a-potato-d4`, model chọn `view_image("/app/files/hoa_don/HD_5953.png")` ngay khi đọc đề. File nằm trong container của bài, nên chỉ gửi tên file cho model thì model chưa thấy ảnh.
+
+1. [`view_image`](kit/potato/tools.py) đọc ảnh qua `environment.exec`. Base64 giúp chuyển dữ liệu nhị phân qua stdout dạng văn bản mà không bị cắt như kết quả `run_shell`.
+2. Potato gửi ảnh trong `content` của tin nhắn `tool` dưới dạng `image_url` với dữ liệu `data:image/png;base64,...`. Trường `tool_call_id` nối ảnh với đúng yêu cầu. Trong log, `observation` trỏ tới file `step-3.png` nằm cạnh `trajectory.json`.
+3. Ở lượt tiếp theo, V Swift nhìn thấy ảnh. Model dùng `run_shell` tạo thư mục, ghi CSV, đọc lại file rồi gọi `finish`.
+
+V2a nhận PNG và JPEG tối đa 4 MiB mỗi ảnh. Đây là giới hạn do đội chọn. Nếu ảnh quá lớn, model có thể dùng shell cắt vùng cần đọc rồi gọi lại tool. Lịch sử vẫn giữ ảnh ở các lượt sau nên cần theo dõi token trên bài nhiều ảnh.
 
 Trong `kit/`, Git chỉ theo dõi phần mã của đội ở `potato/`. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.

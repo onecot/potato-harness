@@ -55,9 +55,27 @@ track2 run -p tasks/examples/d1.tra-cuu-doanh-so.s0001 --agent-import-path potat
 
 ## V2 · Thêm một khả năng quan sát
 
-Tách `tools.py` khi thêm `view_image(path)`. Harness lấy ảnh qua môi trường, gửi ảnh thật cho model và giữ đúng liên kết giữa lời gọi và kết quả.
+### V2a · Đọc ảnh trong container
 
-- **V2a** — D4 hóa đơn (`d4.tong-tien-hoa-don.s0008`). Từ một PNG tạo CSV có ba dòng dữ liệu. Nếu sai, tách lỗi đọc chữ, cộng số lượng và định dạng file. Mục tiêu là 1.0 đồng thời D2 vẫn đạt.
+**Đã qua D4 và D2 với V Swift.** [Vòng lặp](kit/potato/agent.py) giữ nguyên cách ghép yêu cầu và kết quả theo `tool_call_id`. [Bộ công cụ](kit/potato/tools.py) nhận thêm `view_image(path)`. Ảnh đi thẳng vào tin nhắn `tool` theo mục 3.4 của tài liệu API BTC. [Xem từng bước của bài D4](README.md#đọc-ảnh-qua-bài-d4).
+
+- **D4** — model đọc một ảnh PNG, ghi CSV và đọc lại file. Bộ chấm xác nhận đúng tiền, ngày, tổng số lượng và không thừa dòng. Ảnh lưu cạnh log khớp từng byte với ảnh đầu vào.
+- **D2** — lượt đầu đúng 7/7 ô nhưng dùng 43.717 token. Model gọi `cat` trên file Excel khiến dữ liệu nhị phân lặp lại trong lịch sử. Đã thêm bộ lọc cho đầu ra shell có cả ký tự NUL và ký tự thay thế Unicode. Khi kiểm tra trên dữ liệu đã lưu, bộ lọc thay đúng đoạn này bằng thông báo ngắn và giữ nguyên kết quả D4. Lượt D2 sau dùng 9.658 token, vẫn đúng 7/7. Lần này model mở file qua Python ngay từ đầu, nên không thể quy mức giảm token cho bộ lọc.
+
+**Kết quả sáu bài mẫu** — mỗi dòng lấy lượt cuối được chấm của bài đó trong quá trình phát triển V2a. Token tính theo phản hồi có trong log của lượt ấy, chưa tính các lượt thử trước. Chưa chạy Public-100.
+
+| Bài | Điểm | Lượt gọi model | Token | Quan sát |
+|---|---:|---:|---:|---|
+| D1 · Tra doanh số | 0 | 20 | 58.798 | CLI thử lại sau HTTP 429. Lượt sau hết bước, thiếu `answer.json`. |
+| D2 · Excel | 1 | 5 | 9.658 | Đúng 7/7 ô. |
+| D3 · Chuyển dữ liệu | 0 | 20 | 92.171 | Gọi `view_image` với PDF, nhận lỗi định dạng. Hết lượt trước khi tạo CSV. |
+| D4 · Hóa đơn | 1 | 5 | 9.308 | Đúng 3/3 trường, dùng `view_image` một lần. |
+| D5 · Xếp lịch | 0 | 20 | 73.614 | Hết lượt trước khi gọi `view_image` để đọc thông báo ngày nghỉ. |
+| D6 · Xử lý đơn | 1 | 20 | 106.224 | Đúng cả trạng thái ứng dụng và báo cáo. |
+
+**Sau lượt D5** — model đã dùng lệnh in mã của file phiên và đưa cookie mô phỏng vào lệnh sau. Không chia sẻ log cũ. Đã thêm kiểm tra cho lệnh nhắc đến `.session` cùng `xxd`, `od`, `hexdump` hoặc `base64`. Kiểm tra ngoại tuyến chặn được cả hai lệnh đã gặp. Đây chỉ là bộ lọc cho một số cách in dữ liệu, chưa bao quát mọi lệnh shell. Chưa chạy lại sáu bài với thay đổi này.
+
+**Trước khi tăng giới hạn 20 lượt** — xem lại các bước lặp trên D1 và D5. Thử hướng dẫn dùng cookie trực tiếp trong script và chuyển trang PDF thành PNG khi cần đọc bằng mắt. Đo lại số lượt, token và điểm trước khi quyết định tăng ngân sách.
 
 ### V2b · Một giao diện điều khiển cho hai loại desktop
 
