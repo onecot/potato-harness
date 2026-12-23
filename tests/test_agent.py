@@ -384,6 +384,73 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(feedback["source"], "pdftotext")
         self.assertEqual(feedback["stdout"], text)
 
+    async def test_read_pdf_returns_the_middle_and_a_reusable_path(self):
+        path = "/app/files/it's $(echo hi).pdf"
+        self.create.side_effect = [
+            reply(tool(json.dumps({"path": path}), "read_pdf", "pdf-id")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        text = "a" * 3000 + "quy tắc ở giữa" + "b" * 3000
+        self.env.exec.return_value = ExecResult(
+            return_code=0, stdout=json.dumps(["/tmp/potato-pdf-test", text])
+        )
+        await self.agent.run("Read the table", self.env, self.context)
+        command = self.env.exec.await_args.args[0]
+        self.assertIn(shlex.quote(path), command)
+        self.assertIn("pdftotext -layout -enc UTF-8", command)
+        request = self.create.await_args.kwargs
+        self.assertIn("read_pdf", [t["function"]["name"] for t in request["tools"]])
+        message = request["messages"][-1]
+        self.assertEqual(message["tool_call_id"], "pdf-id")
+        payload = json.loads(message["content"])
+        self.assertEqual(payload["source"], "pdftotext")
+        self.assertEqual(payload["text_path"], "/tmp/potato-pdf-test")
+        self.assertEqual(payload["stdout"], text)
+        self.assertNotIn("next_offset", payload)
+        self.assertIn("open('/tmp/potato-pdf-test'", payload["usage"])
+        result = self.read_trace().steps[2].observation.results[0]
+        self.assertEqual(result.source_call_id, "pdf-id")
+        self.assertEqual(result.content, message["content"])
+
+    @patch("potato.tools.PDF_CHARS", 4)
+    async def test_read_pdf_continues_at_the_first_unread_character(self):
+        self.create.side_effect = [
+            reply(tool('{"path":"/app/doc.pdf"}', "read_pdf", "start")),
+            reply(tool('{"path":"/app/doc.pdf","offset":4}', "read_pdf", "next")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0, stdout=json.dumps(["/tmp/one", "Hà Nộ"])),
+            ExecResult(return_code=0, stdout=json.dumps(["/tmp/two", "ội\n!"])),
+        ]
+        await self.agent.run("Read all", self.env, self.context)
+        self.assertIn('"$text" 4 4', self.env.exec.await_args.args[0])
+        messages = self.create.await_args.kwargs["messages"]
+        first, second = [json.loads(messages[i]["content"]) for i in (3, 5)]
+        self.assertEqual(first["next_offset"], 4)
+        self.assertNotIn("next_offset", second)
+        self.assertEqual(first["stdout"] + second["stdout"], "Hà Nội\n!")
+
+    async def test_read_pdf_errors_let_the_agent_recover(self):
+        self.create.side_effect = [
+            reply(tool(json.dumps({"path": path}), "read_pdf", path))
+            for path in ("relative.pdf", "/missing.pdf", "/scan.pdf", "/bad.pdf")
+        ] + [reply(tool("{}", "finish", "done"))]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=1, stderr="file not found"),
+            ExecResult(return_code=0, stdout=json.dumps(["/tmp/scan", " \n\f"])),
+            ExecResult(return_code=0, stdout="broken"),
+        ]
+        await self.agent.run("Read inputs", self.env, self.context)
+        self.assertEqual(self.env.exec.await_count, 3)
+        trace = self.read_trace()
+        outputs = [json.loads(s.observation.results[0].content) for s in trace.steps[2:-1]]
+        self.assertIn("absolute", outputs[0]["error"])
+        self.assertIn("file not found", outputs[1]["stderr"])
+        self.assertIn("view_image", outputs[2]["error"])
+        self.assertIn("transfer failed", outputs[3]["error"])
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+
     async def test_pdf_and_cookie_feedback(self):
         self.create.side_effect = [
             reply(tool('{"path":"/app/input.pdf"}', "view_image")),
@@ -393,7 +460,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         await self.agent.run("Inspect", self.env, self.context)
         self.env.exec.assert_not_awaited()
         messages = self.create.await_args.kwargs["messages"]
-        self.assertIn("pdftotext", messages[3]["content"])
+        self.assertIn("read_pdf", messages[3]["content"])
         self.assertIn("cookie", messages[5]["content"])
 
     async def test_gateway_error_preserves_type(self):
@@ -420,6 +487,12 @@ class PotatoTest(IsolatedAsyncioTestCase):
             reply(tool('{"path":42}', name="view_image")),
             reply(tool('{"path":" "}', name="view_image")),
             reply(tool('{"path":"/tmp/a.png","extra":true}', name="view_image")),
+            reply(tool('{"path":"/tmp/a.png","offset":1}', name="view_image")),
+            reply(tool('{"path":"/tmp/a.pdf","offset":-1}', name="read_pdf")),
+            reply(tool('{"path":"/tmp/a.pdf","offset":true}', name="read_pdf")),
+            reply(tool('{"path":"/tmp/a.pdf","offset":"0"}', name="read_pdf")),
+            reply(tool('{"path":"/tmp/a.pdf","page":1}', name="read_pdf")),
+            reply(tool('{"offset":0}', name="read_pdf")),
             reply(tool("{}", call_id="")),
         ):
             with self.subTest(response=response):

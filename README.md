@@ -10,7 +10,8 @@
 - **V1.3** (commit `1d94f49`) — V Swift tự cài thư viện, viết Python, lưu và kiểm tra file. D2 đạt 1.0 với 16.872 token trong lượt chạy sau khi sửa `finish`. [Xem lộ trình và kết quả](ROADMAP.md#v1--viết-vòng-lặp-nhỏ-nhất).
 - **V2a** (commit `f54f367`) — Potato dùng `view_image` để đọc hóa đơn D4 và ghi đúng ba trường vào CSV. [Xem cách ảnh đi từ container đến model](#đọc-ảnh-qua-bài-d4).
 - **V2a.1** (commit `a0ce7dd`) — Potato nhắc model gom việc vào script, theo dõi số lượt còn lại và rút gọn kết quả cũ. Hai lần thử chưa vượt mốc V2a. [Kết quả sáu bài mẫu](ROADMAP.md#v2a1--quản-lý-lượt-và-lịch-sử).
-- [V2a.2 · Chọn model và ngân sách](ROADMAP.md#v2a2--chọn-model-và-ngân-sách) — thử V Pro, bật thinking hoặc tăng số lượt mà vẫn dùng cùng prompt và tool.
+- [V2a.2 · Chọn model và ngân sách](ROADMAP.md#v2a2--chọn-model-và-ngân-sách) (commit `d8dd4a6`) — thử V Pro, bật thinking hoặc tăng số lượt mà vẫn dùng cùng prompt và tool.
+- [V2a.3 · Đọc PDF](#đọc-pdf-ở-v2a3) — model đọc văn bản theo từng phần và có thể dùng bản đầy đủ trong script Python.
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -98,5 +99,26 @@ track2 run -p tasks/examples -n 1 -i 'd1.*' -i 'd2.*' \
 - **Tăng số lượt** — thêm `--ak max_turns=40`. Potato nhận từ 1 đến 40 lượt và vẫn giới hạn thời gian ở 570 giây.
 
 Xem `agent.model_name` và `agent.extra` trong `trajectory.json` để kiểm tra cấu hình Potato thực sự dùng. Harbor khởi tạo kết nối bằng model đầu tiên nên tên ở cấu hình job có thể khác. Mỗi phản hồi có trần 8.192 token, tính cả phần suy luận. Token sử dụng thực tế nằm trong `metrics` của từng bước.
+
+### Đọc PDF ở V2a.3
+
+Khi model gọi `read_pdf(path="/app/files/tai_lieu.pdf")`, [Potato](kit/potato/tools.py) chạy `pdftotext -layout` trong container và lưu bản UTF-8 vào một file tạm.
+
+- `stdout` chứa tối đa 8.000 ký tự liên tiếp, giữ khoảng trắng của bảng.
+- `text_path` là đường dẫn trong container. Script chạy qua `run_shell` có thể đọc toàn bộ file này để xử lý bảng.
+- `usage` minh họa cách mở đúng file đó bằng Python.
+- Nếu còn văn bản, `next_offset` cho biết vị trí bắt đầu phần kế tiếp. Gọi lại `read_pdf` với cùng đường dẫn PDF và `offset` bằng giá trị đó. Mỗi lần gọi trích lại PDF vào một file tạm riêng.
+
+Nếu PDF không có lớp văn bản, tool gợi ý render trang bằng `pdftoppm -png` rồi dùng `view_image`. Tool chưa tự chạy OCR.
+
+Để thử D2 và D3 với cấu hình đã đo ở V2a.2, chạy từ `kit/`. Lệnh dùng quota thật.
+
+```bash
+track2 run -p tasks/examples -n 1 -i 'd2.*' -i 'd3.*' \
+  --agent-import-path potato.agent:Potato \
+  --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true --ak max_turns=20
+```
+
+[Kết quả D2 và D3](ROADMAP.md#v2a3--giảm-số-thao-tác-để-dùng-tool) ghi riêng từng cấu hình và chi phí token.
 
 Trong `kit/`, Git chỉ theo dõi phần mã của đội ở `potato/`. Starter kit, key, dữ liệu đề thi và kết quả chạy trong `kit/jobs/` được giữ ở máy cục bộ.

@@ -1,4 +1,4 @@
-"""Potato V2a.2: a shell and vision agent for Harbor."""
+"""Potato V2a.3: a shell and vision agent for Harbor."""
 
 import asyncio
 import os
@@ -34,7 +34,8 @@ many files, rows or pages at once. Shells reset, files persist. Save reusable sc
 /tmp. Print compact summaries, not raw HTML, binary files or entire tables. Large old outputs
 may be shortened. Start writing the solution early. On errors change approach, do not repeat probes.
 
-Read PNG/JPEG with view_image. Use pdftotext -layout for PDFs. For scanned pages render a page
+Read PNG/JPEG with view_image. Use read_pdf for PDFs. Parse tables from its text_path in Python
+instead of copying entries by hand. For scanned pages render a page
 to PNG with pdftoppm first. Read legacy files as bytes and apply the supplied conversion rules.
 For HTTP tasks use the supplied session on the authorized site only. A file containing name=value
 is already a Cookie header value. In Python use headers={"Cookie": Path(cookie_path).read_text().strip()}
@@ -149,7 +150,7 @@ class Potato(BaseAgent):
         return "Potato"
 
     def version(self) -> str:
-        return "2a.2"
+        return "2a.3"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         self.logs_dir.mkdir(parents=True, exist_ok=True)

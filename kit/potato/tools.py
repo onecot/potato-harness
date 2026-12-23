@@ -17,6 +17,7 @@ from harbor.models.trajectories import (
 from openai.types.chat import ChatCompletion
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
+PDF_CHARS = 8000
 
 RUN_SHELL = {
     "type": "function",
@@ -47,6 +48,30 @@ VIEW_IMAGE = {
         },
     },
 }
+READ_PDF = {
+    "type": "function",
+    "function": {
+        "name": "read_pdf",
+        "description": (
+            "Extract a PDF in the container. Read the layout-preserving text in stdout. "
+            "Use text_path in scripts for the complete UTF-8 text, including tables. "
+            "For longer documents, pass next_offset as offset to continue reading."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Absolute PDF path in the container."},
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Character offset, default 0.",
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+}
 FINISH = {
     "type": "function",
     "function": {
@@ -61,11 +86,11 @@ FINISH = {
         },
     },
 }
-TOOLS = [RUN_SHELL, VIEW_IMAGE, FINISH]
+TOOLS = [RUN_SHELL, VIEW_IMAGE, READ_PDF, FINISH]
 
 
 def parse_call(response: ChatCompletion) -> ToolCall:
-    """Validate the actual response before dispatching either tool."""
+    """Validate the actual response before dispatching a tool."""
     choice = response.choices[0]
     calls = choice.message.tool_calls or []
     if choice.finish_reason == "length" or len(calls) != 1:
@@ -75,10 +100,13 @@ def parse_call(response: ChatCompletion) -> ToolCall:
         raise ValueError("Expected a function call with an ID")
     name = call.function.name
     args = json.loads(call.function.arguments)
-    if name in ("run_shell", "view_image"):
+    if name in ("run_shell", "view_image", "read_pdf"):
         key = "command" if name == "run_shell" else "path"
-        if not isinstance(args, dict) or set(args) != {key}:
-            raise ValueError(f"{name} expects only {key}")
+        allowed = {key, "offset"} if name == "read_pdf" else {key}
+        if not isinstance(args, dict) or key not in args or set(args) - allowed:
+            raise ValueError(f"Invalid arguments for {name}")
+        if "offset" in args and (type(args["offset"]) is not int or args["offset"] < 0):
+            raise ValueError("Expected a non-negative integer offset")
         value = args[key]
         if not isinstance(value, str) or not value.strip() or "\x00" in value:
             raise ValueError(f"Invalid {key}")
@@ -114,7 +142,7 @@ async def view_image(path: str, environment: BaseEnvironment, timeout_sec: int) 
     if not path.startswith("/"):
         return "Use an absolute image path in the task container."
     if path.lower().endswith(".pdf"):
-        return "Use pdftotext -layout with run_shell, or render a page with pdftoppm -png first."
+        return "Use read_pdf for text, or render a page with pdftoppm -png first."
 
     # Read one byte past the limit so an oversized image is never sent partially.
     quoted = shlex.quote(path)
@@ -133,6 +161,59 @@ async def view_image(path: str, environment: BaseEnvironment, timeout_sec: int) 
     if data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"):
         return data
     return "Expected a complete PNG or JPEG. Convert the file with run_shell first."
+
+
+# Run inside the task container. Only transfer one window and one lookahead character.
+_PDF_WINDOW = """
+import json, sys
+path, offset, size = sys.argv[1:]
+with open(path, encoding="utf-8") as f:
+    skip = int(offset)
+    while skip:
+        chunk = f.read(min(skip, 65536))
+        if not chunk:
+            break
+        skip -= len(chunk)
+    print(json.dumps([path, f.read(int(size) + 1)], ensure_ascii=False))
+"""
+
+
+async def read_pdf(
+    path: str, environment: BaseEnvironment, timeout_sec: int, offset: int = 0
+) -> dict:
+    """Keep the full extraction available to scripts without clipping the middle of a page."""
+    if not path.startswith("/"):
+        return {"error": "Use an absolute PDF path in the task container."}
+    command = f"""
+text=$(mktemp /tmp/potato-pdf-XXXXXXXX) || exit 1
+pdftotext -layout -enc UTF-8 {shlex.quote(path)} "$text" || {{ rm -f "$text"; exit 1; }}
+python3 -c {shlex.quote(_PDF_WINDOW)} "$text" {offset} {PDF_CHARS}
+"""
+    result = await environment.exec(command, timeout_sec=timeout_sec)
+    if result.return_code != 0:
+        return {
+            "error": "PDF extraction failed. Check the path and pdftotext.",
+            "stderr": shell_output(result.stderr),
+        }
+    try:
+        text_path, window = json.loads(result.stdout or "")
+    except ValueError:
+        return {"error": "PDF text transfer failed. Try pdftotext -layout with run_shell."}
+    if not offset and len(window) <= PDF_CHARS and not window.strip():
+        return {"error": "No extractable text. Render with pdftoppm -png and use view_image."}
+    payload = {
+        "source": "pdftotext",
+        "text_path": text_path,
+        "stdout": shell_output(window[:PDF_CHARS], limit=PDF_CHARS),
+        "usage": (
+            f"In Python: text = open({text_path!r}, encoding='utf-8').read()\n"
+            "For lookup tables, parse entries from this text in code. Never transcribe "
+            "the table into a dictionary by hand. Check parsed entries against the source."
+        ),
+    }
+    if len(window) > PDF_CHARS:
+        payload["next_offset"] = offset + PDF_CHARS
+    return payload
 
 
 async def execute_tool(
@@ -170,6 +251,9 @@ async def execute_tool(
         }
         if document and payload["stdout"]:
             payload["source"] = "pdftotext"
+        feedback = json.dumps(payload, ensure_ascii=False)
+    elif call.function_name == "read_pdf":
+        payload = await read_pdf(environment=environment, timeout_sec=timeout_sec, **call.arguments)
         feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "view_image":
         image = await view_image(call.arguments["path"], environment, timeout_sec)

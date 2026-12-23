@@ -149,8 +149,28 @@ Giữ mặc định model đầu tiên của Harbor, tắt thinking, 20 lượt.
 
 Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi phí mà vẫn giữ điểm. [CodeAct](https://arxiv.org/abs/2402.01030) thử nghiệm việc dùng code làm hành động. [SWE-agent](https://arxiv.org/abs/2405.15793) nghiên cứu ảnh hưởng của giao diện thao tác tới khả năng giải bài lập trình.
 
-- `run_python(code)` — thử gom xử lý nhiều file trên D3, đếm lỗi cú pháp shell và số lượt trước khi có CSV.
-- `read_pdf(path)` — thử trên D1, kiểm tra model có áp dụng đúng quy định tính doanh thu.
+**Thử nghiệm đầu tiên · [read_pdf(path, offset=0)](README.md#đọc-pdf-ở-v2a3)** — ở D3, văn bản bảng mã dài 7.679 ký tự khi trích bằng `pdftotext -layout`. V2a.2 cắt phần giữa sau ngưỡng 4.000 ký tự. V2a.3 trả tối đa 8.000 ký tự liên tiếp và đường dẫn tới bản đầy đủ trong container. Đây là ngưỡng thử nghiệm của đội. Prompt hướng dẫn model đọc bảng từ đường dẫn này bằng Python.
+
+Đã đối chiếu kết quả trên image của BTC với đầu ra trực tiếp của `pdftotext`. Đọc một lần và ghép ba phần khi hạ ngưỡng thử xuống 3.001 ký tự đều khớp cả bảng, gồm dấu tiếng Việt và xuống dòng.
+
+**Đo trên bài mẫu** — chạy tuần tự với V Swift, bật thinking, 20 lượt, tối đa 8.192 token đầu ra mỗi lần gọi như hai job V2a.2 có thinking. D2 dùng để kiểm tra một bài không cần PDF. Mỗi cấu hình chạy một lần trên mỗi bài.
+
+| Cấu hình | D3 reward | Lượt đọc PDF | Lượt D3 | Token D3 | D2 reward | Lượt D2 | Token D2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| V2a.2 | 0 | 5 | 20 | 263.084 | 1 | 7 | 20.253 |
+| V2a.3 · `v2a3-pdf` | 0,475 | 2 | 20 | 282.557 | 1 | 5 | 16.198 |
+| V2a.3 · `v2a3-pdf-usage` | 1 | 2 | 20 | 391.807 | 1 | 7 | 24.236 |
+
+**Lần 1** — D3 đọc đủ hai PDF ở lượt 4 và 5. Lượt 11 đã tạo cả CSV và JSON. Khi hết 20 lượt, bộ chấm xác nhận đúng báo cáo dòng loại và dữ liệu gốc còn nguyên. Hai dòng sai trường `ho_ten`. Script tự chép bảng TCVN3, ánh xạ byte `f1` thành `ử` trong khi PDF ghi `ủ`. Đối chiếu riêng cho thấy chỉ sai dấu đó ở cả hai tên. Bộ chấm ghi `p=0.95`, `f=0`, `g=1` nên reward là 0,475.
+
+**Lần 2** — chỉ thêm trường `usage` vào kết quả `read_pdf`, minh họa cách mở file bằng Python. D3 đọc hai PDF ở lượt 2 và 3. Agent ghi cả hai file đầu ra ở lượt 14, 16 và 20. Dù dừng vì hết lượt, bài đạt tất cả tiêu chí, gồm cả giữ nguyên dữ liệu gốc. Ở D2, agent gọi `finish` và đạt trọn điểm trong cả hai lần.
+
+**Giới hạn** — giữ bản có `usage` để kiểm tra tiếp. Chưa thể kết luận lời nhắc giúp tăng điểm. Log lần 2 không có lệnh nào dùng `text_path`. Model vẫn tự chép bảng, lần này ghi đúng `f1`. Có bảy lệnh Python chứa 135 giá trị hex mỗi lệnh. D3 dùng nhiều hơn 128.723 token so với V2a.2. Tổng hai job V2a.3 là 714.798 token. Chưa đo độ ổn định hoặc chạy bốn bài mẫu còn lại trên bản này.
+
+**Các thử nghiệm tiếp theo**
+
+- Trên D3, thử lưu và dùng lại script xử lý bảng mã. Đếm số lần model viết lại bảng, số lượt trước khi có CSV và tổng token. Chỉ thêm `run_python(code)` nếu giúp giảm thao tác so với `run_shell`.
+- Trên D1, kiểm tra model có áp dụng đúng quy định tính doanh thu sau khi đọc PDF.
 - `http_request(method, url, data)` — thử đọc hộp thư trên D5, đo số lần gặp lại cùng trang lỗi. Chỉ dùng đích được đề cho phép và giữ cookie trong container.
 
 ### V2a.4 · Lập kế hoạch và theo dõi việc còn thiếu
