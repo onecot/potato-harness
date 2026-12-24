@@ -56,6 +56,10 @@ track2 run -p tasks/examples -n 1 \
   --agent-import-path potato.agent:Potato
 ```
 
+### Theo dõi quota VNPT
+
+Từ thư mục gốc, chạy `python3 scripts/vnpt_quota.py`. Lệnh tự cộng usage của các lượt mới trong `kit/jobs`, lưu theo ID lượt chạy và báo số dư ước tính. Lệnh đọc log cục bộ nên không tốn quota API.
+
 ## Tùy chọn chính (`--ak`)
 
 | Tùy chọn | Mặc định | Mô tả |
