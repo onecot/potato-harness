@@ -19,6 +19,7 @@ from openai.types.chat import ChatCompletion
 
 from .desktop import ACTIONS, Desktop
 from .python_session import PythonSession
+from .web import WEB_GET, WEB_GET_BATCH, web_get
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 PDF_CHARS = 8000
@@ -111,15 +112,23 @@ TOOLS = [RUN_SHELL, RUN_PYTHON, VIEW_IMAGE, READ_PDF, FINISH]
 PLAN_LIMIT = 400
 
 
-def tool_definitions(planning: bool, desktop: Desktop | None = None) -> list[dict]:
+def tool_definitions(
+    planning: bool,
+    desktop: Desktop | None = None,
+    *,
+    web: bool = False,
+    web_batch: bool = True,
+) -> list[dict]:
     """Request a checklist alongside the action without spending a separate turn."""
-    if not planning and not desktop:
+    if not planning and not desktop and not web:
         return TOOLS
     tools = TOOLS
     if desktop:
         # Keep the HTTP bearer file out of reach of general-purpose execution tools.
         local = [] if desktop.backend.name == "http" else TOOLS[:-1]
         tools = [*desktop.definitions(), *local, FINISH]
+    elif web:
+        tools = [*TOOLS[:-1], WEB_GET_BATCH if web_batch else WEB_GET, FINISH]
     tools = deepcopy(tools)
     if not planning:
         return tools
@@ -133,12 +142,13 @@ def tool_definitions(planning: bool, desktop: Desktop | None = None) -> list[dic
                 "minLength": 1,
                 "maxLength": PLAN_LIMIT,
             }
-            params["required"].append("plan")
+            params.setdefault("required", []).append("plan")
     return tools
 
 
 def parse_call(
-    response: ChatCompletion, *, planning: bool = False, desktop: Desktop | None = None
+    response: ChatCompletion, *, planning: bool = False, desktop: Desktop | None = None,
+    web: bool = False, web_batch: bool = True,
 ) -> ToolCall:
     """Validate the actual response before dispatching a tool."""
     choice = response.choices[0]
@@ -168,20 +178,38 @@ def parse_call(
         return ToolCall(tool_call_id=call.id, function_name=name, arguments=args)
     if desktop and desktop.backend.name == "http" and name != "finish":
         raise ValueError("Only desktop tools are available for this task")
-    if name in ("run_shell", "run_python", "view_image", "read_pdf"):
-        key = {"run_shell": "command", "run_python": "code"}.get(name, "path")
-        allowed = {key, "offset"} if name == "read_pdf" else {key}
-        if planning:
-            # Some gateways omit required metadata. Keep a valid action and reuse
-            # the last checklist rather than losing the entire trial.
-            allowed.add("plan")
-        if key not in args or set(args) - allowed:
-            raise ValueError(f"Invalid arguments for {name}")
-        if "offset" in args and (type(args["offset"]) is not int or args["offset"] < 0):
-            raise ValueError("Expected a non-negative integer offset")
-        value = args[key]
-        if not isinstance(value, str) or not value.strip() or "\x00" in value:
-            raise ValueError(f"Invalid {key}")
+    if name in ("run_shell", "run_python", "view_image", "read_pdf") or (
+        name == "web_get" and web and desktop is None
+    ):
+        if name == "web_get" and web_batch:
+            sources = {"url", "urls", "file"}
+            allowed = sources | {"plan"} if planning else sources
+            if set(args) - allowed or len(sources & args.keys()) != 1:
+                raise ValueError(f"Invalid arguments for {name}")
+            key = next(iter(sources & args.keys()))
+            value = args[key]
+            if key == "urls":
+                if not isinstance(value, list) or not value or not all(
+                    isinstance(item, str) and item.strip() and "\x00" not in item
+                    for item in value
+                ):
+                    raise ValueError("Invalid urls")
+            elif not isinstance(value, str) or not value.strip() or "\x00" in value:
+                raise ValueError(f"Invalid {key}")
+        else:
+            key = {"run_shell": "command", "run_python": "code", "web_get": "url"}.get(name, "path")
+            allowed = {key, "offset"} if name == "read_pdf" else {key}
+            if planning:
+                # Some gateways omit required metadata. Keep a valid action and reuse
+                # the last checklist rather than losing the entire trial.
+                allowed.add("plan")
+            if key not in args or set(args) - allowed:
+                raise ValueError(f"Invalid arguments for {name}")
+            if "offset" in args and (type(args["offset"]) is not int or args["offset"] < 0):
+                raise ValueError("Expected a non-negative integer offset")
+            value = args[key]
+            if not isinstance(value, str) or not value.strip() or "\x00" in value:
+                raise ValueError(f"Invalid {key}")
     elif name == "finish":
         if set(args) - {"reason"} or not isinstance(args.get("reason", ""), str):
             raise ValueError("finish only accepts an optional text reason")
@@ -322,6 +350,9 @@ async def execute_tool(
     step_id: int,
     python: PythonSession,
     desktop: Desktop | None = None,
+    *,
+    web_origins: tuple[tuple[str, str, int], ...] = (),
+    web_batch: bool = True,
 ) -> tuple[str | list[dict], ObservationResult]:
     """Return the API payload and its matching ATIF observation."""
     if desktop and (call.function_name in ACTIONS or call.function_name in desktop.actions):
@@ -362,6 +393,16 @@ async def execute_tool(
         result = await environment.exec(command, timeout_sec=timeout_sec)
         document = command.lstrip().startswith("pdftotext ") and result.return_code == 0
         feedback = execution_feedback(result, document=document)
+    elif call.function_name == "web_get" and web_origins and desktop is None:
+        payload = await web_get(
+            call.arguments.get("urls", call.arguments.get("url")),
+            web_origins,
+            environment,
+            timeout_sec,
+            file=call.arguments.get("file"),
+            web_batch=web_batch,
+        )
+        feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "read_pdf":
         payload = await read_pdf(
             call.arguments["path"], environment, timeout_sec, offset=call.arguments.get("offset", 0)

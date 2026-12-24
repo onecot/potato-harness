@@ -436,7 +436,45 @@ Thêm `verify.py` khi thấy agent báo xong dù kết quả còn sai. Từ đ�
 | D5 · Xếp lịch | 0.0 (`error: length`) | 1.0 (`finish`) | 27 | 278.179 | Lần đầu đạt trọn 1.0, không chạm trần token |
 | D6 · Xử lý đơn | 1.0 (`finish`) | 1.0 (`finish`) | 14 | 93.418 | Giữ trọn điểm |
 
-Đây là kết quả `-k 1`, chưa đo `pass^3`. Tiếp theo là **V3.2 (`verify.py`)**.
+Đây là kết quả `-k 1`, chưa đo `pass^3`.
+
+### V3.2 · Kiểm tra đầu ra trước khi dừng
+
+`verify.py` đọc file đầu ra để kiểm tra tồn tại, định dạng và khóa JSON khi đề có mẫu rõ ràng. Với desktop HTTP, Potato kiểm tra báo cáo đã được ghi và có đủ khóa. Khi còn lượt, agent có tối đa hai lần nhận lỗi để sửa. Các phép kiểm tra này xác nhận cấu trúc và việc ghi file.
+
+`v32-examples` đạt trung bình 0,667 với 4/6 bài đạt điểm tối đa và không có lần chặn `finish`. D1 hết lượt sau nhiều lần thử regex trên HTML. D5 bỏ sót tệp đính kèm do tìm liên kết tương đối trên đĩa, dẫn đến lịch trùng.
+
+### V3.3 · Đọc trang web bằng web_get
+
+Thêm [`web_get`](README.md#web-get) để đọc HTML có cấu trúc và tải tệp từ các trang được nêu trong đề. V Swift dùng cùng phiên Python để xử lý dữ liệu đã tải. Phép thử sàng lọc dùng D1, D5 và D6 với V Swift bật thinking, trần 30 lượt và một lần chạy mỗi bài, cùng cấu hình với `v32-examples`.
+
+| Bài | Điểm V3.2 → V3.3 | Lượt V3.2 → V3.3 | Token V3.2 → V3.3 | Quan sát ở `v33-web-examples` |
+|---|---:|---:|---:|---|
+| D1 | 0,0 → 0,0 | 30 → 30 | 326.282 → 328.041 | Đọc hết 2.646 dòng từ dữ liệu đã parse. Hết lượt trước khi ghi `answer.json`. |
+| D5 | 0,0 → 1,0 | 26 → 23 | 292.027 → 216.040 | Tải được PDF đính kèm qua `web_get`, đọc bằng `read_pdf` rồi lưu lịch hợp lệ và gửi ba thư. |
+| D6 | 1,0 → 1,0 | 12 → 18 | 80.554 → 127.662 | Hoàn thành cả ba yêu cầu. Agent dành tám lượt gọi `web_get` cho trang danh sách, chi tiết và đơn hàng. |
+| Tổng token | | | 698.863 → 671.743 | Các kiểm tra tác động phụ đều đạt. |
+
+Giữ công cụ cho nhóm bài HTTP và giữ cờ `web=false` để đo đối chứng. Phép thử cho thấy agent đọc đúng các nguồn từng gây lỗi. Với một lượt mỗi bài, mức cải thiện điểm và chi phí qua nhiều lần chạy vẫn cần kiểm chứng. Các ca URL có dấu, nhiều cặp cookie và dấu câu sau đường dẫn phiên được bổ sung kiểm thử ngoại tuyến sau khi đã khởi động benchmark.
+
+### Đọc web theo lô
+
+`web_get` đọc một nhóm trang hoặc tệp đính kèm từ các URL đã biết. Nó lưu dữ liệu và lỗi theo từng mục để `run_python` xử lý tiếp. Thiết kế dựa trên việc tái sử dụng bước trích xuất của [WebLists](https://arxiv.org/abs/2504.12682) và gom các lượt tra cứu độc lập của [LLMCompiler](https://proceedings.mlr.press/v235/kim24y.html). Các test ngoại tuyến kiểm tra bảng HTML, tệp đính kèm, danh sách từ file và lỗi từng URL.
+
+**Đối chứng vòng đầu.** Cùng V Swift bật thinking, trần 30 lượt, sáu bài mẫu và một lần chạy mỗi cấu hình. Jobs `v33-batch-ab-baseline` và `v33-batch-ab-candidate` đều hoàn tất sáu bài. Điểm trung bình tăng từ 0,8333 lên 0,8958 nhờ D1 tăng từ 0 lên 0,375. D2–D6 cùng đạt 1,0 ở hai bản. Tổng token tăng từ 962.203 lên 1.109.696. D6 giảm từ 24 xuống 20 lượt. D5 giữ điểm nhưng tăng từ 201.018 lên 313.340 token.
+
+**Ba lượt mỗi bài.** Gộp vòng đầu với `v33-batch-ab-baseline-repeat-clean` và `v33-batch-ab-candidate-repeat`. Cả hai bản hoàn tất 18 lượt, đều có 13 lượt đạt trọn điểm. D2, D4 và D6 đạt trọn điểm cả ba lần ở hai bản.
+
+| Chỉ số | V3.3 | Đọc theo lô |
+|---|---:|---:|
+| Điểm trung bình | 0,7431 | 0,7649 |
+| Điểm trung bình trên D1, D5 và D6 | 0,5972 | 0,6409 |
+| Tổng token | 3.374.830 | 3.610.133 |
+| Tổng token trên D1, D5 và D6 | 2.227.754 | 2.581.738 |
+
+Bản đọc theo lô đọc thành công 184/191 URL trong 27 lượt gọi có kết quả. Cải thiện ở điểm một phần của D1 và D5, tỷ lệ đạt trọn điểm giữ nguyên, tổng token tăng 7,0%. Giữ mặc định V3.3 và cung cấp đọc theo lô qua `--ak web_batch=true`. Kết quả chỉ bao gồm sáu bài mẫu.
+
+Đã loại job `v33-batch-ab-baseline-repeat` khỏi so sánh vì CLI nạp nhầm mã của bản đọc theo lô từ thư mục chạy. Trace có `web_batch=true` xác nhận lỗi. Job này dùng thêm 2.035.552 token.
 
 ## V4 · Chỉ tối ưu khi log chỉ ra vấn đề
 

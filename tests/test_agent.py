@@ -14,7 +14,7 @@ from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories import Trajectory
 from openai import APIConnectionError, APITimeoutError, RateLimitError
 from openai.types.chat import ChatCompletion
-from potato.agent import Potato
+from potato.agent import SYSTEM_PROMPT, WEB_BATCH_PROMPT, WEB_PROMPT, Potato
 from potato.tools import PLAN_LIMIT, parse_call, tool_definitions
 
 
@@ -79,6 +79,31 @@ class PlanningArgsTest(TestCase):
     def test_rejects_plan_when_planning_disabled(self):
         with self.assertRaises(ValueError):
             parse_call(reply(tool('{"command":"ls","plan":"list files"}')))
+
+    def test_web_batch_arguments_require_the_feature_flag(self):
+        array = tool(json.dumps({"urls": ["http://a.local/", "http://b.local/"]}), "web_get")
+        self.assertEqual(
+            parse_call(reply(array), web=True).arguments,
+            {"urls": ["http://a.local/", "http://b.local/"]},
+        )
+        file_call = parse_call(
+            reply(tool(json.dumps({"file": "/tmp/urls.json"}), "web_get")), web=True
+        )
+        self.assertEqual(file_call.arguments, {"file": "/tmp/urls.json"})
+        with self.assertRaises(ValueError):
+            parse_call(reply(array), web=True, web_batch=False)
+        for args in (
+            {"urls": []},
+            {"urls": ["http://a.local/", 1]},
+            {"url": "http://a.local/", "file": " "},
+            {"url": "http://a.local/", "extra": True},
+            {"file": "/tmp/urls.json", "extra": True},
+            {},
+        ):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                parse_call(
+                    reply(tool(json.dumps(args), "web_get")), web=True
+                )
 
 
 class PotatoTest(IsolatedAsyncioTestCase):
@@ -240,6 +265,101 @@ class PotatoTest(IsolatedAsyncioTestCase):
                 self.assertIn("click", tools)
                 self.assertFalse(tools.intersection({"run_shell", "run_python", "read_pdf"}))
                 self.assertEqual(self.read_trace().agent.extra["desktop_vision"], mode)
+
+    async def test_web_get_is_dispatched_in_the_task_container(self):
+        url = "http://shop.local:8080/orders"
+        self.create.side_effect = [
+            reply(tool(json.dumps({"url": url}), "web_get", "get")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.env.exec.return_value = ExecResult(
+            return_code=0, stdout='{"kind":"html","data_path":"/tmp/potato-web-test.json"}'
+        )
+        await self.agent.run(f"Read {url} using /app/.session", self.env, self.context)
+        command = shlex.split(self.env.exec.await_args.args[0])
+        self.assertEqual(command[:3], ["python3", "-I", "-c"])
+        self.assertEqual(command[-2], url)
+        self.assertEqual(json.loads(command[-1]), [["http", "shop.local", 8080]])
+        last_request = self.create.await_args.kwargs
+        self.assertIn("web_get", {t["function"]["name"] for t in last_request["tools"]})
+        self.assertEqual(
+            json.loads(last_request["messages"][-1]["content"])["data_path"],
+            "/tmp/potato-web-test.json",
+        )
+        self.assertEqual(self.read_trace().extra["stop_reason"], "finish")
+
+    async def test_web_batch_returns_compact_summary_when_enabled(self):
+        self.agent.options = Potato.parse_options({"web_batch": "true"})
+        first = "http://shop.local:8080/a"
+        second = "http://shop.local:8080/b"
+        self.create.side_effect = [
+            reply(tool(json.dumps({"urls": [first, second]}), "web_get", "get")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        batch = {
+            "batch": True,
+            "count": 2,
+            "ok": 1,
+            "failed": 1,
+            "result_path": "/tmp/batch.json",
+            "errors": [{"index": 1, "url": second, "error": "HTTP 404."}],
+        }
+        self.env.exec.return_value = ExecResult(
+            return_code=0, stdout=json.dumps(batch)
+        )
+        await self.agent.run(
+            f"Read {first} and {second} using /app/.session",
+            self.env,
+            self.context,
+        )
+        request = self.create.await_args.kwargs
+        web_tool = next(
+            t for t in request["tools"] if t["function"]["name"] == "web_get"
+        )
+        properties = web_tool["function"]["parameters"]["properties"]
+        self.assertIn("file", properties)
+        self.assertEqual(properties["url"]["type"], "string")
+        self.assertEqual(properties["urls"]["type"], "array")
+        trace = self.read_trace()
+        self.assertEqual(
+            trace.steps[0].message, SYSTEM_PROMPT + WEB_PROMPT + WEB_BATCH_PROMPT
+        )
+        self.assertTrue(trace.agent.extra["web_get"])
+        self.assertTrue(trace.agent.extra["web_batch"])
+        args = shlex.split(self.env.exec.await_args.args[0])
+        self.assertEqual(args[4], "--batch")
+        self.assertEqual(json.loads(args[5])["urls"], [first, second])
+        observation = json.loads(request["messages"][-1]["content"])
+        self.assertEqual(
+            (observation["source"], observation["batch"], observation["count"], observation["ok"]),
+            ("web_get", True, 2, 1),
+        )
+        self.assertEqual(observation["result_path"], "/tmp/batch.json")
+        self.assertEqual(observation["errors"][0]["error"], "HTTP 404.")
+        self.assertNotIn("data_path", observation)
+        self.assertNotIn("stdout", observation)
+
+    async def test_default_web_get_preserves_v33_surface(self):
+        self.create.return_value = reply(tool("{}", "finish"))
+        url = "http://shop.local:8080/orders"
+        await self.agent.run(f"Read {url} using /app/.session", self.env, self.context)
+        request = self.create.await_args.kwargs
+        web_tool = next(
+            t for t in request["tools"] if t["function"]["name"] == "web_get"
+        )
+        self.assertEqual(
+            web_tool["function"]["parameters"],
+            {
+                "type": "object",
+                "properties": {"url": {"type": "string", "maxLength": 4096}},
+                "required": ["url"],
+                "additionalProperties": False,
+            },
+        )
+        trace = self.read_trace()
+        self.assertEqual(trace.steps[0].message, SYSTEM_PROMPT + WEB_PROMPT)
+        self.assertNotIn("web_batch", trace.agent.extra)
+        self.assertTrue(trace.agent.extra["web_get"])
 
     async def test_default_configuration_uses_harbor_model_without_thinking(self):
         self.create.return_value = reply(tool("{}", "finish"))

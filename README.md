@@ -21,6 +21,9 @@
 - [V2b.3–V2b.4 · Phản hồi ảnh và chọn mục theo số](#desktop-vision) (commit `49ae8d2`) — So sánh ảnh sau thao tác, nhắc khi có dấu hiệu lặp và đánh số các mục có thể click.
 - **V3.1 · Phục hồi cắt trần và thống nhất 30 lượt** — Tự thử lại tối đa 1 lần (tạm tắt thinking) khi phản hồi chạm trần `finish_reason=length`, nâng `max_turns` mặc định lên 30 và nhắc giải bài toán ràng buộc bằng `run_python`. [Kết quả sáu bài mẫu](ROADMAP.md#v31--phục-hồi-cắt-trần-và-ngân-sách-30-lượt).
 
+- **V3.2 · Kiểm tra đầu ra** (commit `dbe755a`) — Kiểm tra cấu trúc file và báo cáo trước khi kết thúc để model có thể sửa lỗi cụ thể.
+- [V3.3 · Đọc trang web bằng `web_get`](#web-get) — Đọc bảng, liên kết, biểu mẫu và tải tệp đính kèm bằng phiên có sẵn trong đề.
+
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
 ## Chạy lại V0
@@ -257,6 +260,19 @@ track2 run -p tasks/public/d4.xem-bao-cao.s0101 \
   --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true \
   --ak desktop_vision=targets --ak max_turns=20
 ```
+
+<a id="web-get"></a>
+
+### Đọc trang web bằng `web_get`
+
+Potato bật `web_get(url)` cho bài HTTP có địa chỉ trang và `/app/.session` trong đề, theo chế độ không dùng GUI. Công cụ gửi GET từ container và kiểm tra host, cổng và giao thức của từng URL, kể cả khi chuyển hướng. Model không cần đọc cookie.
+
+- Với HTML, công cụ trả đoạn văn bản ngắn, liên kết tuyệt đối, tên trường biểu mẫu và mẫu các dòng trong bảng. Dùng `json.load` trong `run_python` để đọc đầy đủ `text`, `links`, `forms` và `tables` từ `data_path`. Các bảng chứa `headers` và `rows`.
+- Với tệp đính kèm, công cụ lưu dữ liệu trong container và trả `file_path` để dùng với công cụ đọc PDF, ảnh hoặc Python. Mỗi phản hồi có giới hạn 16 MiB.
+- Bật đọc theo lô bằng `--ak web_batch=true`. Truyền `urls` là mảng URL hoặc `file` là đường dẫn tuyệt đối tới file JSON chứa danh sách URL trong container (tối đa 25 URL, file 64 KiB, tổng phản hồi 32 MiB, tối đa 20 giây). Kết quả từng mục nằm ở `result_path`. Đọc `results[i].data_path` cho trang HTML hoặc `results[i].file_path` cho tệp đính kèm. Một URL lỗi vẫn cho phép đọc các trang còn lại.
+- Các bài yêu cầu cập nhật ứng dụng vẫn gửi thao tác ghi qua `run_python`. Sau khi gửi, agent có thể gọi `web_get` để kiểm tra lại bản ghi.
+
+Dùng `--ak web=false` để chạy đối chứng bằng bộ công cụ cũ. Cấu hình mặc định `web_batch=false` dùng `web_get` như V3.3. [Cấu hình và kết quả đối chứng](ROADMAP.md#đọc-web-theo-lô)
 
 ### Điều khiển desktop ở V2b
 

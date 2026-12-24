@@ -125,6 +125,17 @@ def request_messages(
             result = json.loads(content)
             if result.get("source") == "pdftotext" and documents_left:
                 documents_left -= 1
+            elif i < recent_start and result.get("source") == "web_get" and (
+                "data_path" in result or "result_path" in result
+            ):
+                summary = {
+                    key: result[key]
+                    for key in (
+                        "source", "url", "title", "data_path", "result_path", "count", "ok", "failed"
+                    )
+                    if key in result
+                }
+                messages[i] = {**message, "content": json.dumps(summary, ensure_ascii=False)}
             elif i < recent_start:
                 messages[i] = {**message, "content": compact_result(result)}
     # The note belongs to this request only. Do not accumulate reminders in history.
