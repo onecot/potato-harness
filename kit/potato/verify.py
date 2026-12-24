@@ -1,0 +1,185 @@
+"""Objective pre-finish verification for requested output files and reports."""
+
+import json
+import re
+import shlex
+
+from harbor.environments.base import BaseEnvironment
+
+from .outputs import output_paths
+
+MAX_VERIFY_BLOCKS = 2
+
+
+def _extract_top_keys(block: str) -> list[str]:
+    """Extract literal depth-1 object keys from a JSON or pseudo-JSON fenced block."""
+    text = block.strip()
+    if not text.startswith("{"):
+        return []
+    keys: list[str] = []
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            j = i + 1
+            while j < n and (text[j] != '"' or text[j - 1] == "\\"):
+                j += 1
+            token = text[i + 1 : j]
+            k = j + 1
+            while k < n and text[k] in " \t\r\n":
+                k += 1
+            if (
+                depth == 1
+                and k < n
+                and text[k] == ":"
+                and token
+                and not any(marker in token for marker in ("...", "<", ">", "*", " "))
+            ):
+                keys.append(token)
+            i = j + 1
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+        i += 1
+    return list(dict.fromkeys(keys))
+
+
+def expected_json_keys(instruction: str, json_path: str) -> list[str]:
+    """Return literal top-level keys from the output JSON template when unambiguous."""
+    json_paths = [p for p in output_paths(instruction) if p.lower().endswith(".json")]
+    if json_paths != [json_path]:
+        return []
+    pos = instruction.find(json_path)
+    scope = instruction[pos:] if pos != -1 else instruction
+    match = re.search(r"```json\s*(.*?)```", scope, re.DOTALL | re.IGNORECASE)
+    if not match:
+        return []
+    return _extract_top_keys(match.group(1))
+
+
+# Executed inside the task container in isolated mode; read-only inspection only.
+_VERIFY_FILES_SCRIPT = """
+import csv, json, os, pathlib, sys, zipfile
+
+specs = json.loads(sys.argv[1])
+issues = []
+
+def reject_constant(token):
+    raise ValueError(f"non-standard JSON constant {token}")
+
+for spec in specs:
+    path = pathlib.Path(spec["path"])
+    expected_keys = spec["expected_keys"]
+    if not path.exists() or path.is_symlink() or not path.is_file():
+        issues.append(f"{path}: file is missing.")
+        continue
+    if path.stat().st_size == 0:
+        issues.append(f"{path}: file is empty.")
+        continue
+    ext = path.suffix.lower()
+    if ext == ".json":
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_constant)
+        except Exception as exc:
+            issues.append(f"{path}: invalid JSON ({exc}).")
+            continue
+        if expected_keys:
+            if not isinstance(data, dict):
+                issues.append(f"{path}: expected a JSON object with keys {expected_keys}.")
+            else:
+                missing = [k for k in expected_keys if k not in data]
+                if missing:
+                    issues.append(f"{path}: missing required JSON keys: {', '.join(missing)}.")
+    elif ext == ".csv":
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+            rows = [row for row in csv.reader(text.splitlines()) if any(c.strip() for c in row)]
+        except Exception as exc:
+            issues.append(f"{path}: invalid UTF-8 CSV ({exc}).")
+            continue
+        if not rows:
+            issues.append(f"{path}: CSV has no non-empty rows.")
+            continue
+        width = len(rows[0])
+        bad = [idx for idx, row in enumerate(rows[1:], 2) if len(row) != width]
+        if bad:
+            issues.append(
+                f"{path}: inconsistent CSV column count (header has {width}, mismatch at rows {bad[:5]})."
+            )
+    elif ext == ".xlsx":
+        try:
+            if not zipfile.is_zipfile(path):
+                raise ValueError("not a valid zip/xlsx archive")
+            with zipfile.ZipFile(path) as zf:
+                if "xl/workbook.xml" not in zf.namelist():
+                    raise ValueError("missing xl/workbook.xml")
+        except Exception as exc:
+            issues.append(f"{path}: invalid XLSX workbook ({exc}).")
+    elif ext == ".txt":
+        try:
+            if not path.read_text(encoding="utf-8").strip():
+                issues.append(f"{path}: text file contains only whitespace.")
+        except Exception as exc:
+            issues.append(f"{path}: invalid UTF-8 text ({exc}).")
+
+print(json.dumps(issues, ensure_ascii=False))
+"""
+
+
+async def verify_files(
+    instruction: str, environment: BaseEnvironment, timeout_sec: int
+) -> list[str]:
+    """Run read-only structural checks on explicit output files before finish."""
+    paths = output_paths(instruction)
+    if not paths or timeout_sec < 1:
+        return []
+    specs = [
+        {
+            "path": path,
+            "expected_keys": expected_json_keys(instruction, path)
+            if path.lower().endswith(".json")
+            else [],
+        }
+        for path in paths
+    ]
+    command = shlex.join(["python3", "-I", "-c", _VERIFY_FILES_SCRIPT, json.dumps(specs)])
+    try:
+        result = await environment.exec(command, timeout_sec=timeout_sec)
+    except (RuntimeError, TimeoutError):
+        return []
+    if result.return_code or not (result.stdout or "").strip():
+        return []
+    try:
+        issues = json.loads(result.stdout)
+    except ValueError:
+        return []
+    return [str(item) for item in issues] if isinstance(issues, list) else []
+
+
+def verify_browser_report(instruction: str, report_status: str | None) -> list[str]:
+    """Verify required HTTP GUI report before finish without touching the container."""
+    if report_status is None:
+        return []
+    if not report_status:
+        return [
+            (
+                "/app/output/answer.json has not been saved yet. "
+                "Call save_report with only verified saved results before finish."
+            )
+        ]
+    try:
+        data = json.loads(report_status)
+    except ValueError as exc:
+        return [f"/app/output/answer.json: invalid JSON ({exc})."]
+    expected = expected_json_keys(instruction, "/app/output/answer.json")
+    if expected:
+        if not isinstance(data, dict):
+            return [f"/app/output/answer.json: expected a JSON object with keys {expected}."]
+        missing = [key for key in expected if key not in data]
+        if missing:
+            return [f"/app/output/answer.json: missing required JSON keys: {', '.join(missing)}."]
+    return []

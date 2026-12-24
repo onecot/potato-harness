@@ -172,6 +172,37 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertTrue(self.read_trace().steps[3].extra["form_view"])
         self.assertIn("read back", self.read_trace().steps[-1].observation.results[0].content)
 
+    async def test_finish_gate_blocks_missing_outputs_and_caps_retries(self):
+        self.create.side_effect = [
+            reply(tool("{}", "finish", "first")),
+            reply(tool('{"command":"echo ok"}', "run_shell", "fix")),
+            reply(tool("{}", "finish", "second")),
+        ]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0, stdout=json.dumps(["/app/output/answer.json: file is missing."])),
+            ExecResult(return_code=0, stdout="ok"),
+            ExecResult(return_code=0, stdout="[]"),
+        ]
+        await self.agent.run("Write `/app/output/answer.json`.", self.env, self.context)
+        trace = self.read_trace()
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+        self.assertEqual(
+            trace.steps[2].extra["verify_blocked"], ["/app/output/answer.json: file is missing."]
+        )
+        self.assertIn("Finish blocked", trace.steps[2].observation.results[0].content)
+        self.assertEqual(self.create.await_count, 3)
+
+        # Repeated failures stop blocking after MAX_VERIFY_BLOCKS=2.
+        self.create.reset_mock(side_effect=True)
+        self.env.exec.reset_mock(side_effect=True)
+        self.create.return_value = reply(tool("{}", "finish", "loop"))
+        self.env.exec.return_value = ExecResult(
+            return_code=0, stdout=json.dumps(["/app/output/answer.json: file is missing."])
+        )
+        await self.agent.run("Write `/app/output/answer.json`.", self.env, self.context)
+        self.assertEqual(self.create.await_count, 3)
+        self.assertEqual(self.read_trace().extra["stop_reason"], "finish")
+
     async def test_http_finish_without_required_report_is_recorded_as_incomplete(self):
         self.create.return_value = reply(tool("{}", "finish"))
         await self.agent.run(
@@ -227,6 +258,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
                 "python_state": False,
                 "early_output": False,
                 "planning": False,
+                "verify": True,
             },
         )
 
@@ -658,7 +690,9 @@ class PotatoTest(IsolatedAsyncioTestCase):
             reply(tool('{"command":"step2"}', call_id="second")),
             reply(tool("{}", "finish", "done")),
         ]
-        self.agent.options = Potato.parse_options({"max_turns": 4, "early_output": True})
+        self.agent.options = Potato.parse_options(
+            {"max_turns": 4, "early_output": True, "verify": False}
+        )
         self.env.exec.side_effect = [
             ExecResult(return_code=0),
             ExecResult(return_code=0, stdout="present\nmissing\n"),
@@ -682,7 +716,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertNotIn("harness_note", trace.steps[2].observation.results[0].content)
 
     async def test_early_output_disabled_keeps_the_old_prompt_and_call_count(self):
-        self.agent.options = Potato.parse_options({"early_output": False})
+        self.agent.options = Potato.parse_options({"early_output": False, "verify": False})
         self.create.side_effect = [reply(tool('{"command":"pwd"}')), reply(tool("{}", "finish"))]
         self.env.exec.return_value = ExecResult(return_code=0, stdout="/app")
         await self.agent.run("Write `/app/output/a.csv`.", self.env, self.context)

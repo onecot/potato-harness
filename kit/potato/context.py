@@ -157,8 +157,10 @@ def request_messages(
         if turns_left == 1:
             note += (
                 " Lượt cuối chỉ còn save_report và finish. Hãy ghi báo cáo theo đúng mẫu "
-                "từ kết quả đã xác minh trong phiên này. Loại các mục đã xử lý từ trước, "
-                "kể cả khi cùng nhóm. Nếu không đủ dữ kiện, dùng finish nêu rõ phần còn thiếu."
+                "từ kết quả đã xác minh trong phiên này. Chỉ ghi các mục đã bấm lưu/xác nhận "
+                "thành công và thấy trạng thái mới; không ghi mục mới mở xem hoặc chưa kịp lưu. "
+                "Loại các mục đã xử lý từ trước, kể cả khi cùng nhóm. Nếu không đủ dữ kiện, "
+                "dùng finish nêu rõ phần còn thiếu."
             )
         elif form_views[-1] == len(history) - 1:
             note = (
