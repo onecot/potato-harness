@@ -48,9 +48,9 @@ def _extract_top_keys(block: str) -> list[str]:
     return list(dict.fromkeys(keys))
 
 
-def expected_json_keys(instruction: str, json_path: str) -> list[str]:
+def expected_json_keys(instruction: str, json_path: str, *, legacy: bool = False) -> list[str]:
     """Return literal top-level keys from the output JSON template when unambiguous."""
-    json_paths = [p for p in output_paths(instruction) if p.lower().endswith(".json")]
+    json_paths = [p for p in output_paths(instruction, legacy=legacy) if p.lower().endswith(".json")]
     if json_paths != [json_path]:
         return []
     pos = instruction.find(json_path)
@@ -74,6 +74,10 @@ def reject_constant(token):
 for spec in specs:
     path = pathlib.Path(spec["path"])
     expected_keys = spec["expected_keys"]
+    if spec["directory"]:
+        if path.is_symlink() or not path.is_dir():
+            issues.append(f"{path}: directory is missing or has the wrong type.")
+        continue
     if not path.exists() or path.is_symlink() or not path.is_file():
         issues.append(f"{path}: file is missing.")
         continue
@@ -130,17 +134,20 @@ print(json.dumps(issues, ensure_ascii=False))
 """
 
 
-async def verify_files(
-    instruction: str, environment: BaseEnvironment, timeout_sec: int
-) -> list[str]:
-    """Run read-only structural checks on explicit output files before finish."""
-    paths = output_paths(instruction)
-    if not paths or timeout_sec < 1:
+async def inspect_files(
+    instruction: str, environment: BaseEnvironment, timeout_sec: int, *, legacy: bool = False
+) -> list[str] | None:
+    """Return structural issues, or None when a read-only check is unavailable."""
+    paths = output_paths(instruction, legacy=legacy)
+    if not paths:
         return []
+    if timeout_sec < 1:
+        return None
     specs = [
         {
             "path": path,
-            "expected_keys": expected_json_keys(instruction, path)
+            "directory": path.endswith("/"),
+            "expected_keys": expected_json_keys(instruction, path, legacy=legacy)
             if path.lower().endswith(".json")
             else [],
         }
@@ -150,14 +157,21 @@ async def verify_files(
     try:
         result = await environment.exec(command, timeout_sec=timeout_sec)
     except (RuntimeError, TimeoutError):
-        return []
+        return None
     if result.return_code or not (result.stdout or "").strip():
-        return []
+        return None
     try:
         issues = json.loads(result.stdout)
     except ValueError:
-        return []
-    return [str(item) for item in issues] if isinstance(issues, list) else []
+        return None
+    return [str(item) for item in issues] if isinstance(issues, list) else None
+
+
+async def verify_files(
+    instruction: str, environment: BaseEnvironment, timeout_sec: int, *, legacy: bool = False
+) -> list[str]:
+    """Run read-only structural checks on explicit outputs before finish."""
+    return await inspect_files(instruction, environment, timeout_sec, legacy=legacy) or []
 
 
 def verify_browser_report(instruction: str, report_status: str | None) -> list[str]:

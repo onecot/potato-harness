@@ -100,6 +100,27 @@ class ContextTest(TestCase):
         self.assertIn("Check their saved contents", checking[-1]["content"])
         self.assertNotIn("harness_note", checking[-3]["content"])
 
+    def test_checkpoint_note_is_one_request_and_distinguishes_observation_from_unknown(self):
+        self.add_pair('{"return_code":0,"stdout":"saved"}')
+        statuses = [
+            {"path": "/app/output/child", "status": "empty_directory"},
+            {"path": "/app/output/answer.json", "status": "unknown"},
+        ]
+        messages = request_messages(
+            self.history,
+            9,
+            checkpoint=True,
+            output_statuses=statuses,
+            structural_issues=None,
+        )
+        note = json.loads(messages[-1]["content"])["harness_note"]
+        self.assertIn("factual observation, not an invalid verdict", note)
+        self.assertIn("status unknown", note)
+        self.assertIn("read them back", note)
+        self.assertNotIn("harness_note", self.history[-1]["content"])
+        next_call = request_messages(self.history, 8)
+        self.assertNotIn("Progress checkpoint", str(next_call))
+
     def test_progress_notes_are_not_replayed(self):
         for _ in range(3):
             self.add_pair('{"return_code": 0, "stdout": "ok"}')
@@ -110,6 +131,23 @@ class ContextTest(TestCase):
         self.assertEqual(final[-3], self.history[-3])
         self.assertIn("FINAL ACTION", json.loads(final[-1]["content"])["harness_note"])
         self.assertNotIn("harness_note", self.history[-1]["content"])
+
+    def test_delivery_planning_hints_on_repeated_failure_but_not_successful_reads(self):
+        self.add_call({"command": "bad command"}, '{"return_code":1,"stderr":"not found"}')
+        self.add_call({"command": "bad command"}, '{"return_code":1,"stderr":"not found"}')
+        failed = request_messages(self.history, 10, planning=True, delivery_planning=True)
+        failed_note = json.loads(failed[-1]["content"])["harness_note"]
+        self.assertIn("same failed action or structured error recurred", failed_note)
+        self.assertIn("read current state", failed_note)
+
+        self.setUp()
+        success = '{"return_code":0,"stdout":"' + "x" * 240 + '"}'
+        for _ in range(3):
+            self.add_call({"command": "read report"}, success)
+        successful = request_messages(self.history, 10, planning=True, delivery_planning=True)
+        success_note = json.loads(successful[-1]["content"])["harness_note"]
+        self.assertNotIn("failed action", success_note)
+        self.assertNotIn("last three results are identical", success_note)
 
     def test_different_calls_with_identical_results_trigger_a_warning(self):
         repeated = json.dumps({"stdout": "Missing page " * 20, "return_code": 0})

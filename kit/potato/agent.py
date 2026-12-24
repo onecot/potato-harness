@@ -1,4 +1,4 @@
-"""Potato V3.3: a shell, Python, HTTP, vision and desktop agent for Harbor."""
+"""Potato V4.3: a shell, Python, HTTP, vision and desktop agent for Harbor."""
 
 import asyncio
 import os
@@ -24,10 +24,24 @@ from pydantic import Field
 
 from .context import request_messages
 from .desktop import desktop_for
-from .outputs import missing_outputs, output_paths, write_target
+from .outputs import (
+    checkpoint_turns,
+    compare_output_snapshots,
+    copy_input_paths,
+    inspect_output_snapshot,
+    inspect_outputs,
+    missing_outputs,
+    output_paths,
+    write_target,
+)
 from .python_session import PythonSession
-from .tools import execute_tool, parse_call, tool_definitions
-from .verify import MAX_VERIFY_BLOCKS, verify_browser_report, verify_files
+from .tools import ToolArgumentsError, execute_tool, parse_call, tool_definitions
+from .verify import (
+    MAX_VERIFY_BLOCKS,
+    inspect_files,
+    verify_browser_report,
+    verify_files,
+)
 from .web import web_origins
 
 MAX_TOKENS = 8192  # Shared by all trials, including those with thinking enabled.
@@ -49,8 +63,8 @@ Print compact summaries, not raw HTML, binary files or entire tables. Large old 
 may be shortened. Start writing the solution early. On errors change approach, do not repeat probes.
 
 Read PNG/JPEG with view_image. Use read_pdf for PDFs. Parse tables from its text_path in Python
-instead of copying entries by hand. For scanned pages render a page
-to PNG with pdftoppm first. Read legacy files as bytes and apply the supplied conversion rules.
+instead of copying entries by hand. Keep render and other intermediate files in /tmp.
+Read legacy files as bytes and apply the supplied conversion rules.
 For HTTP tasks use the supplied session on the authorized site only. A file containing name=value
 is already a Cookie header value. In Python use headers={"Cookie": Path(cookie_path).read_text().strip()}
 with urllib.request.Request. With curl use -b "$(cat /path/to/cookie)" instead of -b /path/to/cookie.
@@ -117,6 +131,13 @@ changing data. Track each requested item. Only mark an action done after checkin
 For external changes, first check the current state and applicable rules, then read back
 the affected records. Verify outputs before finish. Keep secrets and raw data out of the plan."""
 
+DELIVERY_PLAN_PROMPT = """
+Include a short plan with each non-finish action: requested deliverable or state change, necessary
+evidence still missing, and the actual save/readback method or its missing prerequisite.
+Identify that method early and leave time to use it. Persist verified independent deliverables
+when permitted. Only change state when the evidence and applicable rules support it. Distinguish
+a completed decision with a partial outcome from requested work still unprocessed."""
+
 
 class PotatoOptions(AgentOptions):
     """Track 2 experiment settings passed through Harbor's --ak flag."""
@@ -126,7 +147,12 @@ class PotatoOptions(AgentOptions):
     max_turns: int = Field(default=30, ge=1, le=40)
     python_state: bool = False
     early_output: bool = False
+    progress_checkpoints: bool = True
+    post_write_verify: bool = True
+    pdf_render: bool = True
+    file_copy: bool = True
     planning: bool = False
+    delivery_planning: bool = True
     verify: bool = True
     web: bool = True
     web_batch: bool = False
@@ -187,6 +213,73 @@ def remaining_timeout(deadline: float) -> int:
     if remaining < 1:
         raise TimeoutError("Potato time budget exhausted")
     return min(60, remaining)
+
+
+def _argument_schema_hint(tool: dict) -> str:
+    function = tool["function"]
+    params = function["parameters"]
+    properties = params.get("properties", {})
+    required = params.get("required", [])
+    fields = ", ".join(
+        f"{name} ({properties[name].get('type', 'value')})" for name in required
+    ) or "no required keys"
+    allowed = ", ".join(properties) or "none"
+    return (
+        f"Invalid arguments for {function['name']}. Expected an object with {fields}; "
+        f"allowed keys: {allowed}. Do not include other fields."
+    )[:512]
+
+
+def _snapshot_statuses(snapshot: list[dict] | None) -> list[dict[str, str]] | None:
+    if snapshot is None:
+        return None
+    return [{"path": item["path"], "status": item["status"]} for item in snapshot]
+
+
+def _post_write_record(
+    status: str,
+    changed_paths: list[str],
+    snapshot: list[dict] | None,
+    structural_issues: list[str] | None,
+) -> dict:
+    outputs = [
+        {
+            key: item[key]
+            for key in ("path", "status", "size", "mtime_ns")
+            if key in item
+        }
+        for item in snapshot or []
+    ]
+    directories = [
+        {
+            key: item[key]
+            for key in (
+                "path", "file_count", "directory_count", "symlink_count", "other_count",
+                "entry_count", "complete",
+            )
+            if key in item
+        }
+        for item in snapshot or []
+        if "file_count" in item
+    ]
+    reports = [
+        {key: item[key] for key in ("path", "array_length", "array_lengths") if key in item}
+        for item in snapshot or []
+        if "array_length" in item or "array_lengths" in item
+    ]
+    record = {
+        "status": status,
+        "changed_paths": changed_paths,
+        "outputs": outputs,
+        "directories": directories,
+        "reports": reports,
+        "structural_status": (
+            "not_run" if status != "changed" else "unknown" if structural_issues is None else "checked"
+        ),
+    }
+    if structural_issues:
+        record["structural_issues"] = structural_issues
+    return record
 
 
 async def ask_model(
@@ -285,7 +378,7 @@ class Potato(BaseAgent):
         return "Potato"
 
     def version(self) -> str:
-        return "3.3"
+        return "4.3"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -299,6 +392,7 @@ class Potato(BaseAgent):
 
         model = self.options.select_model(conn.model_id)
         max_turns = self.options.max_turns
+        planning = self.options.planning or self.options.delivery_planning
         desktop = desktop_for(instruction) if self.options.desktop else None
         browser = desktop is not None and desktop.backend.name == "http"
         origins = (
@@ -306,7 +400,24 @@ class Potato(BaseAgent):
             if self.options.web and desktop is None and "/app/.gui_token" not in instruction
             else ()
         )
-        paths = output_paths(instruction) if self.options.early_output and not desktop else []
+        progress_checkpoints = self.options.progress_checkpoints
+        paths = (
+            output_paths(
+                instruction,
+                legacy=not (progress_checkpoints or self.options.post_write_verify),
+            )
+            if not desktop and (
+                progress_checkpoints or self.options.early_output or self.options.post_write_verify
+            )
+            else []
+        )
+        copy_paths = (
+            output_paths(instruction) if self.options.file_copy and not desktop else []
+        )
+        if not any(path.endswith("/") for path in copy_paths):
+            copy_paths = []
+        copy_inputs = copy_input_paths(instruction) if copy_paths else []
+        checkpoint_targets = checkpoint_turns(max_turns) if progress_checkpoints else set()
         missing = None
         prompt = SYSTEM_PROMPT
         if desktop:
@@ -342,15 +453,30 @@ class Potato(BaseAgent):
             prompt += WEB_PROMPT
             if self.options.web_batch:
                 prompt += WEB_BATCH_PROMPT
+        copy_files_enabled = self.options.file_copy and bool(copy_paths) and desktop is None
+        if self.options.pdf_render and (desktop is None or desktop.backend.name == "x11"):
+            prompt += (
+                "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
+                "Use page=N to render another page, then call view_image with the returned image_path."
+            )
+        if copy_files_enabled:
+            prompt += (
+                "\nUse copy_files only for unchanged task inputs and declared output paths. "
+                "Read copied outputs back; report copied/already-present items only where the task "
+                "defines that relationship. Decide all other report fields from task evidence."
+            )
         tools = tool_definitions(
-            self.options.planning,
+            planning,
             desktop,
             web=bool(origins),
             web_batch=self.options.web_batch,
+            pdf_render=self.options.pdf_render,
+            file_copy=self.options.file_copy,
+            output_paths=copy_paths,
         )
-        if self.options.planning:
-            prompt += PLAN_PROMPT
-            if browser:
+        if planning:
+            prompt += DELIVERY_PLAN_PROMPT if self.options.delivery_planning else PLAN_PROMPT
+            if browser and self.options.planning:
                 prompt += (
                     "\nTrong plan, ghi ngắn gọn dữ kiện từ tài liệu, mã mục cần làm, "
                     "điều kiện đạt hoặc vi phạm và kết quả đã lưu của từng mục. "
@@ -376,7 +502,12 @@ class Potato(BaseAgent):
                     "max_tokens": MAX_TOKENS,
                     "python_state": self.options.python_state,
                     "early_output": self.options.early_output and desktop is None,
-                    "planning": self.options.planning,
+                    "progress_checkpoints": progress_checkpoints,
+                    "post_write_verify": self.options.post_write_verify,
+                    "pdf_render": self.options.pdf_render,
+                    "file_copy": copy_files_enabled,
+                    "planning": planning,
+                    "delivery_planning": self.options.delivery_planning,
                     "verify": self.options.verify,
                     **({"web_get": True} if origins else {}),
                     **(
@@ -403,6 +534,12 @@ class Potato(BaseAgent):
         messages = [{"role": s.source, "content": s.message} for s in trajectory.steps]
         form_views: tuple[int, ...] = ()
         verify_blocks = 0
+        pending_checkpoint = False
+        checkpoint_statuses: list[dict[str, str]] | None = None
+        checkpoint_issues: list[str] | None = None
+        pending_post_write_check: dict | None = None
+        latest_output_snapshot: list[dict] | None = None
+        post_check_prompt_key = None
         deadline = monotonic() + TIME_BUDGET
         python = PythonSession(environment)
 
@@ -437,17 +574,30 @@ class Potato(BaseAgent):
                             turns_left,
                             python.names if self.options.python_state else None,
                             missing,
-                            planning=self.options.planning,
+                            planning=planning,
+                            delivery_planning=self.options.delivery_planning,
+                            delivery_focus=(
+                                self.options.delivery_planning
+                                and turns_left <= max(1, (max_turns + 4) // 5)
+                            ),
                             desktop=desktop is not None,
                             browser=browser,
                             report_status=desktop.report_status if browser else None,
                             form_views=form_views,
+                            checkpoint=pending_checkpoint,
+                            output_statuses=checkpoint_statuses if pending_checkpoint else None,
+                            structural_issues=checkpoint_issues if pending_checkpoint else None,
+                            post_write_check=pending_post_write_check,
                         ),
                         deadline,
                         thinking=self.options.thinking,
                         tools=available,
                         browser=browser,
                     )
+                    pending_checkpoint = False
+                    checkpoint_statuses = None
+                    checkpoint_issues = None
+                    pending_post_write_check = None
                     step = record_response(trajectory, response, context)
                     step.extra["turns_left"] = turns_left
                     if waited:
@@ -455,14 +605,59 @@ class Potato(BaseAgent):
                     if length_recovered:
                         step.extra["length_recovery"] = True
                     self._save(trajectory)
-                    call = parse_call(
-                        response,
-                        planning=self.options.planning,
-                        desktop=desktop,
-                        web=bool(origins),
-                        web_batch=self.options.web_batch,
-                    )
+                    try:
+                        call = parse_call(
+                            response,
+                            planning=planning,
+                            desktop=desktop,
+                            web=bool(origins),
+                            web_batch=self.options.web_batch,
+                            pdf_render=self.options.pdf_render,
+                            file_copy=copy_files_enabled,
+                            output_paths=copy_paths,
+                        )
+                    except ToolArgumentsError as exc:
+                        advertised = next(
+                            (
+                                spec for spec in available
+                                if spec["function"]["name"] == exc.call.function_name
+                            ),
+                            None,
+                        )
+                        if advertised is None:
+                            raise
+                        call = exc.call
+                        feedback = _argument_schema_hint(advertised)
+                        observation = ObservationResult(
+                            source_call_id=call.tool_call_id, content=feedback
+                        )
+                        step.tool_calls = [call]
+                        step.observation = Observation(results=[observation])
+                        step.extra["argument_error"] = {
+                            "source": "argument_validation",
+                            "tool": call.function_name,
+                        }
+                        self._save(trajectory)
+                        messages.append(
+                            response.choices[0].message.model_dump(exclude_none=True)
+                        )
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call.tool_call_id,
+                                "content": feedback,
+                            }
+                        )
+                        continue
                     step.tool_calls = [call]
+                    post_action_snapshot = None
+                    post_action_structural_issues = None
+                    post_action_structure_checked = False
+                    post_write_action = (
+                        self.options.post_write_verify
+                        and paths
+                        and call.function_name in ("run_python", "run_shell", "copy_files")
+                    )
                     if (report_only or check_form) and not any(
                         spec["function"]["name"] == call.function_name for spec in available
                     ):
@@ -485,7 +680,8 @@ class Potato(BaseAgent):
                                 issues = verify_browser_report(instruction, desktop.report_status)
                             else:
                                 issues = await verify_files(
-                                    instruction, environment, min(10, remaining_timeout(deadline))
+                                    instruction, environment, min(10, remaining_timeout(deadline)),
+                                    legacy=not (progress_checkpoints or self.options.post_write_verify),
                                 )
                         if issues:
                             verify_blocks += 1
@@ -505,6 +701,16 @@ class Potato(BaseAgent):
                             return
 
                     else:
+                        before_snapshot = latest_output_snapshot
+                        if post_write_action and before_snapshot is None:
+                            remaining = max(0, int(deadline - monotonic()))
+                            before_snapshot = (
+                                await inspect_output_snapshot(environment, paths, min(3, remaining))
+                                if remaining
+                                else None
+                            )
+                            if before_snapshot is not None:
+                                latest_output_snapshot = before_snapshot
                         feedback, observation = await execute_tool(
                             call,
                             environment,
@@ -515,7 +721,53 @@ class Potato(BaseAgent):
                             desktop,
                             web_origins=origins,
                             web_batch=self.options.web_batch,
+                            pdf_render=self.options.pdf_render,
+                            declared_outputs=copy_paths if copy_files_enabled else None,
+                            declared_inputs=copy_inputs,
                         )
+                        if post_write_action:
+                            remaining = max(0, int(deadline - monotonic()))
+                            post_action_snapshot = (
+                                await inspect_output_snapshot(environment, paths, min(3, remaining))
+                                if remaining
+                                else None
+                            )
+                            if post_action_snapshot is not None:
+                                comparison = compare_output_snapshots(
+                                    before_snapshot, post_action_snapshot
+                                )
+                                latest_output_snapshot = post_action_snapshot
+                            else:
+                                comparison = {"status": "unknown", "changed_paths": []}
+                            if comparison["status"] == "changed":
+                                post_action_structure_checked = True
+                                remaining = max(0, int(deadline - monotonic()))
+                                post_action_structural_issues = (
+                                    await inspect_files(instruction, environment, min(3, remaining))
+                                    if remaining
+                                    else None
+                                )
+                            record = _post_write_record(
+                                comparison["status"],
+                                comparison["changed_paths"],
+                                post_action_snapshot or latest_output_snapshot,
+                                post_action_structural_issues,
+                            )
+                            if post_action_snapshot is None:
+                                # Refresh the baseline before the next write-capable action.
+                                latest_output_snapshot = None
+                            step.extra["post_write_verify"] = record
+                            if comparison["status"] != "unchanged":
+                                prompt_key = (
+                                    comparison["status"],
+                                    tuple(
+                                        (item["path"], item.get("fingerprint"))
+                                        for item in (post_action_snapshot or latest_output_snapshot or [])
+                                    ),
+                                )
+                                if prompt_key != post_check_prompt_key:
+                                    pending_post_write_check = record
+                                    post_check_prompt_key = prompt_key
                     step.observation = Observation(results=[observation])
                     if desktop:
                         if (
@@ -553,11 +805,66 @@ class Potato(BaseAgent):
                             return
                     if self.options.python_state and call.function_name == "run_python":
                         step.extra["python_names"] = python.names
-                    if paths and call.function_name in ("run_python", "run_shell"):
-                        remaining = int(deadline - monotonic())
-                        if remaining > 0:
-                            missing = await missing_outputs(environment, paths, min(3, remaining))
-                            step.extra["missing_outputs"] = missing
+                    completed_turn = turn + 1
+                    is_checkpoint = (
+                        progress_checkpoints
+                        and completed_turn in checkpoint_targets
+                        and completed_turn < max_turns
+                        and call.function_name != "finish"
+                    )
+                    if paths and self.options.early_output and call.function_name in ("run_python", "run_shell"):
+                        if post_write_action:
+                            statuses = _snapshot_statuses(post_action_snapshot)
+                            missing = (
+                                None
+                                if statuses is None
+                                else [
+                                    item["path"] for item in statuses
+                                    if item["status"] in {"missing", "wrong_kind", "empty_file"}
+                                ]
+                            )
+                        else:
+                            remaining = max(0, int(deadline - monotonic()))
+                            missing = (
+                                await missing_outputs(environment, paths, min(3, remaining))
+                                if remaining
+                                else None
+                            )
+                        step.extra["missing_outputs"] = missing
+                    if is_checkpoint:
+                        if post_write_action:
+                            statuses = _snapshot_statuses(post_action_snapshot)
+                        else:
+                            remaining = max(0, int(deadline - monotonic()))
+                            statuses = await inspect_outputs(
+                                environment, paths, min(3, remaining)
+                            ) if paths and remaining else ([] if not paths else None)
+                        observed = statuses or (
+                            [{"path": path.rstrip("/"), "status": "unknown"} for path in paths]
+                            if statuses is None
+                            else []
+                        )
+                        if post_action_structure_checked:
+                            structural_issues = post_action_structural_issues
+                        else:
+                            remaining = max(0, int(deadline - monotonic()))
+                            structural_issues = (
+                                await inspect_files(instruction, environment, min(3, remaining))
+                                if paths and remaining
+                                else (None if paths else [])
+                            )
+                        structural_status = "not_applicable"
+                        if paths:
+                            structural_status = "unknown" if structural_issues is None else "checked"
+                        step.extra["progress_checkpoint"] = {
+                            "turn": completed_turn,
+                            "outputs": observed,
+                            "structural_status": structural_status,
+                            **({"structural_issues": structural_issues} if structural_issues else {}),
+                        }
+                        pending_checkpoint = True
+                        checkpoint_statuses = observed
+                        checkpoint_issues = structural_issues
                     self._save(trajectory)
 
                     # The next request needs both the assistant's action and its result.

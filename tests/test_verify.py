@@ -10,7 +10,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 from harbor.environments.base import ExecResult
-from potato.verify import expected_json_keys, verify_browser_report, verify_files
+from potato.verify import (
+    expected_json_keys,
+    inspect_files,
+    verify_browser_report,
+    verify_files,
+)
 
 
 async def _run_local(command: str, timeout_sec: int = 10) -> ExecResult:
@@ -126,6 +131,20 @@ class VerifyFilesTest(unittest.IsolatedAsyncioTestCase):
         good_txt = await self._check_temp_file("note.txt", lambda p: p.write_text("OK\n"))
         self.assertEqual(good_txt, [])
 
+    async def test_explicit_directory_is_checked_without_rejecting_empty_directory(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "child"
+            directory.mkdir()
+            env = AsyncMock()
+            env.exec.side_effect = _run_local
+            with patch("potato.verify.output_paths", return_value=[f"{directory}/"]):
+                self.assertEqual(await verify_files("Write a directory", env, 10), [])
+                directory.rmdir()
+                issues = await verify_files("Write a directory", env, 10)
+            self.assertTrue(any("directory is missing" in issue for issue in issues))
+
     async def test_probe_errors_fail_open_and_no_output_paths_skip_exec(self):
         env = AsyncMock()
         self.assertEqual(await verify_files("No output files requested.", env, 10), [])
@@ -133,6 +152,7 @@ class VerifyFilesTest(unittest.IsolatedAsyncioTestCase):
 
         env.exec.side_effect = TimeoutError()
         self.assertEqual(await verify_files("Write `/app/output/a.json`.", env, 5), [])
+        self.assertIsNone(await inspect_files("Write `/app/output/a.json`.", env, 5))
 
 
 class VerifyBrowserReportTest(unittest.TestCase):

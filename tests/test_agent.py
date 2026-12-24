@@ -14,7 +14,13 @@ from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories import Trajectory
 from openai import APIConnectionError, APITimeoutError, RateLimitError
 from openai.types.chat import ChatCompletion
-from potato.agent import SYSTEM_PROMPT, WEB_BATCH_PROMPT, WEB_PROMPT, Potato
+from potato.agent import (
+    DELIVERY_PLAN_PROMPT,
+    SYSTEM_PROMPT,
+    WEB_BATCH_PROMPT,
+    WEB_PROMPT,
+    Potato,
+)
 from potato.tools import PLAN_LIMIT, parse_call, tool_definitions
 
 
@@ -79,6 +85,32 @@ class PlanningArgsTest(TestCase):
     def test_rejects_plan_when_planning_disabled(self):
         with self.assertRaises(ValueError):
             parse_call(reply(tool('{"command":"ls","plan":"list files"}')))
+
+    def test_pdf_render_and_copy_tools_are_independently_gated(self):
+        output = ["/app/output/"]
+        plain = tool_definitions(False, file_copy=True)
+        self.assertNotIn("copy_files", [t["function"]["name"] for t in plain])
+        enabled = tool_definitions(False, file_copy=True, output_paths=output)
+        names = [t["function"]["name"] for t in enabled]
+        self.assertIn("copy_files", names)
+        pdf = next(t for t in enabled if t["function"]["name"] == "read_pdf")
+        self.assertIn("page", pdf["function"]["parameters"]["properties"])
+        disabled = tool_definitions(False, pdf_render=False, file_copy=True, output_paths=output)
+        pdf = next(t for t in disabled if t["function"]["name"] == "read_pdf")
+        self.assertNotIn("page", pdf["function"]["parameters"]["properties"])
+        self.assertIn("copy_files", [t["function"]["name"] for t in disabled])
+
+        call = tool(json.dumps({"files": [{"source": "/app/files/a.csv", "destination": "/app/output/a.csv"}]}), "copy_files")
+        self.assertEqual(
+            parse_call(reply(call), file_copy=True, output_paths=output).function_name,
+            "copy_files",
+        )
+        with self.assertRaises(ValueError):
+            parse_call(reply(call), file_copy=False, output_paths=output)
+        page_call = reply(tool('{"path":"/app/files/a.pdf","page":2}', "read_pdf"))
+        with self.assertRaises(ValueError):
+            parse_call(page_call, pdf_render=False)
+        self.assertEqual(parse_call(page_call, pdf_render=True).arguments["page"], 2)
 
     def test_web_batch_arguments_require_the_feature_flag(self):
         array = tool(json.dumps({"urls": ["http://a.local/", "http://b.local/"]}), "web_get")
@@ -198,6 +230,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertIn("read back", self.read_trace().steps[-1].observation.results[0].content)
 
     async def test_finish_gate_blocks_missing_outputs_and_caps_retries(self):
+        self.agent.options = Potato.parse_options({"post_write_verify": False})
         self.create.side_effect = [
             reply(tool("{}", "finish", "first")),
             reply(tool('{"command":"echo ok"}', "run_shell", "fix")),
@@ -288,6 +321,119 @@ class PotatoTest(IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.read_trace().extra["stop_reason"], "finish")
 
+    async def test_bad_web_get_arguments_return_feedback_then_valid_call_runs(self):
+        url = "http://shop.local:8080/orders"
+        secret_like = "do-not-echo-this-command"
+        self.create.side_effect = [
+            reply(
+                tool(
+                    json.dumps({"command": secret_like, "plan": "Read the requested page"}),
+                    "web_get",
+                    "bad-web",
+                )
+            ),
+            reply(
+                tool(
+                    json.dumps({"url": url, "plan": "Read the requested page"}),
+                    "web_get",
+                    "good-web",
+                )
+            ),
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.env.exec.return_value = ExecResult(
+            return_code=0, stdout='{"kind":"html","data_path":"/tmp/page.json"}'
+        )
+
+        await self.agent.run(f"Read {url} using /app/.session", self.env, self.context)
+
+        self.assertEqual(self.create.await_count, 3)
+        self.assertEqual(self.env.exec.await_count, 1)
+        self.assertNotIn(secret_like, self.env.exec.await_args.args[0])
+        retry_history = self.create.await_args_list[1].kwargs["messages"]
+        self.assertEqual(retry_history[-2]["tool_calls"][0]["id"], "bad-web")
+        self.assertEqual(retry_history[-1]["role"], "tool")
+        self.assertEqual(retry_history[-1]["tool_call_id"], "bad-web")
+        self.assertIn("url", retry_history[-1]["content"])
+        self.assertIn("allowed keys: url, plan", retry_history[-1]["content"])
+        self.assertNotIn(secret_like, retry_history[-1]["content"])
+        trace = self.read_trace()
+        failed = trace.steps[2]
+        self.assertEqual(failed.extra["argument_error"], {
+            "source": "argument_validation", "tool": "web_get",
+        })
+        self.assertEqual(failed.tool_calls[0].tool_call_id, "bad-web")
+        self.assertEqual(failed.observation.results[0].source_call_id, "bad-web")
+        self.assertIn("url", failed.observation.results[0].content)
+        self.assertNotIn(secret_like, failed.observation.results[0].content)
+        self.assertEqual(trace.steps[3].tool_calls[0].tool_call_id, "good-web")
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+
+    async def test_bad_run_python_arguments_return_feedback_then_valid_call_runs(self):
+        invalid = "must-not-run"
+        code = "print('corrected')"
+        plan = "Run the corrected code"
+        self.create.side_effect = [
+            reply(
+                tool(
+                    json.dumps({"plan": "Run code", "command": invalid}),
+                    "run_python",
+                    "bad-python",
+                )
+            ),
+            reply(
+                tool(
+                    json.dumps({"plan": plan, "code": code}),
+                    "run_python",
+                    "good-python",
+                )
+            ),
+            reply(tool("{}", "finish", "done")),
+        ]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0, stdout=json.dumps([0, "corrected\\n", "", []])),
+            ExecResult(return_code=0),
+        ]
+
+        await self.agent.run("Run Python code", self.env, self.context)
+
+        self.assertEqual(self.create.await_count, 3)
+        self.assertEqual(self.env.exec.await_count, 2)
+        executed = self.env.exec.await_args_list[0].args[0]
+        self.assertIn(code, shlex.split(executed))
+        self.assertNotIn(invalid, executed)
+        retry_history = self.create.await_args_list[1].kwargs["messages"]
+        self.assertEqual(retry_history[-2]["tool_calls"][0]["id"], "bad-python")
+        self.assertEqual(retry_history[-1]["role"], "tool")
+        self.assertEqual(retry_history[-1]["tool_call_id"], "bad-python")
+        self.assertIn("allowed keys: code, plan", retry_history[-1]["content"])
+        self.assertNotIn(invalid, retry_history[-1]["content"])
+        trace = self.read_trace()
+        failed = trace.steps[2]
+        self.assertEqual(failed.extra["argument_error"], {
+            "source": "argument_validation", "tool": "run_python",
+        })
+        self.assertEqual(failed.tool_calls[0].tool_call_id, "bad-python")
+        self.assertEqual(failed.observation.results[0].source_call_id, "bad-python")
+        self.assertEqual(trace.steps[3].tool_calls[0].tool_call_id, "good-python")
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+
+    async def test_bad_tool_arguments_on_last_turn_keep_turn_cap(self):
+        self.agent.options = Potato.parse_options({"max_turns": 1})
+        self.create.return_value = reply(
+            tool('{"command":"not executable here","plan":"read page"}', "web_get", "bad-web")
+        )
+
+        await self.agent.run(
+            "Read http://shop.local:8080/orders using /app/.session", self.env, self.context
+        )
+
+        self.create.assert_awaited_once()
+        self.env.exec.assert_not_awaited()
+        trace = self.read_trace()
+        self.assertEqual(trace.extra["stop_reason"], "turn_limit")
+        self.assertEqual(trace.steps[-1].observation.results[0].source_call_id, "bad-web")
+
     async def test_web_batch_returns_compact_summary_when_enabled(self):
         self.agent.options = Potato.parse_options({"web_batch": "true"})
         first = "http://shop.local:8080/a"
@@ -322,7 +468,11 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(properties["urls"]["type"], "array")
         trace = self.read_trace()
         self.assertEqual(
-            trace.steps[0].message, SYSTEM_PROMPT + WEB_PROMPT + WEB_BATCH_PROMPT
+            trace.steps[0].message,
+            SYSTEM_PROMPT + WEB_PROMPT + WEB_BATCH_PROMPT
+            + "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
+            "Use page=N to render another page, then call view_image with the returned image_path."
+            + DELIVERY_PLAN_PROMPT
         )
         self.assertTrue(trace.agent.extra["web_get"])
         self.assertTrue(trace.agent.extra["web_batch"])
@@ -339,7 +489,8 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertNotIn("data_path", observation)
         self.assertNotIn("stdout", observation)
 
-    async def test_default_web_get_preserves_v33_surface(self):
+    async def test_web_get_preserves_v33_surface_when_delivery_planning_is_disabled(self):
+        self.agent.options = Potato.parse_options({"delivery_planning": False})
         self.create.return_value = reply(tool("{}", "finish"))
         url = "http://shop.local:8080/orders"
         await self.agent.run(f"Read {url} using /app/.session", self.env, self.context)
@@ -357,7 +508,12 @@ class PotatoTest(IsolatedAsyncioTestCase):
             },
         )
         trace = self.read_trace()
-        self.assertEqual(trace.steps[0].message, SYSTEM_PROMPT + WEB_PROMPT)
+        self.assertEqual(
+            trace.steps[0].message,
+            SYSTEM_PROMPT + WEB_PROMPT
+            + "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
+            "Use page=N to render another page, then call view_image with the returned image_path.",
+        )
         self.assertNotIn("web_batch", trace.agent.extra)
         self.assertTrue(trace.agent.extra["web_get"])
 
@@ -377,10 +533,88 @@ class PotatoTest(IsolatedAsyncioTestCase):
                 "max_tokens": 8192,
                 "python_state": False,
                 "early_output": False,
-                "planning": False,
+                "progress_checkpoints": True,
+                "post_write_verify": True,
+                "pdf_render": True,
+                "file_copy": False,
+                "planning": True,
+                "delivery_planning": True,
                 "verify": True,
             },
         )
+
+    async def test_v43_tools_can_be_opted_out_independently(self):
+        self.agent.options = Potato.parse_options({
+            "pdf_render": False, "file_copy": False, "verify": False,
+        })
+        self.create.return_value = reply(tool("{}", "finish"))
+        await self.agent.run("Write `/app/output/exports/`.", self.env, self.context)
+        request = self.create.await_args.kwargs
+        names = [item["function"]["name"] for item in request["tools"]]
+        self.assertNotIn("copy_files", names)
+        read_pdf_tool = next(item for item in request["tools"] if item["function"]["name"] == "read_pdf")
+        self.assertNotIn("page", read_pdf_tool["function"]["parameters"]["properties"])
+        self.assertNotIn("copy_files", request["messages"][0]["content"])
+        self.assertNotIn("page=N", request["messages"][0]["content"])
+        extra = self.read_trace().agent.extra
+        self.assertFalse(extra["pdf_render"])
+        self.assertFalse(extra["file_copy"])
+
+    async def test_delivery_planning_can_be_opted_out(self):
+        self.agent.options = Potato.parse_options({"delivery_planning": False, "verify": False})
+        self.create.return_value = reply(tool("{}", "finish"))
+        await self.agent.run("Inspect", self.env, self.context)
+        request = self.create.await_args.kwargs
+        self.assertEqual(self.create.await_count, 1)
+        self.assertEqual(
+            request["messages"][0]["content"],
+            SYSTEM_PROMPT
+            + "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
+            "Use page=N to render another page, then call view_image with the returned image_path."
+            + "\nYou have 30 calls left including this one and finish.",
+        )
+        self.assertTrue(
+            all(
+                "plan" not in item["function"]["parameters"]["properties"]
+                for item in request["tools"]
+            )
+        )
+        trace = self.read_trace()
+        self.assertEqual(trace.agent.version, "4.3")
+        self.assertFalse(trace.agent.extra["planning"])
+        self.assertFalse(trace.agent.extra["delivery_planning"])
+
+    async def test_delivery_plan_metadata_and_final_budget_focus_use_existing_calls(self):
+        calls = []
+        for index in range(25):
+            args = {"command": "true"}
+            if index == 0:
+                args["plan"] = (
+                    "Deliverable: inspect. Evidence remaining: none. "
+                    "Write/readback: no artifact requested."
+                )
+            calls.append(reply(tool(json.dumps(args), call_id=f"call-{index}")))
+        calls.append(reply(tool("{}", "finish", "done")))
+        self.create.side_effect = calls
+        self.env.exec.return_value = ExecResult(return_code=0)
+
+        await self.agent.run("Inspect", self.env, self.context)
+
+        self.assertEqual(self.create.await_count, 26)
+        request_at_six_left = self.create.await_args_list[24].kwargs
+        self.assertIn("6 calls left", request_at_six_left["messages"][0]["content"])
+        note = json.loads(request_at_six_left["messages"][-1]["content"])["harness_note"]
+        self.assertIn("Final-budget focus", note)
+        self.assertIn("decision-critical blocker", note)
+        self.assertIn(
+            "plan", request_at_six_left["tools"][0]["function"]["parameters"]["properties"]
+        )
+        trace = self.read_trace()
+        self.assertEqual(
+            trace.steps[2].tool_calls[0].arguments["plan"],
+            "Deliverable: inspect. Evidence remaining: none. Write/readback: no artifact requested.",
+        )
+        self.assertNotIn("plan", trace.steps[3].tool_calls[0].arguments)
 
     async def test_planning_tracks_work_without_extra_actions(self):
         self.agent.options = Potato.parse_options({"planning": "true"})
@@ -394,7 +628,9 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.env.exec.return_value = ExecResult(return_code=0, stdout="answer.json")
         with patch("potato.tools.read_pdf", return_value={"stdout": "rules"}) as pdf:
             await self.agent.run("Read rules and check output", self.env, self.context)
-        pdf.assert_awaited_once_with("/rules.pdf", self.env, ANY, offset=5)
+        pdf.assert_awaited_once_with(
+            "/rules.pdf", self.env, ANY, offset=5, page=None, render_enabled=True
+        )
         self.env.exec.assert_awaited_once()
         self.assertEqual(self.env.exec.await_args.args, ("ls",))
         self.assertEqual(self.create.await_count, 3)
@@ -452,6 +688,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
                 Potato.parse_options(options)
 
     async def test_error_then_repair_then_finish(self):
+        self.agent.options = Potato.parse_options({"delivery_planning": False})
         first = reply(tool('{"command":"python missing.py"}'))
         first.choices[0].message.content = "Checking the script"
         second = reply(tool('{"command":"pwd && ls"}', call_id="call-2"), response_id="r2")
@@ -496,6 +733,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.context.n_output_tokens, 24)
 
     async def test_image_is_sent_as_tool_result_and_logged_as_a_file(self):
+        self.agent.options = Potato.parse_options({"delivery_planning": False})
         # A 1x1 PNG. The path is deliberately unsafe to interpolate into a shell.
         png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         path = "/app/files/it's $(echo hi).png"
@@ -804,20 +1042,22 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.create.await_count, 2)
         self.env.exec.assert_not_awaited()
 
-    async def test_file_progress_switches_from_writing_to_verification(self):
+    async def test_file_checkpoints_report_status_then_reserve_reconciliation(self):
         self.create.side_effect = [
             reply(tool('{"command":"step1"}', call_id="first")),
             reply(tool('{"command":"step2"}', call_id="second")),
             reply(tool("{}", "finish", "done")),
         ]
         self.agent.options = Potato.parse_options(
-            {"max_turns": 4, "early_output": True, "verify": False}
+            {"max_turns": 4, "verify": False, "post_write_verify": False}
         )
         self.env.exec.side_effect = [
             ExecResult(return_code=0),
-            ExecResult(return_code=0, stdout="present\nmissing\n"),
+            ExecResult(return_code=0, stdout='[{"path":"/app/output/a.csv","status":"file"},{"path":"/app/output/b.json","status":"missing"}]'),
+            ExecResult(return_code=0, stdout="[]"),
             ExecResult(return_code=0),
-            ExecResult(return_code=0, stdout="present\npresent\n"),
+            ExecResult(return_code=0, stdout='[{"path":"/app/output/a.csv","status":"file"},{"path":"/app/output/b.json","status":"file"}]'),
+            ExecResult(return_code=0, stdout="[]"),
         ]
         await self.agent.run(
             "Write `/app/output/a.csv` and `/app/output/b.json`.", self.env, self.context
@@ -825,18 +1065,132 @@ class PotatoTest(IsolatedAsyncioTestCase):
         first, second, third = self.create.await_args_list
         self.assertIn("by call 3 of 4", first.kwargs["messages"][0]["content"])
         note = json.loads(second.kwargs["messages"][-1]["content"])["harness_note"]
-        self.assertIn("/app/output/b.json", note)
-        self.assertNotIn("/app/output/a.csv", note)
+        self.assertIn("/app/output/b.json: observed missing", note)
+        self.assertIn("Keep the remaining calls for reconciliation", note)
         verified = json.loads(third.kwargs["messages"][-1]["content"])["harness_note"]
-        self.assertIn("Check their saved contents", verified)
-        self.assertNotIn("Missing", verified)
+        self.assertIn("/app/output/b.json: observed nonempty file", verified)
+        self.assertIn("semantic correctness is not established", verified)
         trace = self.read_trace()
-        self.assertEqual(trace.steps[2].extra["missing_outputs"], ["/app/output/b.json"])
-        self.assertEqual(trace.steps[3].extra["missing_outputs"], [])
+        self.assertEqual(
+            trace.steps[2].extra["progress_checkpoint"]["outputs"][1]["status"], "missing"
+        )
+        self.assertEqual(trace.steps[3].extra["progress_checkpoint"]["outputs"][1]["status"], "file")
         self.assertNotIn("harness_note", trace.steps[2].observation.results[0].content)
 
-    async def test_early_output_disabled_keeps_the_old_prompt_and_call_count(self):
-        self.agent.options = Potato.parse_options({"early_output": False, "verify": False})
+    async def test_post_write_check_catches_a_final_action_after_the_last_checkpoint(self):
+        path = "/app/output/result.json"
+        self.agent.options = Potato.parse_options({"max_turns": 1, "verify": False})
+        self.create.return_value = reply(tool('{"command":"write result"}', call_id="write"))
+        missing = [{"path": path, "status": "missing", "fingerprint": "missing", "complete": True}]
+        present = [{
+            "path": path, "status": "file", "size": 12, "mtime_ns": 20,
+            "fingerprint": "file-v1", "complete": True,
+        }]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0, stdout=json.dumps(missing)),
+            ExecResult(return_code=0, stdout="saved"),
+            ExecResult(return_code=0, stdout=json.dumps(present)),
+            ExecResult(return_code=0, stdout="[]"),
+        ]
+        await self.agent.run(f"Write `{path}`.", self.env, self.context)
+        trace = self.read_trace()
+        self.assertEqual(self.create.await_count, 1)
+        self.assertEqual(trace.extra["stop_reason"], "turn_limit")
+        self.assertEqual(trace.agent.version, "4.3")
+        check = trace.steps[-1].extra["post_write_verify"]
+        self.assertEqual(check["status"], "changed")
+        self.assertEqual(check["changed_paths"], [path])
+        self.assertEqual(check["structural_status"], "checked")
+        self.assertEqual(self.env.exec.await_count, 4)
+
+    async def test_copy_files_uses_the_same_final_post_write_check(self):
+        path = "/app/output/copied/"
+        self.agent.options = Potato.parse_options({"max_turns": 1, "verify": False})
+        self.create.return_value = reply(
+            tool(json.dumps({"files": [{"source": "/app/files/a.csv", "destination": "/app/output/copied/a.csv"}]}), "copy_files", "copy")
+        )
+        missing = [{"path": "/app/output/copied", "status": "missing", "fingerprint": "missing", "complete": True}]
+        present = [{
+            "path": "/app/output/copied", "status": "directory", "size": 1, "mtime_ns": 2,
+            "fingerprint": "after-copy", "complete": True, "file_count": 1,
+            "directory_count": 0, "symlink_count": 0, "other_count": 0,
+            "entry_count": 1,
+        }]
+        copied = {"results": [{
+            "source": "/app/files/a.csv", "destination": "/app/output/copied/a.csv",
+            "status": "copied", "bytes": 4,
+        }], "copied": 1, "already_present": 0, "failed": 0}
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0, stdout=json.dumps(missing)),
+            ExecResult(return_code=0, stdout=json.dumps(copied)),
+            ExecResult(return_code=0, stdout=json.dumps(present)),
+            ExecResult(return_code=0, stdout="[]"),
+        ]
+        await self.agent.run(f"Copy inputs to `{path}`.", self.env, self.context)
+        request = self.create.await_args.kwargs
+        self.assertIn("copy_files", [t["function"]["name"] for t in request["tools"]])
+        trace = self.read_trace()
+        self.assertEqual(trace.agent.version, "4.3")
+        self.assertEqual(trace.steps[-1].extra["post_write_verify"]["status"], "changed")
+        self.assertEqual(
+            trace.steps[-1].extra["post_write_verify"]["changed_paths"], ["/app/output/copied"]
+        )
+        self.assertIn('"status": "copied"', trace.steps[-1].observation.results[0].content)
+        self.assertEqual(self.env.exec.await_count, 4)
+
+    async def test_unchanged_write_does_not_repeat_note_or_shape_probe(self):
+        path = "/app/output/result.json"
+        self.agent.options = Potato.parse_options({"max_turns": 3, "verify": False})
+        self.create.side_effect = [
+            reply(tool('{"command":"write"}', call_id="one")),
+            reply(tool('{"command":"inspect"}', call_id="two")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        missing = [{"path": path, "status": "missing", "fingerprint": "missing", "complete": True}]
+        present = [{
+            "path": path, "status": "file", "size": 4, "mtime_ns": 2,
+            "fingerprint": "same", "complete": True,
+        }]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0, stdout=json.dumps(missing)),
+            ExecResult(return_code=0, stdout="saved"),
+            ExecResult(return_code=0, stdout=json.dumps(present)),
+            ExecResult(return_code=0, stdout="[]"),
+            ExecResult(return_code=0, stdout="checked"),
+            ExecResult(return_code=0, stdout=json.dumps(present)),
+        ]
+        await self.agent.run(f"Write `{path}`.", self.env, self.context)
+        changed_note = json.loads(
+            self.create.await_args_list[1].kwargs["messages"][-1]["content"]
+        )["harness_note"]
+        self.assertIn("Post-write check observed changes", changed_note)
+        last_request = self.create.await_args_list[-1].kwargs["messages"][-1]["content"]
+        self.assertNotIn("Post-write check", last_request)
+        self.assertEqual(self.env.exec.await_count, 6)
+        trace = self.read_trace()
+        self.assertEqual(trace.steps[2].extra["post_write_verify"]["status"], "changed")
+        self.assertEqual(trace.steps[3].extra["post_write_verify"]["status"], "unchanged")
+
+    async def test_post_write_probe_failure_preserves_last_observation_as_unknown(self):
+        path = "/app/output/result.json"
+        self.agent.options = Potato.parse_options({"max_turns": 1, "verify": False})
+        self.create.return_value = reply(tool('{"command":"write"}', call_id="write"))
+        prior = [{"path": path, "status": "missing", "fingerprint": "missing", "complete": True}]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0, stdout=json.dumps(prior)),
+            ExecResult(return_code=0, stdout="attempted"),
+            TimeoutError("probe unavailable"),
+        ]
+        await self.agent.run(f"Write `{path}`.", self.env, self.context)
+        check = self.read_trace().steps[-1].extra["post_write_verify"]
+        self.assertEqual(check["status"], "unknown")
+        self.assertEqual(check["outputs"], [{"path": path, "status": "missing"}])
+        self.assertEqual(check["structural_status"], "not_run")
+
+    async def test_progress_checkpoints_false_restores_v33_call_semantics(self):
+        self.agent.options = Potato.parse_options(
+            {"progress_checkpoints": False, "post_write_verify": False, "verify": False}
+        )
         self.create.side_effect = [reply(tool('{"command":"pwd"}')), reply(tool("{}", "finish"))]
         self.env.exec.return_value = ExecResult(return_code=0, stdout="/app")
         await self.agent.run("Write `/app/output/a.csv`.", self.env, self.context)
@@ -844,8 +1198,44 @@ class PotatoTest(IsolatedAsyncioTestCase):
         trace = self.read_trace()
         self.assertNotIn("by call", trace.steps[0].message)
         self.assertNotIn("missing_outputs", trace.steps[2].extra)
+        self.assertFalse(trace.agent.extra["early_output"])
+        self.assertFalse(trace.agent.extra["progress_checkpoints"])
+        self.assertFalse(trace.agent.extra["post_write_verify"])
+
+    async def test_budget_checkpoints_do_not_extend_the_turn_cap(self):
+        self.agent.options = Potato.parse_options(
+            {"max_turns": 4, "verify": False, "post_write_verify": False}
+        )
+        self.create.side_effect = [
+            reply(tool('{"command":"one"}', call_id="one")),
+            reply(tool('{"command":"two"}', call_id="two")),
+            reply(tool('{"command":"three"}', call_id="three")),
+            reply(tool('{"command":"four"}', call_id="four")),
+        ]
+        self.env.exec.side_effect = [
+            ExecResult(return_code=0),
+            ExecResult(return_code=0, stdout='[{"path":"/app/output/result.json","status":"missing"}]'),
+            ExecResult(return_code=0, stdout="[]"),
+            ExecResult(return_code=0),
+            ExecResult(return_code=0, stdout='[{"path":"/app/output/result.json","status":"missing"}]'),
+            ExecResult(return_code=0, stdout="[]"),
+            ExecResult(return_code=0),
+            ExecResult(return_code=0),
+        ]
+        await self.agent.run("Write `/app/output/result.json`.", self.env, self.context)
+        self.assertEqual(self.create.await_count, 4)
+        self.assertEqual(self.read_trace().extra["stop_reason"], "turn_limit")
+        self.assertEqual(
+            [
+                step.extra["progress_checkpoint"]["turn"]
+                for step in self.read_trace().steps
+                if "progress_checkpoint" in (step.extra or {})
+            ],
+            [1, 2],
+        )
 
     async def test_python_cells_share_a_session_and_log_clean_outputs(self):
+        self.agent.options = Potato.parse_options({"delivery_planning": False})
         code = "values = ['a', 'b']\nprint('$(echo no shell)')"
         self.create.side_effect = [
             reply(tool(json.dumps({"code": code}), "run_python", "define")),
@@ -928,6 +1318,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(feedback["stdout"], text)
 
     async def test_read_pdf_returns_the_middle_and_a_reusable_path(self):
+        self.agent.options = Potato.parse_options({"delivery_planning": False})
         path = "/app/files/it's $(echo hi).pdf"
         self.create.side_effect = [
             reply(tool(json.dumps({"path": path}), "read_pdf", "pdf-id")),
@@ -935,12 +1326,15 @@ class PotatoTest(IsolatedAsyncioTestCase):
         ]
         text = "a" * 3000 + "quy tắc ở giữa" + "b" * 3000
         self.env.exec.return_value = ExecResult(
-            return_code=0, stdout=json.dumps(["/tmp/potato-pdf-test", text])
+            return_code=0, stdout=json.dumps({
+                "text_path": "/tmp/potato-pdf-test", "window": text,
+                "text_error": None, "render": {"status": "not_requested"},
+            })
         )
         await self.agent.run("Read the table", self.env, self.context)
         command = self.env.exec.await_args.args[0]
         self.assertIn(shlex.quote(path), command)
-        self.assertIn("pdftotext -layout -enc UTF-8", command)
+        self.assertIn('"pdftotext", "-layout", "-enc", "UTF-8"', command)
         request = self.create.await_args.kwargs
         self.assertIn("read_pdf", [t["function"]["name"] for t in request["tools"]])
         message = request["messages"][-1]
@@ -963,11 +1357,17 @@ class PotatoTest(IsolatedAsyncioTestCase):
             reply(tool("{}", "finish", "done")),
         ]
         self.env.exec.side_effect = [
-            ExecResult(return_code=0, stdout=json.dumps(["/tmp/one", "Hà Nộ"])),
-            ExecResult(return_code=0, stdout=json.dumps(["/tmp/two", "ội\n!"])),
+            ExecResult(return_code=0, stdout=json.dumps({
+                "text_path": "/tmp/one", "window": "Hà Nộ", "text_error": None,
+                "render": {"status": "not_requested"},
+            })),
+            ExecResult(return_code=0, stdout=json.dumps({
+                "text_path": "/tmp/two", "window": "ội\n!", "text_error": None,
+                "render": {"status": "not_requested"},
+            })),
         ]
         await self.agent.run("Read all", self.env, self.context)
-        self.assertIn('"$text" 4 4', self.env.exec.await_args.args[0])
+        self.assertIn("/app/doc.pdf 4 4", self.env.exec.await_args.args[0])
         messages = self.create.await_args.kwargs["messages"]
         first, second = [json.loads(messages[i]["content"]) for i in (3, 5)]
         self.assertEqual(first["next_offset"], 4)
@@ -981,7 +1381,10 @@ class PotatoTest(IsolatedAsyncioTestCase):
         ] + [reply(tool("{}", "finish", "done"))]
         self.env.exec.side_effect = [
             ExecResult(return_code=1, stderr="file not found"),
-            ExecResult(return_code=0, stdout=json.dumps(["/tmp/scan", " \n\f"])),
+            ExecResult(return_code=0, stdout=json.dumps({
+                "text_path": "/tmp/scan", "window": " \n\f", "text_error": None,
+                "render": {"status": "unavailable", "diagnostic": "pdftoppm is not installed."},
+            })),
             ExecResult(return_code=0, stdout="broken"),
         ]
         await self.agent.run("Read inputs", self.env, self.context)
@@ -990,7 +1393,8 @@ class PotatoTest(IsolatedAsyncioTestCase):
         outputs = [json.loads(s.observation.results[0].content) for s in trace.steps[2:-1]]
         self.assertIn("absolute", outputs[0]["error"])
         self.assertIn("file not found", outputs[1]["stderr"])
-        self.assertIn("view_image", outputs[2]["error"])
+        self.assertIn("No extractable text", outputs[2]["error"])
+        self.assertEqual(outputs[2]["render_status"], "unavailable")
         self.assertIn("transfer failed", outputs[3]["error"])
         self.assertEqual(trace.extra["stop_reason"], "finish")
 
@@ -1022,6 +1426,17 @@ class PotatoTest(IsolatedAsyncioTestCase):
             reply(good, good),
             reply(tool("bad JSON")),
             reply(tool('{"command":"pwd"}', name="unknown")),
+            reply(tool("{}", call_id="")),
+        ):
+            with self.subTest(response=response):
+                self.create.return_value = response
+                with self.assertRaises(ValueError):
+                    await self.agent.run("Inspect the workspace", self.env, self.context)
+                self.env.exec.assert_not_awaited()
+                self.assertEqual(self.read_trace().steps[-1].extra["response_id"], "response-1")
+
+        self.agent.options = Potato.parse_options({"max_turns": 1})
+        for response in (
             reply(tool('{"command":"pwd","other":true}')),
             reply(tool('{"command":42}')),
             reply(tool('{"command":" "}')),
@@ -1039,13 +1454,14 @@ class PotatoTest(IsolatedAsyncioTestCase):
             reply(tool('{"path":"/tmp/a.pdf","offset":-1}', name="read_pdf")),
             reply(tool('{"path":"/tmp/a.pdf","offset":true}', name="read_pdf")),
             reply(tool('{"path":"/tmp/a.pdf","offset":"0"}', name="read_pdf")),
-            reply(tool('{"path":"/tmp/a.pdf","page":1}', name="read_pdf")),
             reply(tool('{"offset":0}', name="read_pdf")),
-            reply(tool("{}", call_id="")),
         ):
             with self.subTest(response=response):
                 self.create.return_value = response
-                with self.assertRaises(ValueError):
-                    await self.agent.run("Inspect the workspace", self.env, self.context)
+                await self.agent.run("Inspect the workspace", self.env, self.context)
                 self.env.exec.assert_not_awaited()
-                self.assertEqual(self.read_trace().steps[-1].extra["response_id"], "response-1")
+                trace = self.read_trace()
+                self.assertEqual(trace.extra["stop_reason"], "turn_limit")
+                self.assertEqual(
+                    trace.steps[-1].extra["argument_error"]["source"], "argument_validation"
+                )

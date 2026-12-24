@@ -3,7 +3,7 @@
 import json
 from copy import deepcopy
 
-from .outputs import output_note
+from .outputs import checkpoint_note, output_note, post_write_note
 
 RECENT_PAIRS = 5
 OLD_TEXT_LIMIT = 500
@@ -48,6 +48,59 @@ def compact_result(result: dict) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
+def _action_signature(message: dict) -> tuple[str, str] | None:
+    try:
+        call = message["tool_calls"][0]["function"]
+        arguments = json.loads(call["arguments"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    if not isinstance(arguments, dict):
+        return None
+    arguments.pop("plan", None)
+    return call.get("name", ""), json.dumps(arguments, sort_keys=True, ensure_ascii=False)
+
+
+def _failure_signature(content: object) -> tuple | None:
+    if not isinstance(content, str):
+        return None
+    try:
+        result = json.loads(content)
+    except ValueError:
+        return None
+    if not isinstance(result, dict):
+        return None
+    if isinstance(result.get("error"), str) and result["error"].strip():
+        return ("error", result["error"])
+    if type(result.get("return_code")) is int and result["return_code"]:
+        return ("return_code", result["return_code"], result.get("stderr", ""))
+    if type(result.get("failed")) is int and result["failed"] > 0:
+        return ("failed", result["failed"], json.dumps(result.get("errors", []), sort_keys=True))
+    return None
+
+
+def _repeated_failure(history: list[dict]) -> bool:
+    if len(history) < 6 or history[-1]["role"] != "tool" or history[-3]["role"] != "tool":
+        return False
+    current_action = _action_signature(history[-2])
+    previous_action = _action_signature(history[-4])
+    current_failure = _failure_signature(history[-1]["content"])
+    previous_failure = _failure_signature(history[-3]["content"])
+    if not current_failure or not previous_failure:
+        return False
+    repeated = current_action == previous_action or current_failure == previous_failure
+    if not repeated:
+        return False
+    # One hint per consecutive failure streak; further repeats do not grow the note.
+    if len(history) >= 8:
+        older_action = _action_signature(history[-6])
+        older_failure = _failure_signature(history[-5]["content"])
+        if older_failure and (
+            older_action == current_action or older_failure == current_failure
+        ):
+            return False
+    return True
+
+
 def progress_note(used: int, left: int) -> str:
     if left == 1:
         return (
@@ -78,6 +131,12 @@ def request_messages(
     browser: bool = False,
     report_status: str | None = None,
     form_views: tuple[int, ...] = (),
+    checkpoint: bool = False,
+    output_statuses: list[dict[str, str]] | None = None,
+    structural_issues: list[str] | None = None,
+    post_write_check: dict | None = None,
+    delivery_planning: bool = False,
+    delivery_focus: bool = False,
 ) -> list[dict]:
     """Keep the task, all assistant calls and a matching result for each ID."""
     budget = f"\nYou have {turns_left} calls left including this one and finish."
@@ -158,6 +217,10 @@ def request_messages(
                     note += " Sắp hết lượt. Ưu tiên ghi báo cáo ngay, không duyệt lại danh sách."
         elif turns_left <= 4:
             note = "Verify saved changes on screen and any requested report. Do not repeat actions."
+    elif post_write_check is not None:
+        note = post_write_note(post_write_check)
+    elif checkpoint:
+        note = checkpoint_note(output_statuses, structural_issues, used, turns_left)
     else:
         note = output_note(missing, used, turns_left) or progress_note(used, turns_left)
     if browser and form_views and report_status is not None:
@@ -181,18 +244,30 @@ def request_messages(
             )
     if planning:
         checklist = f"Your prior plan (unverified): {latest_plan}. " if latest_plan else ""
-        note = (
-            checklist + "Update plan from this result. Check pending items before finish. " + note
-        ).strip()
+        guidance = (
+            "Update a concise plan from verified results: requested deliverable/state change; "
+            "necessary evidence remaining; actual write/readback path or missing prerequisite. "
+            "If plan metadata is omitted, continue from the prior plan. "
+            if delivery_planning
+            else "Update plan from this result. Check pending items before finish. "
+        )
+        note = (checklist + guidance + note).strip()
     if python_names:
         available = ", ".join(python_names)
         note = (
             f"Already available in run_python: {available}. "
             "Reuse these names directly. Only redefine what needs fixing. " + note
         ).strip()
+    if checkpoint and desktop:
+        note = (note + " " + checkpoint_note(output_statuses, structural_issues, used, turns_left)).strip()
     last = messages[-1]
-    # A sequence of different commands can still lead to the same error page.
-    if (
+    if delivery_planning:
+        if _repeated_failure(history):
+            note = (
+                "The same failed action or structured error recurred. Change approach; before any "
+                "state-changing retry, read current state to confirm it did not succeed. " + note
+            ).strip()
+    elif (
         len(history) >= 8
         and isinstance(last["content"], str)
         and len(last["content"]) > 160
@@ -201,6 +276,13 @@ def request_messages(
         note = (
             "The last three results are identical. Stop this approach. Use only links and IDs "
             "present in the task or observed pages. Move on to the next required input. " + note
+        ).strip()
+    if delivery_focus:
+        note = (
+            note + " Final-budget focus: use verified facts and the latest output/state checks above. "
+            "Resolve only the decision-critical blocker; if evidence and authorization suffice, use "
+            "the available write/save path and existing readback checks. Otherwise obtain only the "
+            "missing prerequisite. Do not force finish or repeat an uncertain mutation."
         ).strip()
     if note and last["role"] == "tool":
         content = last["content"]

@@ -77,7 +77,8 @@ READ_PDF = {
         "description": (
             "Extract a PDF in the container. Read the layout-preserving text in stdout. "
             "Use text_path in scripts for the complete UTF-8 text, including tables. "
-            "For longer documents, pass next_offset as offset to continue reading."
+            "For longer documents, pass next_offset as offset to continue reading. "
+            "For scanned pages, use page to render a PNG, then view the returned image_path."
         ),
         "parameters": {
             "type": "object",
@@ -88,8 +89,45 @@ READ_PDF = {
                     "minimum": 0,
                     "description": "Character offset, default 0.",
                 },
+                "page": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional 1-based page number to render as PNG.",
+                },
             },
             "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+}
+COPY_FILES = {
+    "type": "function",
+    "function": {
+        "name": "copy_files",
+        "description": (
+            "Copy unchanged task input files to declared /app/output paths. "
+            "Treat only copied or already_present item results as successful; read those outputs back "
+            "and include them in task-defined relationships only."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "files": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "source": {"type": "string"},
+                            "destination": {"type": "string"},
+                        },
+                        "required": ["source", "destination"],
+                        "additionalProperties": False,
+                    },
+                }
+            },
+            "required": ["files"],
             "additionalProperties": False,
         },
     },
@@ -118,9 +156,13 @@ def tool_definitions(
     *,
     web: bool = False,
     web_batch: bool = True,
+    pdf_render: bool = True,
+    file_copy: bool = False,
+    output_paths: list[str] | None = None,
 ) -> list[dict]:
     """Request a checklist alongside the action without spending a separate turn."""
-    if not planning and not desktop and not web:
+    copy_enabled = file_copy and bool(output_paths) and desktop is None
+    if not planning and not desktop and not web and pdf_render and not copy_enabled:
         return TOOLS
     tools = TOOLS
     if desktop:
@@ -130,6 +172,18 @@ def tool_definitions(
     elif web:
         tools = [*TOOLS[:-1], WEB_GET_BATCH if web_batch else WEB_GET, FINISH]
     tools = deepcopy(tools)
+    read_pdf_tool = next(
+        (tool for tool in tools if tool["function"]["name"] == "read_pdf"), None
+    )
+    if read_pdf_tool and not pdf_render:
+        read_pdf_tool["function"]["description"] = (
+            "Extract a PDF in the container. Read the layout-preserving text in stdout. "
+            "Use text_path in scripts for the complete UTF-8 text, including tables. "
+            "For longer documents, pass next_offset as offset to continue reading."
+        )
+        read_pdf_tool["function"]["parameters"]["properties"].pop("page", None)
+    if copy_enabled:
+        tools.insert(-1, deepcopy(COPY_FILES))
     if not planning:
         return tools
     for tool in tools:
@@ -146,9 +200,18 @@ def tool_definitions(
     return tools
 
 
+class ToolArgumentsError(ValueError):
+    """A valid tool call whose JSON object does not match its argument schema."""
+
+    def __init__(self, call: ToolCall):
+        super().__init__("Invalid tool arguments")
+        self.call = call
+
+
 def parse_call(
     response: ChatCompletion, *, planning: bool = False, desktop: Desktop | None = None,
-    web: bool = False, web_batch: bool = True,
+    web: bool = False, web_batch: bool = True, pdf_render: bool = True,
+    file_copy: bool = False, output_paths: list[str] | None = None,
 ) -> ToolCall:
     """Validate the actual response before dispatching a tool."""
     choice = response.choices[0]
@@ -162,6 +225,7 @@ def parse_call(
     args = json.loads(call.function.arguments)
     if not isinstance(args, dict):
         raise TypeError("Expected an object of tool arguments")
+    tool_call = ToolCall(tool_call_id=call.id, function_name=name, arguments=args)
     if "plan" in args and (planning or name != "screenshot"):
         plan = args["plan"]
         if (
@@ -172,20 +236,23 @@ def parse_call(
             or len(plan) > PLAN_LIMIT
             or "\x00" in plan
         ):
-            raise ValueError("Invalid plan")
+            raise ToolArgumentsError(tool_call)
     if desktop and (name in ACTIONS or name in desktop.actions):
         # Desktop.run checks the live frame and returns recoverable errors.
         return ToolCall(tool_call_id=call.id, function_name=name, arguments=args)
     if desktop and desktop.backend.name == "http" and name != "finish":
         raise ValueError("Only desktop tools are available for this task")
-    if name in ("run_shell", "run_python", "view_image", "read_pdf") or (
+    copy_enabled = file_copy and bool(output_paths) and desktop is None
+    if name == "copy_files" and not copy_enabled:
+        raise ValueError("copy_files is unavailable for this task")
+    if name in ("run_shell", "run_python", "view_image", "read_pdf", "copy_files") or (
         name == "web_get" and web and desktop is None
     ):
         if name == "web_get" and web_batch:
             sources = {"url", "urls", "file"}
             allowed = sources | {"plan"} if planning else sources
             if set(args) - allowed or len(sources & args.keys()) != 1:
-                raise ValueError(f"Invalid arguments for {name}")
+                raise ToolArgumentsError(tool_call)
             key = next(iter(sources & args.keys()))
             value = args[key]
             if key == "urls":
@@ -193,29 +260,48 @@ def parse_call(
                     isinstance(item, str) and item.strip() and "\x00" not in item
                     for item in value
                 ):
-                    raise ValueError("Invalid urls")
+                    raise ToolArgumentsError(tool_call)
             elif not isinstance(value, str) or not value.strip() or "\x00" in value:
-                raise ValueError(f"Invalid {key}")
+                raise ToolArgumentsError(tool_call)
         else:
-            key = {"run_shell": "command", "run_python": "code", "web_get": "url"}.get(name, "path")
+            key = {
+                "run_shell": "command", "run_python": "code", "web_get": "url",
+                "copy_files": "files",
+            }.get(name, "path")
             allowed = {key, "offset"} if name == "read_pdf" else {key}
+            if name == "read_pdf" and pdf_render:
+                allowed.add("page")
             if planning:
                 # Some gateways omit required metadata. Keep a valid action and reuse
                 # the last checklist rather than losing the entire trial.
                 allowed.add("plan")
             if key not in args or set(args) - allowed:
-                raise ValueError(f"Invalid arguments for {name}")
+                raise ToolArgumentsError(tool_call)
             if "offset" in args and (type(args["offset"]) is not int or args["offset"] < 0):
-                raise ValueError("Expected a non-negative integer offset")
+                raise ToolArgumentsError(tool_call)
             value = args[key]
-            if not isinstance(value, str) or not value.strip() or "\x00" in value:
-                raise ValueError(f"Invalid {key}")
+            if name == "copy_files":
+                if (
+                    not isinstance(value, list) or not 1 <= len(value) <= 20
+                    or any(
+                        not isinstance(item, dict)
+                        or set(item) != {"source", "destination"}
+                        or any(
+                            not isinstance(item[k], str) or not item[k].strip() or "\x00" in item[k]
+                            for k in ("source", "destination")
+                        )
+                        for item in value
+                    )
+                ):
+                    raise ToolArgumentsError(tool_call)
+            elif not isinstance(value, str) or not value.strip() or "\x00" in value:
+                raise ToolArgumentsError(tool_call)
     elif name == "finish":
         if set(args) - {"reason"} or not isinstance(args.get("reason", ""), str):
-            raise ValueError("finish only accepts an optional text reason")
+            raise ToolArgumentsError(tool_call)
     else:
         raise ValueError("Unknown tool")
-    return ToolCall(tool_call_id=call.id, function_name=name, arguments=args)
+    return tool_call
 
 
 def shell_output(text: str | None, limit: int = 2000) -> str:
@@ -233,11 +319,15 @@ def shell_output(text: str | None, limit: int = 2000) -> str:
     return text
 
 
-async def view_image(path: str, environment: BaseEnvironment, timeout_sec: int) -> bytes | str:
+async def view_image(
+    path: str, environment: BaseEnvironment, timeout_sec: int, *, pdf_render: bool = True
+) -> bytes | str:
     """Read bounded bytes through Harbor, or return a recoverable error for the model."""
     if not path.startswith("/"):
         return "Use an absolute image path in the task container."
     if path.lower().endswith(".pdf"):
+        if pdf_render:
+            return "Use read_pdf with page=1, then view the returned image_path."
         return "Use read_pdf for text, or render a page with pdftoppm -png first."
 
     # Read one byte past the limit so an oversized image is never sent partially.
@@ -259,44 +349,138 @@ async def view_image(path: str, environment: BaseEnvironment, timeout_sec: int) 
     return "Expected a complete PNG or JPEG. Convert the file with run_shell first."
 
 
-# Run inside the task container. Only transfer one window and one lookahead character.
-_PDF_WINDOW = """
-import json, sys
-path, offset, size = sys.argv[1:]
-with open(path, encoding="utf-8") as f:
-    skip = int(offset)
-    while skip:
-        chunk = f.read(min(skip, 65536))
-        if not chunk:
-            break
-        skip -= len(chunk)
-    print(json.dumps([path, f.read(int(size) + 1)], ensure_ascii=False))
+# Run inside the task container. Keep text extraction and rendering in private /tmp paths.
+_PDF_PROCESS = r"""
+import json, os, shutil, subprocess, sys, tempfile
+
+source, offset, size, requested, render_enabled = sys.argv[1:]
+offset, size, render_enabled = int(offset), int(size), render_enabled == "1"
+text_path = None
+window = ""
+text_error = None
+if not requested and not shutil.which("pdftotext"):
+    text_error = "pdftotext is not installed."
+elif not requested:
+    fd, text_path = tempfile.mkstemp(prefix="potato-pdf-", dir="/tmp")
+    os.close(fd)
+    try:
+        result = subprocess.run(
+            ["pdftotext", "-layout", "-enc", "UTF-8", source, text_path],
+            capture_output=True, text=True, timeout=20,
+        )
+        if result.returncode:
+            text_error = result.stderr.strip()[:300] or "pdftotext failed."
+            os.unlink(text_path)
+            text_path = None
+        else:
+            with open(text_path, encoding="utf-8") as f:
+                skip = offset
+                while skip:
+                    chunk = f.read(min(skip, 65536))
+                    if not chunk:
+                        break
+                    skip -= len(chunk)
+                window = f.read(size + 1)
+    except subprocess.TimeoutExpired:
+        text_error = "pdftotext timed out."
+        os.unlink(text_path)
+        text_path = None
+
+page = int(requested) if requested else (
+    1 if render_enabled and offset == 0 and not window.strip() and not text_error else None
+)
+render = {"status": "not_requested"}
+if page is not None:
+    if not shutil.which("pdftoppm"):
+        render = {"status": "unavailable", "diagnostic": "pdftoppm is not installed."}
+    else:
+        folder = tempfile.mkdtemp(prefix="potato-pdf-render-", dir="/tmp")
+        prefix = os.path.join(folder, "page")
+        try:
+            result = subprocess.run(
+                ["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile",
+                 "-scale-to", "1400", "-png", source, prefix],
+                capture_output=True, text=True, timeout=20,
+            )
+            image = prefix + ".png"
+            if result.returncode or not os.path.isfile(image):
+                detail = result.stderr.strip()[:240] or "pdftoppm produced no image."
+                render = {"status": "failed", "diagnostic": detail}
+                shutil.rmtree(folder, ignore_errors=True)
+            else:
+                with open(image, "rb") as f:
+                    data = f.read(4 * 1024 * 1024 + 1)
+                if len(data) > 4 * 1024 * 1024:
+                    render = {"status": "failed", "diagnostic": "Rendered image exceeds 4 MiB."}
+                    shutil.rmtree(folder, ignore_errors=True)
+                elif not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB`\x82"):
+                    render = {"status": "failed", "diagnostic": "pdftoppm did not produce a complete PNG."}
+                    shutil.rmtree(folder, ignore_errors=True)
+                else:
+                    render = {"status": "rendered", "page": page, "image_path": image}
+        except subprocess.TimeoutExpired:
+            render = {"status": "timeout", "diagnostic": "pdftoppm timed out."}
+            shutil.rmtree(folder, ignore_errors=True)
+print(json.dumps({"text_path": text_path, "window": window,
+                  "text_error": text_error, "render": render}, ensure_ascii=False))
 """
 
 
 async def read_pdf(
-    path: str, environment: BaseEnvironment, timeout_sec: int, offset: int = 0
+    path: str, environment: BaseEnvironment, timeout_sec: int, offset: int = 0,
+    page: int | None = None, *, render_enabled: bool = True,
 ) -> dict:
-    """Keep the full extraction available to scripts without clipping the middle of a page."""
+    """Keep text pagination intact and optionally render one page to a private PNG."""
     if not path.startswith("/"):
         return {"error": "Use an absolute PDF path in the task container."}
-    command = f"""
-text=$(mktemp /tmp/potato-pdf-XXXXXXXX) || exit 1
-pdftotext -layout -enc UTF-8 {shlex.quote(path)} "$text" || {{ rm -f "$text"; exit 1; }}
-python3 -c {shlex.quote(_PDF_WINDOW)} "$text" {offset} {PDF_CHARS}
-"""
-    result = await environment.exec(command, timeout_sec=timeout_sec)
+    if page is not None and (type(page) is not int or page < 1):
+        return {"error": "page must be a positive integer."}
+    if not render_enabled and page is not None:
+        return {"error": "Page rendering is disabled."}
+    command = shlex.join([
+        "python3", "-I", "-c", _PDF_PROCESS, path, str(offset), str(PDF_CHARS),
+        str(page or ""), "1" if render_enabled else "0",
+    ])
+    try:
+        result = await environment.exec(command, timeout_sec=timeout_sec)
+    except (RuntimeError, TimeoutError):
+        return {"error": "PDF read timed out or the container command failed."}
     if result.return_code != 0:
         return {
-            "error": "PDF extraction failed. Check the path and pdftotext.",
+            "error": "PDF extraction failed. Check the path and Poppler utilities.",
             "stderr": shell_output(result.stderr),
         }
     try:
-        text_path, window = json.loads(result.stdout or "")
+        data = json.loads(result.stdout or "")
     except ValueError:
         return {"error": "PDF text transfer failed. Try pdftotext -layout with run_shell."}
-    if not offset and len(window) <= PDF_CHARS and not window.strip():
-        return {"error": "No extractable text. Render with pdftoppm -png and use view_image."}
+    if not isinstance(data, dict):
+        return {"error": "PDF text transfer failed."}
+    text_path, window = data.get("text_path"), data.get("window", "")
+    text_error, render = data.get("text_error"), data.get("render", {})
+    if text_error and not (page is not None and render.get("status") == "rendered"):
+        return {
+            "error": "PDF extraction failed. Check the path and pdftotext.",
+            "stderr": shell_output(text_error),
+        }
+    if text_path is None:
+        if not render_enabled and page is None:
+            return {"error": "No extractable text. Render with pdftoppm -png and use view_image."}
+        return {
+            "render_status": render.get("status"),
+            **({"image_path": render["image_path"], "page": render["page"]}
+               if render.get("status") == "rendered" else {}),
+            **({"diagnostic": text_error or render.get("diagnostic")}
+               if text_error or render.get("diagnostic") else {}),
+        }
+    if not offset and len(window) <= PDF_CHARS and not window.strip() and render.get("status") != "rendered":
+        if not render_enabled:
+            return {"error": "No extractable text. Render with pdftoppm -png and use view_image."}
+        return {
+            "error": "No extractable text.",
+            "render_status": render.get("status"),
+            **({"diagnostic": render["diagnostic"]} if render.get("diagnostic") else {}),
+        }
     payload = {
         "source": "pdftotext",
         "text_path": text_path,
@@ -309,6 +493,183 @@ python3 -c {shlex.quote(_PDF_WINDOW)} "$text" {offset} {PDF_CHARS}
     }
     if len(window) > PDF_CHARS:
         payload["next_offset"] = offset + PDF_CHARS
+    if render.get("status") == "rendered":
+        payload.update({"image_path": render["image_path"], "page": render["page"]})
+    elif render.get("status") not in (None, "not_requested"):
+        payload["render_status"] = render["status"]
+        if render.get("diagnostic"):
+            payload["render_diagnostic"] = render["diagnostic"]
+    return payload
+
+
+COPY_SOURCE_ROOT = "/app/files"
+COPY_OUTPUT_ROOT = "/app/output"
+
+_COPY_FILES_SCRIPT = r"""
+import json, os, pathlib, re, stat, sys, tempfile
+
+pairs = json.loads(sys.argv[1])
+declared = json.loads(sys.argv[2])
+inputs = json.loads(sys.argv[3])
+output_root = sys.argv[4]
+MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES = 20, 8 * 1024 * 1024, 24 * 1024 * 1024
+results, seen, total = [], set(), 0
+
+def parts(path):
+    if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
+        raise ValueError("absolute path required")
+    bits = path.split("/")[1:]
+    if not bits or any(bit in ("", ".", "..") for bit in bits):
+        raise ValueError("non-canonical path")
+    return bits
+
+def no_symlink(path, allow_missing=False):
+    current = "/"
+    missing = False
+    for bit in pathlib.PurePosixPath(path).parts[1:]:
+        current = os.path.join(current, bit)
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            if allow_missing:
+                missing = True
+                continue
+            raise ValueError("path does not exist")
+        if missing:
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError("symlink paths are not allowed")
+    return current
+
+def inside(path, root):
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+def allowed_path(path, declarations):
+    for raw in declarations:
+        is_dir = raw.endswith("/")
+        root = raw.rstrip("/")
+        parts(root)
+        if (is_dir and path != root and inside(path, root)) or (not is_dir and path == root):
+            return True
+    return False
+
+for index, item in enumerate(pairs):
+    if index >= MAX_FILES:
+        results.append({"source": str(item.get("source", "")), "destination": str(item.get("destination", "")), "status": "failed", "reason": "limit is 20 files"})
+        continue
+    src, dest = item.get("source"), item.get("destination")
+    record = {"source": src, "destination": dest}
+    try:
+        src_parts = parts(src)
+        parts(dest)
+        output_base = output_root.rstrip("/")
+        if not allowed_path(src, inputs):
+            raise ValueError("source must be inside /app/files or explicitly declared as a task input")
+        if any(bit.startswith(".") for bit in src_parts) or any(
+            re.search(r"(^|[._-])(session|token|credentials?|secrets?|cookies?|passwords?|passwd|auth|authorization|api[._-]?key|private[._-]?key)([._-]|$)", bit.casefold())
+            for bit in src_parts
+        ):
+            raise ValueError("hidden or authentication files are not allowed")
+        if not inside(dest, output_base) or dest == output_base or not allowed_path(dest, declared):
+            raise ValueError("destination is not a declared output path")
+        canonical = os.path.normpath(dest)
+        if canonical in seen:
+            raise ValueError("duplicate destination")
+        seen.add(canonical)
+        no_symlink(src)
+        info = os.stat(src, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("source is not a regular file")
+        if info.st_size > MAX_FILE_BYTES:
+            raise ValueError("file exceeds 8 MiB")
+        if total + info.st_size > MAX_TOTAL_BYTES:
+            raise ValueError("copy budget exceeds 24 MiB")
+        total += info.st_size
+        source_fd = os.open(src, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(source_fd, "rb") as source:
+            data = source.read(MAX_FILE_BYTES + 1)
+        if len(data) > MAX_FILE_BYTES or len(data) != info.st_size:
+            raise ValueError("source changed or exceeds size limit")
+        parent = os.path.dirname(dest)
+        base_parent = os.path.dirname(output_base)
+        no_symlink(base_parent)
+        current = base_parent
+        for bit in pathlib.PurePosixPath(os.path.relpath(parent, base_parent)).parts:
+            current = os.path.join(current, bit)
+            try:
+                os.mkdir(current)
+            except FileExistsError:
+                pass
+            if stat.S_ISLNK(os.lstat(current).st_mode) or not os.path.isdir(current):
+                raise ValueError("destination parent is not a directory")
+        no_symlink(parent)
+        try:
+            existing = os.lstat(dest)
+        except FileNotFoundError:
+            existing = None
+        if existing:
+            if stat.S_ISLNK(existing.st_mode) or not stat.S_ISREG(existing.st_mode):
+                raise ValueError("destination is not a regular file")
+            with open(dest, "rb") as target:
+                same = target.read(MAX_FILE_BYTES + 1) == data
+            if same:
+                record.update(status="already_present", bytes=len(data))
+            else:
+                raise ValueError("different destination already exists")
+        else:
+            fd, temp = tempfile.mkstemp(prefix=".potato-copy-", dir=parent)
+            try:
+                with os.fdopen(fd, "wb") as target:
+                    target.write(data)
+                    target.flush()
+                    os.fsync(target.fileno())
+                try:
+                    os.link(temp, dest)
+                except FileExistsError:
+                    with open(dest, "rb") as target:
+                        if target.read(MAX_FILE_BYTES + 1) == data:
+                            record.update(status="already_present", bytes=len(data))
+                        else:
+                            raise ValueError("different destination already exists")
+                else:
+                    record.update(status="copied", bytes=len(data))
+            finally:
+                try:
+                    os.unlink(temp)
+                except FileNotFoundError:
+                    pass
+    except (OSError, ValueError, TypeError) as exc:
+        record.update(status="failed", reason=str(exc)[:160] or "copy failed")
+    results.append(record)
+print(json.dumps({"results": results, "copied": sum(r["status"] == "copied" for r in results),
+                  "already_present": sum(r["status"] == "already_present" for r in results),
+                  "failed": sum(r["status"] == "failed" for r in results)}, ensure_ascii=False))
+"""
+
+
+async def copy_files(
+    files: list[dict], environment: BaseEnvironment, timeout_sec: int,
+    declared_outputs: list[str], *, declared_inputs: list[str] | None = None,
+) -> dict:
+    """Copy only ordinary task inputs into explicitly declared output paths."""
+    if not isinstance(files, list) or not 1 <= len(files) <= 20:
+        return {"error": "Provide between 1 and 20 source/destination pairs."}
+    command = shlex.join([
+        "python3", "-I", "-c", _COPY_FILES_SCRIPT,
+        json.dumps(files, ensure_ascii=False), json.dumps(declared_outputs, ensure_ascii=False),
+        json.dumps([f"{COPY_SOURCE_ROOT}/", *(declared_inputs or [])], ensure_ascii=False),
+        COPY_OUTPUT_ROOT,
+    ])
+    try:
+        result = await environment.exec(command, timeout_sec=min(timeout_sec, 10))
+    except (RuntimeError, TimeoutError):
+        return {"error": "File copy timed out or the container command failed."}
+    try:
+        payload = json.loads(result.stdout or "")
+    except ValueError:
+        payload = None
+    if result.return_code or not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+        return {"error": "File copy failed. No success was verified."}
     return payload
 
 
@@ -353,6 +714,9 @@ async def execute_tool(
     *,
     web_origins: tuple[tuple[str, str, int], ...] = (),
     web_batch: bool = True,
+    pdf_render: bool = True,
+    declared_outputs: list[str] | None = None,
+    declared_inputs: list[str] | None = None,
 ) -> tuple[str | list[dict], ObservationResult]:
     """Return the API payload and its matching ATIF observation."""
     if desktop and (call.function_name in ACTIONS or call.function_name in desktop.actions):
@@ -405,11 +769,19 @@ async def execute_tool(
         feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "read_pdf":
         payload = await read_pdf(
-            call.arguments["path"], environment, timeout_sec, offset=call.arguments.get("offset", 0)
+            call.arguments["path"], environment, timeout_sec,
+            offset=call.arguments.get("offset", 0), page=call.arguments.get("page"),
+            render_enabled=pdf_render,
+        )
+        feedback = json.dumps(payload, ensure_ascii=False)
+    elif call.function_name == "copy_files":
+        payload = await copy_files(
+            call.arguments["files"], environment, timeout_sec, declared_outputs or [],
+            declared_inputs=declared_inputs,
         )
         feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "view_image":
-        image = await view_image(call.arguments["path"], environment, timeout_sec)
+        image = await view_image(call.arguments["path"], environment, timeout_sec, pdf_render=pdf_render)
         if isinstance(image, bytes):
             return image_feedback(image, logs_dir, step_id, call.tool_call_id)
         feedback = image

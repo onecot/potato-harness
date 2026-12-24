@@ -37,7 +37,7 @@ track2 run -p "$task" -a terminus-2
 
 **V1.2 đã kiểm tra tool calling** — Potato (commit `d9f8381`) cho V Swift chọn một trong ba lệnh chỉ đọc. Trên D2, model chọn `ls -1 /app/files`, shell trả về `data.xlsx` với mã 0. Đã đối chiếu ID phản hồi, ID tool và kết quả trong ATIF. Lượt này dùng 640 token vào và 32 token ra. Bộ chấm đã ghi 0 điểm vì chưa có file kết quả. Tiến trình bị ngắt trước khi Harbor hoàn tất báo cáo tổng hợp, nên không dùng lượt này để đo thời gian.
 
-**V1.3 đã qua D2** — [Vòng lặp](kit/potato/agent.py) dùng V Swift với `run_shell(command)` và `finish(reason?)`. Mỗi lượt model chọn đúng một hành động. [Đọc từng bước trên D2](README.md#đọc-vòng-lặp-qua-bài-d2).
+**V1.3 đã qua D2** — [Vòng lặp](kit/potato/agent.py) dùng V Swift với `run_shell(command)` và `finish(reason?)`. Mỗi lượt model chọn đúng một hành động. [Đọc từng bước trên D2](docs/guide.md#đọc-vòng-lặp-qua-bài-d2).
 
 - **Ngân sách do đội chọn** — tối đa 20 lượt, dành 570 giây trong 600 giây của Harbor. Mỗi request và lệnh shell có timeout tối đa 60 giây, giảm theo thời gian còn lại. Giữ tối đa 1.000 ký tự đầu và 1.000 ký tự cuối cho mỗi luồng đầu ra dài.
 - **Lỗi** — lệnh trả mã khác 0 vẫn được gửi lại cho model cùng stdout và stderr. Tool call sai schema sẽ dừng vòng lặp trước khi chạy lệnh. Lỗi gateway được giữ nguyên loại để CLI áp dụng chính sách thử lại.
@@ -57,7 +57,7 @@ track2 run -p tasks/examples/d1.tra-cuu-doanh-so.s0001 --agent-import-path potat
 
 ### V2a · Đọc ảnh trong container
 
-**Đã qua D4 và D2 với V Swift.** [Vòng lặp](kit/potato/agent.py) giữ nguyên cách ghép yêu cầu và kết quả theo `tool_call_id`. [Bộ công cụ](kit/potato/tools.py) nhận thêm `view_image(path)`. Ảnh đi thẳng vào tin nhắn `tool` theo mục 3.4 của tài liệu API BTC. [Xem từng bước của bài D4](README.md#đọc-ảnh-qua-bài-d4).
+**Đã qua D4 và D2 với V Swift.** [Vòng lặp](kit/potato/agent.py) giữ nguyên cách ghép yêu cầu và kết quả theo `tool_call_id`. [Bộ công cụ](kit/potato/tools.py) nhận thêm `view_image(path)`. Ảnh đi thẳng vào tin nhắn `tool` theo mục 3.4 của tài liệu API BTC. [Xem từng bước của bài D4](docs/guide.md#đọc-ảnh-qua-bài-d4).
 
 - **D4** — model đọc một ảnh PNG, ghi CSV và đọc lại file. Bộ chấm xác nhận đúng tiền, ngày, tổng số lượng và không thừa dòng. Ảnh lưu cạnh log khớp từng byte với ảnh đầu vào.
 - **D2** — lượt đầu đúng 7/7 ô nhưng dùng 43.717 token. Model gọi `cat` trên file Excel khiến dữ liệu nhị phân lặp lại trong lịch sử. Đã thêm bộ lọc cho đầu ra shell có cả ký tự NUL và ký tự thay thế Unicode. Khi kiểm tra trên dữ liệu đã lưu, bộ lọc thay đúng đoạn này bằng thông báo ngắn và giữ nguyên kết quả D4. Lượt D2 sau dùng 9.658 token, vẫn đúng 7/7. Lần này model mở file qua Python ngay từ đầu, nên không thể quy mức giảm token cho bộ lọc.
@@ -119,7 +119,7 @@ track2 run -p tasks/examples/d1.tra-cuu-doanh-so.s0001 --agent-import-path potat
 
 Thử trước trên D1 (thường hết lượt) và D2 (đã làm được). Đo reward, số lượt thực dùng, token, thời gian và lý do dừng. Chạy cấu hình triển vọng trên cả sáu bài mẫu, kiểm tra riêng lỗi thay đổi dữ liệu ngoài yêu cầu ở D6. Một lượt tốt chỉ là tín hiệu để thử tiếp.
 
-**Cách đo** — [chạy bằng cờ `--ak`](README.md#thử-v2a2-trên-d1-và-d2). Theo mục 3.3 tài liệu tích hợp LLM của BTC, phần suy luận cũng tính vào trần đầu ra. Đội đặt `max_tokens=8192` cho cả bốn cấu hình, so với 4.096 ở V2a.1. Đo lại mốc V Swift với trần mới. Từng job chạy tuần tự, một lượt thử mỗi bài. Token là tổng input và output do gateway trả về, giây tính từ lúc Harbor bắt đầu đến khi kết thúc từng bài, gồm cả khởi tạo và chấm.
+**Cách đo** — [chạy bằng cờ `--ak`](docs/guide.md#thử-v2a2-trên-d1-và-d2). Theo mục 3.3 tài liệu tích hợp LLM của BTC, phần suy luận cũng tính vào trần đầu ra. Đội đặt `max_tokens=8192` cho cả bốn cấu hình, so với 4.096 ở V2a.1. Đo lại mốc V Swift với trần mới. Từng job chạy tuần tự, một lượt thử mỗi bài. Token là tổng input và output do gateway trả về, giây tính từ lúc Harbor bắt đầu đến khi kết thúc từng bài, gồm cả khởi tạo và chấm.
 
 | Cấu hình | D1 reward | Lượt | Token | Giây | D2 reward | Lượt | Token | Giây |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -149,7 +149,7 @@ Giữ mặc định model đầu tiên của Harbor, tắt thinking, 20 lượt.
 
 Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi phí mà vẫn giữ điểm. [CodeAct](https://arxiv.org/abs/2402.01030) thử nghiệm việc dùng code làm hành động. [SWE-agent](https://arxiv.org/abs/2405.15793) nghiên cứu ảnh hưởng của giao diện thao tác tới khả năng giải bài lập trình.
 
-**Thử nghiệm đầu tiên · [read_pdf(path, offset=0)](README.md#đọc-pdf-ở-v2a3)** — ở D3, văn bản bảng mã dài 7.679 ký tự khi trích bằng `pdftotext -layout`. V2a.2 cắt phần giữa sau ngưỡng 4.000 ký tự. V2a.3 trả tối đa 8.000 ký tự liên tiếp và đường dẫn tới bản đầy đủ trong container. Đây là ngưỡng thử nghiệm của đội. Prompt hướng dẫn model đọc bảng từ đường dẫn này bằng Python.
+**Thử nghiệm đầu tiên · [read_pdf(path, offset=0)](docs/guide.md#đọc-pdf-ở-v2a3)** — ở D3, văn bản bảng mã dài 7.679 ký tự khi trích bằng `pdftotext -layout`. V2a.2 cắt phần giữa sau ngưỡng 4.000 ký tự. V2a.3 trả tối đa 8.000 ký tự liên tiếp và đường dẫn tới bản đầy đủ trong container. Đây là ngưỡng thử nghiệm của đội. Prompt hướng dẫn model đọc bảng từ đường dẫn này bằng Python.
 
 Đã đối chiếu kết quả trên image của BTC với đầu ra trực tiếp của `pdftotext`. Đọc một lần và ghép ba phần khi hạ ngưỡng thử xuống 3.001 ký tự đều khớp cả bảng, gồm dấu tiếng Việt và xuống dòng.
 
@@ -169,7 +169,7 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 ### V2a.3.1 · Giữ trạng thái Python
 
-**Giả thuyết** — ở lượt D3 trọn điểm của V2a.3, bảy đoạn code cùng khai báo một bảng TCVN3 có 134 cặp khóa và giá trị. Mỗi lệnh tự mở Python mới. Với [`run_python(code)`](README.md#giữ-trạng-thái-python-ở-v2a31), Potato có thể khai báo bảng một lần rồi dùng lại. Tham khảo [CodeAct](https://arxiv.org/abs/2402.01030) về thực thi code qua nhiều lượt. Đội tự chọn cách giữ phiên trong container.
+**Giả thuyết** — ở lượt D3 trọn điểm của V2a.3, bảy đoạn code cùng khai báo một bảng TCVN3 có 134 cặp khóa và giá trị. Mỗi lệnh tự mở Python mới. Với [`run_python(code)`](docs/guide.md#giữ-trạng-thái-python-ở-v2a31), Potato có thể khai báo bảng một lần rồi dùng lại. Tham khảo [CodeAct](https://arxiv.org/abs/2402.01030) về thực thi code qua nhiều lượt. Đội tự chọn cách giữ phiên trong container.
 
 **Đo** — chạy D2 và D3 bằng V Swift, bật thinking, 20 lượt, tối đa 8.192 token đầu ra mỗi lượt. So với job `v2a3-pdf-usage` tại commit `79b5ab1`. Kiểm tra cả reward, thời điểm tạo file, mức độ lặp code và tổng token. D2 kiểm tra việc cài thư viện bằng shell xen giữa hai lần gọi Python.
 
@@ -187,7 +187,7 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 #### Kiểm tra độ ổn định và tái sử dụng code trên D3
 
-**Cách so sánh** — giữ nguyên đề, system prompt của `v2a31-python-first`, bộ tool, V Swift bật thinking và giới hạn 20 lượt. Mốc tắt lời nhắc gồm kết quả có sẵn của job này và hai lần chạy thêm trong `v2a31-repeat`. Loại `v2a31-python` khỏi phép so sánh vì dùng prompt khác. Nhóm còn lại chạy ba lần với [`--ak python_state=true`](README.md#nhắc-model-về-biến-và-hàm-có-sẵn) trong `v2a31-names`. Lời nhắc dùng danh sách tên thực tế từ phiên Python và chỉ xuất hiện trong request hiện tại.
+**Cách so sánh** — giữ nguyên đề, system prompt của `v2a31-python-first`, bộ tool, V Swift bật thinking và giới hạn 20 lượt. Mốc tắt lời nhắc gồm kết quả có sẵn của job này và hai lần chạy thêm trong `v2a31-repeat`. Loại `v2a31-python` khỏi phép so sánh vì dùng prompt khác. Nhóm còn lại chạy ba lần với [`--ak python_state=true`](docs/guide.md#nhắc-model-về-biến-và-hàm-có-sẵn) trong `v2a31-names`. Lời nhắc dùng danh sách tên thực tế từ phiên Python và chỉ xuất hiện trong request hiện tại.
 
 Đếm số lần khai báo nguyên bảng 134 mục trong code Python bằng cách đọc cây cú pháp. Một script tự trích bảng từ PDF có thể không có lần khai báo nào như vậy. Kiểm tra riêng đầu ra và điểm vì một lần chạy hết lượt trước khi tạo file cũng có thể có số lần lặp thấp.
 
@@ -208,7 +208,7 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 ### V2a.3.2 · Ghi kết quả sớm
 
-**Giả thuyết** — ba lần D3 nhận 0 ở phép thử trên đều chưa ghi đủ file. Thử [đặt mốc ghi và theo dõi đầu ra](README.md#ghi-kết-quả-sớm-ở-v2a32) để dành thời gian mở lại file, kiểm tra và sửa. Mục tiêu nội bộ của đội là ghi đủ kết quả trong 60% số lượt đầu, làm tròn lên. Với 20 lượt, mốc này là lượt 12. Không tự tạo file mẫu hoặc ghi thay model.
+**Giả thuyết** — ba lần D3 nhận 0 ở phép thử trên đều chưa ghi đủ file. Thử [đặt mốc ghi và theo dõi đầu ra](docs/guide.md#ghi-kết-quả-sớm-ở-v2a32) để dành thời gian mở lại file, kiểm tra và sửa. Mục tiêu nội bộ của đội là ghi đủ kết quả trong 60% số lượt đầu, làm tròn lên. Với 20 lượt, mốc này là lượt 12. Không tự tạo file mẫu hoặc ghi thay model.
 
 **Cách đo** — dùng V Swift bật thinking, trần 8.192 token đầu ra, 20 lượt và `python_state=false`. Giữ nguyên bộ tool. Bật `early_output` trong job `v2a32-early-d3` với ba lượt thử tuần tự. So với ba lần tắt lời nhắc tên biến của V2a.3.1. Bản cũ xác định lượt ghi qua lệnh trong trajectory. Bản mới dùng kết quả kiểm tra file trong container sau mỗi lần chạy code. Chỉ số này đo sự tồn tại của file không rỗng. Bộ chấm kiểm tra nội dung sau khi agent dừng.
 
@@ -232,7 +232,7 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 ### V2a.4 · Lập kế hoạch và theo dõi việc còn thiếu
 
-**Giả thuyết** — khi một bài có nhiều yêu cầu, việc ghi rõ từng mục còn thiếu có thể giúp model kiểm tra điều kiện trước khi thao tác và tránh bỏ sót đầu ra. Tham khảo [Plan-and-Solve](https://arxiv.org/abs/2305.04091) về chia nhỏ bài toán và [ReAct](https://arxiv.org/abs/2210.03629) về điều chỉnh hành động theo quan sát. Cách gắn [kế hoạch vào lần gọi tool](README.md#lập-kế-hoạch-ở-v2a4) và giới hạn 400 ký tự là thử nghiệm của đội.
+**Giả thuyết** — khi một bài có nhiều yêu cầu, việc ghi rõ từng mục còn thiếu có thể giúp model kiểm tra điều kiện trước khi thao tác và tránh bỏ sót đầu ra. Tham khảo [Plan-and-Solve](https://arxiv.org/abs/2305.04091) về chia nhỏ bài toán và [ReAct](https://arxiv.org/abs/2210.03629) về điều chỉnh hành động theo quan sát. Cách gắn [kế hoạch vào lần gọi tool](docs/guide.md#lập-kế-hoạch-ở-v2a4) và giới hạn 400 ký tự là thử nghiệm của đội.
 
 **Cách đo** — V Swift bật thinking, 20 lượt, trần 8.192 token đầu ra mỗi lượt, giữ phiên Python và tắt cả `python_state` lẫn `early_output`. D6 có ba yêu cầu hỗ trợ. Kiểm tra model có đọc chính sách, xem trạng thái đơn trước khi sửa, đọc lại sau khi sửa và vượt qua điều kiện không gây tác động phụ hay không. D2 kiểm tra lại khả năng xử lý Excel. Dùng lại lần D2 của `v2a31-python-first` làm mốc để tiết kiệm quota.
 
@@ -294,7 +294,7 @@ Trong bộ Public-100, 12 đề dùng màn hình X11 và 11 đề dùng dịch v
 
 **Nguyên nhân** — V Swift truyền thừa `frame_id` ở D4 và cả `native_image_bytes` ở D1. V2b từ chối ngay trong bước kiểm tra tham số. Phản hồi ngắn `Expected arguments: none.` không kích hoạt cơ chế nhận diện các trang lỗi dài lặp lại.
 
-**Thay đổi** — [chụp toàn màn hình với tham số rỗng](README.md#xử-lý-lỗi-desktop-ở-v2b1), giữ kiểm tra nghiêm ngặt cho thao tác thay đổi trạng thái. Cảnh báo khi cùng tool màn hình trả cùng lỗi hai lần liên tiếp, dừng ở lần thứ ba. Đây là ngưỡng thử nghiệm của đội. Đo lại D4 và D1 với cấu hình V2b. Kiểm tra ảnh trả về và thao tác đã lưu trên giao diện, vì `finish` không chứng minh bài đã hoàn thành.
+**Thay đổi** — [chụp toàn màn hình với tham số rỗng](docs/guide.md#xử-lý-lỗi-desktop-ở-v2b1), giữ kiểm tra nghiêm ngặt cho thao tác thay đổi trạng thái. Cảnh báo khi cùng tool màn hình trả cùng lỗi hai lần liên tiếp, dừng ở lần thứ ba. Đây là ngưỡng thử nghiệm của đội. Đo lại D4 và D1 với cấu hình V2b. Kiểm tra ảnh trả về và thao tác đã lưu trên giao diện, vì `finish` không chứng minh bài đã hoàn thành.
 
 **Benchmark V2b.1** — hai lượt chạy Public dùng 231.712 token. Cả hai đều hết 20 lượt. Không có điểm chấm local.
 
@@ -311,7 +311,7 @@ Trong bộ Public-100, 12 đề dùng màn hình X11 và 11 đề dùng dịch v
 
 **Cơ sở** — cả 11 đề GUI qua HTTP dùng cùng image desktop. [Thử nghiệm với biểu mẫu giả](RESEARCH_V2B.md) đã xác nhận tác dụng của click, gõ chữ có dấu và xuống dòng, nhấn Tab, Enter, Ctrl+A và cuộn hai hướng.
 
-**Thay đổi** — [bật các thao tác đã kiểm chứng](README.md#thao-tác-qua-http-ở-v2b2). Cả X11 và HTTP dùng `scroll(frame_id, x, y, direction, steps)` để xác định đúng vùng cuộn. Chỉ gửi thao tác khi mã khung và tọa độ hợp lệ. Sau khi nhận phản hồi thành công, Potato chụp ảnh mới để model kiểm tra. Không tự gửi lại lệnh khi mất phản hồi.
+**Thay đổi** — [bật các thao tác đã kiểm chứng](docs/guide.md#thao-tác-qua-http-ở-v2b2). Cả X11 và HTTP dùng `scroll(frame_id, x, y, direction, steps)` để xác định đúng vùng cuộn. Chỉ gửi thao tác khi mã khung và tọa độ hợp lệ. Sau khi nhận phản hồi thành công, Potato chụp ảnh mới để model kiểm tra. Không tự gửi lại lệnh khi mất phản hồi.
 
 **Cách đo** — chạy lại D1 HTTP và D4 X11, mỗi bài một lượt với V Swift bật thinking, giới hạn 20 lượt, tắt `planning`, `python_state` và `early_output`. D1 kiểm tra khả năng tương tác với ứng dụng và lưu báo cáo. D4 kiểm tra các thao tác X11 sau khi thay đổi tham số cuộn. Đối chiếu ảnh, hành động và kết quả đã lưu vì hai bài Public không có điểm chấm local.
 
@@ -329,7 +329,7 @@ Trong bộ Public-100, 12 đề dùng màn hình X11 và 11 đề dùng dịch v
 
 ### Lộ trình còn lại của V2b
 
-Đã triển khai ba thay đổi dưới đây trong cùng bản V2b.4, dựa trên [nghiên cứu về phản hồi ảnh](RESEARCH_V2B.md#v2b3). Có thể tắt đánh số để thử riêng phản hồi ảnh, hoặc tắt cả hai bằng [tùy chọn của agent](README.md#desktop-vision).
+Đã triển khai ba thay đổi dưới đây trong cùng bản V2b.4, dựa trên [nghiên cứu về phản hồi ảnh](RESEARCH_V2B.md#v2b3). Có thể tắt đánh số để thử riêng phản hồi ảnh, hoặc tắt cả hai bằng [tùy chọn của agent](docs/guide.md#desktop-vision).
 
 | Phiên bản | Thay đổi | Dấu hiệu cần đo |
 |---|---|---|
@@ -446,7 +446,7 @@ Thêm `verify.py` khi thấy agent báo xong dù kết quả còn sai. Từ đ�
 
 ### V3.3 · Đọc trang web bằng web_get
 
-Thêm [`web_get`](README.md#web-get) để đọc HTML có cấu trúc và tải tệp từ các trang được nêu trong đề. V Swift dùng cùng phiên Python để xử lý dữ liệu đã tải. Phép thử sàng lọc dùng D1, D5 và D6 với V Swift bật thinking, trần 30 lượt và một lần chạy mỗi bài, cùng cấu hình với `v32-examples`.
+Thêm [`web_get`](docs/guide.md#web-get) để đọc HTML có cấu trúc và tải tệp từ các trang được nêu trong đề. V Swift dùng cùng phiên Python để xử lý dữ liệu đã tải. Phép thử sàng lọc dùng D1, D5 và D6 với V Swift bật thinking, trần 30 lượt và một lần chạy mỗi bài, cùng cấu hình với `v32-examples`.
 
 | Bài | Điểm V3.2 → V3.3 | Lượt V3.2 → V3.3 | Token V3.2 → V3.3 | Quan sát ở `v33-web-examples` |
 |---|---:|---:|---:|---|
@@ -477,6 +477,50 @@ Bản đọc theo lô đọc thành công 184/191 URL trong 27 lượt gọi có
 Đã loại job `v33-batch-ab-baseline-repeat` khỏi so sánh vì CLI nạp nhầm mã của bản đọc theo lô từ thư mục chạy. Trace có `web_batch=true` xác nhận lỗi. Job này dùng thêm 2.035.552 token.
 
 ## V4 · Chỉ tối ưu khi log chỉ ra vấn đề
+
+### Kiểm tra tiến độ trước khi hết lượt
+
+Lượt chạy thử sáu đề Public của V3.3 ghi nhận ba bài hết 30 lượt. D3 đã ghi báo cáo nhưng chưa tạo các tệp cần sao chép, D5 chưa có đầu ra, còn D6 đã tạo phiếu hoàn tiền và báo cáo trước khi hết lượt. Kết quả này chỉ xác nhận trạng thái quan sát được vì Public không có điểm local.
+
+V4 kiểm tra chỉ đọc các đường dẫn file và thư mục được nêu rõ trong đề. Với ngân sách 30 lượt, các mốc nằm sau lượt 8, 15, 23 và 26. Kết quả phân biệt đường dẫn chưa có, file hoặc thư mục trống và trạng thái chưa kiểm tra được. Qua mỗi mốc, agent được nhắc ghi phần đã xác minh và đọc lại trạng thái đã lưu. `--ak progress_checkpoints=false` tắt các mốc này.
+
+### V4.1 · Đối chiếu ngay sau khi ghi
+
+Public D3 cho thấy các checkpoint lượt 8, 15, 23 và 26 đều thấy thiếu hai đường dẫn. Sau checkpoint cuối, agent mới tạo 24 tệp nhưng báo cáo JSON có danh sách rỗng; lần ghi cuối chưa được kiểm tra và cấu trúc file không cho biết báo cáo có khớp dữ liệu trên đĩa hay không. V4.1 mặc định so sánh snapshot metadata trước/sau mỗi `run_shell` hoặc `run_python`, kể cả lượt cuối, rồi chạy kiểm tra cấu trúc sẵn có khi quan sát thấy thay đổi. Lệnh kiểm tra chỉ đọc, giới hạn duyệt 500 mục/8 cấp và không tăng trần 30 lượt hay gọi thêm model.
+
+Trajectory ghi trạng thái `changed`, `unchanged` hoặc `unknown`, số lượng file quan sát được trong thư mục và độ dài mảng cấp cao nhất của các file JSON được khai báo. Khi cả thư mục và báo cáo tồn tại, prompt chỉ yêu cầu đối chiếu trung tính với đề; không áp đặt quan hệ bằng nhau giữa các đầu ra không liên quan. Timeout, giới hạn duyệt hoặc dữ liệu không đầy đủ không được tính là đã xác minh. `--ak post_write_verify=false` khôi phục hành vi V4; thao tác GUI và báo cáo lưu qua HTTP vẫn dùng logic kiểm tra riêng hiện có.
+
+Đo bằng cùng sáu đề, model, ngân sách và tùy chọn đọc web của V3.3. So đầu ra thực tế, số bài hết lượt, tác động phụ và token. Phân biệt lỗi gateway với lỗi hoàn thành bài.
+
+**Kết quả `v4-public-smoke`.** V4 dừng `finish` 3/6 bài, so với 2/6 của V3.3. Cả hai hết lượt 3/6 bài. V3.3 có một timeout API ở D4. V4 dùng 1.713.204 token và 160 lượt, so với 1.648.538 token và 145 lượt của V3.3. D3 tạo 24 tệp đầu ra nhưng báo cáo liệt kê 0 tệp giữ lại. D5 vẫn chưa có báo cáo hoặc bản ghi thay đổi. D6 kết thúc bình thường với cùng báo cáo và cùng số phiếu hoàn tiền như V3.3. Các mốc kiểm tra giúp thấy đường dẫn thiếu, còn quan hệ giữa nội dung báo cáo và dữ liệu đã lưu vẫn cần kiểm tra riêng.
+
+**Kết quả `v41-public-smoke`.** Cùng sáu đề và trần 30 lượt. V4.1 dừng `finish` 3/6 bài và hết lượt 3/6 bài. D1 kết thúc ở lượt 15 thay vì 28, D2 kết thúc ở lượt 25 thay vì hết lượt, và D4 giữ kết quả lưu qua GUI. D3 mất 24 tệp và báo cáo đã thấy ở V4, D5 vẫn thiếu đầu ra, D6 hết lượt mà chưa ghi báo cáo hay tạo phiếu hoàn tiền. Các kiểm tra sau thao tác ghi nhận 83 lần đầu ra không đổi và hai lần thay đổi ở D1 và D2. Không có điểm chấm local.
+
+Sáu lượt cuối dùng 1.369.646 token. Lần chạy đầu của D4 bị ngắt do giới hạn 600 giây của lệnh chạy, sau đó job tiếp tục phần còn lại. Tính cả lượt D4 bị ngắt, mức dùng quan sát được là 1.524.884 token, giảm khoảng 11% so với V4. Kết quả này kiểm chứng khả năng quan sát đầu ra sau ghi. Với D3, D5 và D6, nút thắt xảy ra trước lúc ghi đầu ra nên phép kiểm tra chưa có kết quả nào để đối chiếu.
+
+### V4.2 · Đưa đường ghi vào kế hoạch sớm
+
+V4.1 xác nhận D3 còn lặp sai cách đọc DOCX/OCR, D5 tiếp tục thất bại khi trích XML sau khi đã có đầu vào, và D6 chỉ tìm thấy quy trình cập nhật trạng thái gần cuối lượt rồi không ghi. V4.2 mặc định tái sử dụng trường `plan` trong cùng tool call để nêu deliverable hoặc thay đổi trạng thái, bằng chứng còn thiếu, và đường ghi/đọc lại thực tế hoặc prerequisite còn thiếu. Kế hoạch chỉ dựa trên dữ kiện đã quan sát; không tạo đầu ra giả, không thay đổi trạng thái khi chưa đủ bằng chứng, và không coi kết quả chính sách hoàn tiền một phần tự nó là công việc chưa hoàn tất.
+
+Trong khoảng 20% lượt cuối (6 lượt ở ngân sách 30), prompt yêu cầu tập trung vào blocker quyết định, dựa trên các kết quả kiểm tra sẵn có; không cấm tool, ép kết thúc, tăng giới hạn lượt hay thêm lần gọi model. Lỗi tool chỉ nhận nhắc đổi cách làm khi cùng hành động thất bại hoặc lỗi có cấu trúc lặp lại; các lần đọc thành công không kích hoạt lời nhắc này. `--ak delivery_planning=false` giữ hành vi gọi tool V4.1.
+
+**Kết quả `v42-public-smoke`.** V4.2 dừng `finish` 4/6 bài, so với 3/6 của V4.1. D6 lưu một phiếu hoàn tiền và báo cáo ở lượt chạy kết thúc sau 15 lượt thay vì hết 30 lượt. D2 giảm từ 25 xuống 19 lượt, còn D1 tăng từ 15 lên 24. D3 hết lượt với báo cáo liệt kê 12 tệp giữ lại và thư mục đầu ra vẫn rỗng. D5 cũng hết lượt, chưa có báo cáo hay thay đổi DB và đã tạo bốn ảnh PNG trong thư mục đầu vào mà đề yêu cầu giữ nguyên.
+
+V4.2 dùng 131 lượt và 1.440.879 token, so với 143 lượt và 1.369.646 token của sáu lượt cuối V4.1 (+5,2% token). V4.2 chạy 13 phút 06 giây, không có lỗi runner hay lượt thử lại. V4.1 chạy 22 phút 53 giây gồm lần tiếp tục job sau khi D4 bị ngắt. Mỗi bài chỉ chạy một lần mỗi bản và Public không có điểm local.
+
+### V4.3 · Render trang PDF và sao chép đầu ra có giới hạn
+
+`read_pdf` giữ nguyên trích xuất văn bản/phân trang; có thể yêu cầu render một trang, và tự thử trang 1 khi lần đọc thông thường không có văn bản. PNG nằm trong thư mục tạm riêng, không ghi cạnh PDF. `--ak pdf_render=false` giữ hành vi API V4.2.
+
+`copy_files` có khi đề khai báo thư mục đầu ra dưới `/app/output`. Tool sao chép tệp thường từ `/app/files` hoặc đường dẫn đầu vào nêu rõ trong đề tới đích đã khai báo. Nó giới hạn số lượng và kích thước, từ chối symlink, traversal và ghi đè nội dung khác. Kết quả từng tệp được ghi trong trace và đi qua kiểm tra sau ghi V4.1. `--ak file_copy=false` tắt công cụ và lời nhắc liên quan.
+
+**Lượt đầu `v43-public-smoke`.** Cùng sáu đề và trần 30 lượt với V4.2. Ba bài kết thúc ở `finish`, D3 hết lượt, D5 và D6 dừng do model truyền `command` cho `web_get` thay cho `url`. D3 chưa gọi `copy_files` và chưa ghi đầu ra. D5 render bốn PDF vào `/tmp` và mở được ảnh, giữ nguyên thư mục nguồn. V4.3 dùng 1.518.763 token trong 13 phút 50 giây. Kết quả Public local dựa trên trace và dữ liệu đã lưu.
+
+**Chạy lại D5 và D6 sau khi sửa lỗi tham số.** `web_get` trả lỗi kèm schema khi nhận object tham số sai thay vì làm dừng cả lượt. Test ngoại tuyến xác nhận model có thể sửa ở lượt kế tiếp mà lệnh sai chưa từng được thực thi. Cả hai bài trong `v43-public-recovery` hết 30 lượt, thiếu đầu ra và không thay đổi DB. Không bài nào lặp lỗi tham số khi chạy lại. D5 giữ nguyên sáu tệp nguồn. Gộp bốn bài đầu với hai bài chạy lại để chẩn đoán cho kết quả 3/6 `finish` và 1.908.072 token, so với 4/6 `finish` và 1.440.879 token của V4.2. Tính cả 188.962 token trong hai lượt lỗi đầu, toàn bộ phép thử V4.3 dùng 2.097.034 token.
+
+**Phục hồi tham số cho các tool đã khai báo.** Sau khi V Pro dừng ở cả D3 và D5 vì tham số `run_python` sai, Potato áp dụng phản hồi schema cho mọi tool có trong request. Chạy lại trên cùng V4.3, cả hai lượt Swift hết 30 lượt và cả hai lượt Pro dừng do `APITimeoutError`. Không lượt nào phát sinh lỗi tham số để kiểm chứng phục hồi trực tiếp. D3 và D5 vẫn thiếu đầu ra.
+
+Các lượt Public trên đây là smoke test dựa trên đầu ra quan sát được. Hiệu quả riêng của từng cờ cần được kiểm chứng trên đề khác quy trình.
 
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 
