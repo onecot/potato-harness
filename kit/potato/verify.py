@@ -37,7 +37,9 @@ def _keep_rule(rules: dict[str, str], path: str, text: str, limit: int) -> None:
 # A downloaded document counts as a rule document when its file name says so.
 _RULE_NAME = re.compile(
     r"quy[\W_]*(?:trinh|trình|dinh|định|che|chế)|chinh[\W_]*sach|chính[\W_]*sách|"
-    r"huong[\W_]*dan|hướng[\W_]*dẫn|policy|rules?(?![a-z])|procedure|guideline",
+    r"huong[\W_]*dan|hướng[\W_]*dẫn|the[\W_]*le|thể[\W_]*lệ|noi[\W_]*quy|nội[\W_]*quy|"
+    r"dieu[\W_]*khoan|điều[\W_]*khoản|phu[\W_]*luc|phụ[\W_]*lục|thong[\W_]*bao|thông[\W_]*báo|"
+    r"policy|rules?(?![a-z])|procedure|guideline",
     re.IGNORECASE,
 )
 

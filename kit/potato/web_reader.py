@@ -1415,7 +1415,7 @@ def _records(value) -> tuple[list | None, object]:
 def _rows_reader(read):
     """web_rows on top of the function that reads pages for web_pages."""
 
-    def web_rows(url: str) -> list[dict]:
+    def web_rows(url: str, column: str | None = None) -> list[dict]:
         seconds = ROWS_SECONDS
         if hasattr(signal, "getitimer"):
             left = signal.getitimer(signal.ITIMER_REAL)[0]
@@ -1480,7 +1480,6 @@ def _rows_reader(read):
                 "no table with headers on this page (for a JavaScript page pass its list API URL)"
             )
             return done(0, [])
-        headers = max(tables, key=lambda table: len(table["rows"]))["headers"]
         # Page number -> fetched page. The start URL is whatever number its query names.
         start_query = _query(url)[1]
         param = next((k for k in start_query if PAGE_PARAM.fullmatch(k)), None)
@@ -1523,32 +1522,52 @@ def _rows_reader(read):
                     collect(page)
                 else:
                     problems.append(f"page {number}: {page['error']}")
-        columns: list = []
-        used = 0
+        # A page can hold several tables, and the page links belong to only one of them.
+        groups: dict[tuple, list] = {}
         for number in sorted(fetched):
-            page = fetched[number]
+            page, found = fetched[number], set()
             for index, table in enumerate(page.get("tables", [])):
-                if table["headers"] != headers:
-                    continue
-                used += 1
-                records = {}
-                for (at, row), target in links.get(page["url"], []):
-                    try:
-                        same = origin(target) == origin(url)
-                    except ValueError:
-                        same = False
-                    if at == index and same and not SKIP_READS.search(target):
-                        records.setdefault(row, target)
-                for row, cells in enumerate(table["rows"]):
-                    if len(cells) == 1 and len(headers) > 1:
-                        continue  # "No data" and group rows spanning the table.
-                    names = _column_names(headers, max(len(headers), len(cells)))
-                    columns = names if len(names) > len(columns) else columns
-                    record = {n: cells[i] if i < len(cells) else "" for i, n in enumerate(names)}
-                    if row in records:
-                        record["_url"] = records[row]
-                    rows.append(record)
-                break
+                key = tuple(table["headers"])
+                if table["headers"] and key not in found:
+                    found.add(key)
+                    groups.setdefault(key, []).append((page, index, table["rows"]))
+        for key, parts in groups.items():
+            if len(parts) > 1 and all(part[2] == parts[0][2] for part in parts):
+                groups[key] = parts[:1]  # The same rows on every page: not the paged table.
+        sizes = {key: sum(len(part[2]) for part in parts) for key, parts in groups.items()}
+        if column is not None:
+            sizes = {key: size for key, size in sizes.items() if column in key}
+            if not sizes:
+                problems.append(f"no table with a column {column!r} on this page")
+                return done(0, [])
+        chosen = max(sizes, key=sizes.get)
+        headers, columns = list(chosen), []
+        for page, index, table_rows in groups[chosen]:
+            records = {}
+            for (at, row), target in links.get(page["url"], []):
+                try:
+                    same = origin(target) == origin(url)
+                except ValueError:
+                    same = False
+                if at == index and same and not SKIP_READS.search(target):
+                    records.setdefault(row, target)
+            for row, cells in enumerate(table_rows):
+                if len(cells) == 1 and len(headers) > 1:
+                    continue  # "No data" and group rows spanning the table.
+                names = _column_names(headers, max(len(headers), len(cells)))
+                columns = names if len(names) > len(columns) else columns
+                record = {n: cells[i] if i < len(cells) else "" for i, n in enumerate(names)}
+                if row in records:
+                    record["_url"] = records[row]
+                rows.append(record)
+        for key, parts in groups.items():
+            only = next((name for name in key if name and name not in chosen), None)
+            if key != chosen and only and column is None:
+                print(
+                    f"web_rows: another table here has {sum(len(part[2]) for part in parts)} rows "
+                    f"({', '.join(key)[:200]}): web_rows(url, column={only!r})"
+                )
+        used = len(groups[chosen])
         return done(used, columns or _column_names(headers, len(headers)))
 
     return web_rows

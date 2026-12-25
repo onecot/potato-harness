@@ -138,13 +138,16 @@ WEB_PYTHON_PROMPT = """
 Task site. The tools below send the session cookie themselves: never open the cookie file and never
 write your own HTTP requests.
 - web_get opens 1 to 5 pages so that you can look at them.
-- In run_python, web_pages(urls) is predefined. It GETs up to 200 pages and returns one dict per URL: url,
-  title, text, details ({label: value}), tables ([{headers, rows}]), forms, links. A JSON answer is in
-  page["json"]. Attachments have file_path, and text for XML or CSV. Failures have error.
-- web_code("text") prints the matching script lines of a page built by JavaScript.
-Read records in code, in this order: read the list pages and follow pagination to the end, select the
-records by their fields, build their URLs from the selected rows, read them all in the same call and keep
-them in a variable. Never type a list of IDs or URLs by hand: IDs are not consecutive.
+- These functions are predefined in run_python:
+  web_rows(list_url) reads ALL rows of a list through all its pages, as a list of dicts {column: text}.
+  "_url" is the link of the record. It also reads JSON lists.
+  web_pages(urls) GETs up to 200 pages and returns one dict per URL, in order: ok, url, title, text,
+  details ({label: value}), tables ([{headers, rows}]), forms, links, or json for a JSON answer.
+  Attachments have file_path, and text for XML or CSV. Failures have error.
+  web_code("text") prints the matching script lines of a page built by JavaScript.
+Read records in one call: rows = web_rows(list_url), select the rows by their fields, then
+pages = web_pages([row["_url"] for row in selected]). Keep rows and pages in variables and use them in the
+next calls. Never type a list of IDs or URLs by hand: IDs are not consecutive.
 """
 
 WEB_POST_PROMPT = """
@@ -166,6 +169,13 @@ Never print, decode or hardcode credentials. Inspect links and forms, follow pag
 """,
         "Never print, decode or hardcode credentials.\n",
     ),
+)
+
+# helpers.py: predefined when web_python or documents is on.
+NUMBER_PROMPT = (
+    "\nnumber(text) is predefined in run_python: number(\"2.650.000 ₫\") is 2650000, "
+    "number(\"1.234,5\") is 1234.5. Use it for every amount and quantity from a page or document "
+    "instead of your own parser."
 )
 
 # With read_documents on, these sentences replace the ones about reading one file at a time.
@@ -668,6 +678,8 @@ class Potato(BaseAgent):
                 prompt += WEB_SUBMIT_PROMPT if self.options.web_submit else WEB_SCRIPT_PROMPT
                 if self.options.web_batch:
                     prompt += WEB_BATCH_PROMPT
+        if desktop is None and (web_python or self.options.documents):
+            prompt += NUMBER_PROMPT
         copy_files_enabled = self.options.file_copy and bool(copy_paths) and desktop is None
         prefetch = self.options.prefetch and desktop is None
         if prefetch:

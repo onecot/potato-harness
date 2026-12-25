@@ -17,6 +17,7 @@ from openai import APIConnectionError, APITimeoutError, RateLimitError
 from openai.types.chat import ChatCompletion
 from potato.agent import (
     DELIVERY_PLAN_PROMPT,
+    NUMBER_PROMPT,
     SYSTEM_PROMPT,
     WEB_BATCH_PROMPT,
     WEB_POST_PROMPT,
@@ -616,7 +617,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
             on.steps[0].message,
             off.steps[0].message.replace(
                 WEB_PROMPT + WEB_SUBMIT_PROMPT + WEB_BATCH_PROMPT,
-                WEB_PYTHON_PROMPT + WEB_POST_PROMPT,
+                WEB_PYTHON_PROMPT + WEB_POST_PROMPT + NUMBER_PROMPT,
             ).replace(own, provided),
         )
         self.assertIn("web_post", on_command[-1])

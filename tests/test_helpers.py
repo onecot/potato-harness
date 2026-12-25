@@ -77,6 +77,15 @@ class Handler(BaseHTTPRequestHandler):
             body = table(range((page - 1) * 2, page * 2), pager(page, 7))
             if page == 5 and "broken" in query.get("m", [""])[0]:
                 status = 500
+        elif path == "/two":  # Eight codes on every page; only the programs are paged.
+            page = int(query.get("trang", ["1"])[0])
+            codes = "".join(f"<tr><td>C{i}<td>{i}" for i in range(8))
+            programs = "".join(f"<tr><td>P{i}<td>open" for i in range(page * 4 - 4, page * 4))
+            body = (
+                f"<table><tr><th>Code<th>Used{codes}</table>"
+                f"<table><tr><th>Program<th>State{programs}</table>"
+                + "".join(f'<a href="/two?trang={n}">{n}</a>' for n in range(1, 4))
+            )
         elif path == "/api":
             offset = int(query.get("offset", ["0"])[0])
             kind = "application/json"
@@ -144,6 +153,16 @@ class RowsTest(TestCase):
         self.assertEqual(len(rows), 6)
         self.assertIn("INCOMPLETE", output)
         self.assertIn("INCOMPLETE", self.rows("/missing")[1])
+
+    def test_a_table_repeated_on_every_page_counts_once(self):
+        rows, output = self.rows("/two")
+        self.assertEqual([r["Program"] for r in rows], [f"P{i}" for i in range(12)])
+        self.assertIn("another table here has 8 rows (Code, Used): web_rows(url, column='Code')", output)
+        with patch("sys.stdout", new_callable=io.StringIO):
+            codes = self.web_pages.rows(self.site + "/two", column="Code")
+            none = self.web_pages.rows(self.site + "/two", column="Missing")
+        self.assertEqual([r["Used"] for r in codes], [str(i) for i in range(8)])
+        self.assertEqual(none, [])
 
     def test_json_list_follows_next_offset(self):
         rows, output = self.rows("/api")
