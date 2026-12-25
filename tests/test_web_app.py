@@ -175,7 +175,7 @@ class AppTest(TestCase):
         self.assertEqual(
             app["read"],
             ["/api/v1/files/{name}", "/api/v1/things", "/api/v1/me", "/api/v1/things/{enc}",
-             "/api/v1/gone", "/api/v1/export"],
+             "/api/v1/export"],
         )
         self.assertEqual(
             app["send"],

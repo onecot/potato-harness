@@ -809,7 +809,9 @@ class Potato(BaseAgent):
                     gate = AuditGate(instruction, environment, auditor, output_paths(instruction))
                 if prefetch:
                     started = monotonic()
-                    text, found = await read_inputs(instruction, environment, reader, origins)
+                    text, found = await read_inputs(
+                        instruction, environment, reader, origins, web_post
+                    )
                     overhead += monotonic() - started
                     trajectory.steps.append(
                         Step(
@@ -1057,6 +1059,7 @@ class Potato(BaseAgent):
                             web_origins=origins,
                             web_batch=self.options.web_batch,
                             web_python=web_python,
+                            web_post=web_post,
                             pdf_render=self.options.pdf_render,
                             declared_outputs=copy_paths if copy_files_enabled else None,
                             declared_inputs=copy_inputs,

@@ -53,12 +53,25 @@ APP_SECONDS = 10
 APP_CHARS = 12_000
 APP_NOTE = (
     "This page is built by JavaScript from a JSON API. Read data with "
-    'web_pages(api_url)[0]["json"]. Before the first POST call web_code("<path part>") to see '
-    "the exact body field names, then send with web_post(url, {...}, json=True). Send values as "
-    "strings like the page's own inputs do unless the code converts them. Read the record back."
+    'web_pages(api_url)[0]["json"]. Send values as strings like the page\'s own inputs do unless '
+    "the code converts them. Read a changed record back. Before the first POST call "
+    'web_code("<path part>") to see the exact body field names,'
 )
 SKIP_READS = re.compile(r"logout|sign.?out|dang-xuat|delete|remove|export", re.IGNORECASE)
 RECORD_KEYS = ("items", "data", "results", "records", "rows")
+APP_SEND_POST = "then send with web_post(url, {...}, json=True)."
+APP_SEND_OTHER = (
+    "then send changes the way the system prompt describes (the web_submit tool with json=true "
+    "if it is listed, else your own request in run_python)."
+)
+# The site map read once before the first model call.
+MAP_SECTIONS = 8
+MAP_SECONDS = 12
+MAP_CHARS = 9000
+ARROWS = re.compile(r"[\d\s←→«»‹›<>.…|-]*")
+NEXT_LINK = re.compile(
+    r"\d+|(?:next|sau|tiếp|trang sau)?\s*[→»›>]+|next|tiếp theo|trang sau", re.IGNORECASE
+)
 BUTTON_TYPES = ("submit", "button", "reset", "image")
 # Tags that may split a word. All others keep neighbouring labels and values apart.
 WORD_TAGS = ("b", "strong", "i", "em", "u", "s", "mark", "font", "sub", "sup", "wbr")
@@ -137,6 +150,7 @@ class Page(HTMLParser):
         self.inside_title = False
         self.hidden = None
         self.links = []
+        self.cell_links = []  # Per link: the table whose data cell holds it, or None.
         self.link = None
         self.forms = []
         self.form = None
@@ -172,6 +186,10 @@ class Page(HTMLParser):
         elif tag == "a" and "href" in attrs:
             self.handle_endtag("a")
             self.link = {"href": attrs["href"], "parts": []}
+            self.link_table = None
+            if self.stack and self.stack[-1][2] and self.stack[-1][2][-1][0] == "td":
+                table = self.stack[-1][0]
+                self.link_table = next(i for i, item in enumerate(self.tables) if item is table)
         elif tag == "form":
             self.form = {
                 "action": attrs.get("action", ""),
@@ -259,6 +277,7 @@ class Page(HTMLParser):
             self.links.append(
                 {"text": clean(self.link["parts"]), "href": self.link["href"]}
             )
+            self.cell_links.append(self.link_table)
             self.link = None
         elif tag in ("option", "select", "form"):
             if self.option is not None and self.select is not None:
@@ -702,6 +721,7 @@ def _describe(url: str, value, app: dict) -> None:
     first = records[0] if records else {}
     app["lists"].append(
         {
+            "first": first,  # Removed once its record has been read.
             "url": url,
             "total": total,
             "keys": list(first)[:30] if isinstance(first, dict) else [],
@@ -719,6 +739,8 @@ def _fit_app(app: dict) -> dict:
     for limit in (100, 0):
         for item in app["lists"] if big() else []:
             item["sample"] = item["sample"][:limit]
+            if "record" in item:
+                item["record"] = item["record"][: 2 * limit]
     for item in app["lists"] if big() else []:
         item["keys"] = item["keys"][:8]
     for url, value in list(app["data"].items()) if big() else []:
@@ -731,6 +753,16 @@ def _fit_app(app: dict) -> dict:
     return app
 
 
+def _record_id(first) -> str | None:
+    if not isinstance(first, dict) or not first:
+        return None
+    for key in ("id", "code", next(iter(first))):
+        value = first.get(key)
+        if isinstance(value, (str, int)) and str(value):
+            return quote(str(value), safe="")
+    return None
+
+
 def discover_app(
     url: str,
     data: bytes,
@@ -738,6 +770,7 @@ def discover_app(
     allowed: set[tuple[str, str, int]],
     cookie: str,
     deadline: float | None = None,
+    post: bool = True,
 ) -> dict | None:
     """For an almost empty page: save its own scripts and read the API they name."""
     if (
@@ -776,25 +809,58 @@ def discover_app(
     base = "{0.scheme}://{0.netloc}".format(urlsplit(url))
     read, send = list(dict.fromkeys(read)), list(dict.fromkeys(send))
     app = {
-        "note": APP_NOTE,
+        "note": APP_NOTE + " " + (APP_SEND_POST if post else APP_SEND_OTHER),
         "scripts": scripts,
         "lists": [],
         "data": {},
-        "read": read[:60],
-        "send": [f"POST {path}" for path in send[:60]],
     }
     plain = [path for path in read if "{" not in path and not SKIP_READS.search(path)]
-    for path in plain[:APP_READS]:
-        if monotonic() >= deadline:
-            break
+    missing = []
+
+    def get(path: str):
+        """The JSON answer of one API path, or None."""
         try:
             target = resolve_url(url, base + path)
             final, headers, content = fetch(target, allowed, cookie, deadline=deadline)
             if is_json_type(media_type_of(final, headers)):
-                value = json.loads(content.decode("utf-8-sig"))
-                _describe(target, redact_value(value, cookie), app)
+                return target, redact_value(json.loads(content.decode("utf-8-sig")), cookie)
+        except WebReadError as exc:
+            if re.match(r"HTTP [45]", str(exc)):
+                missing.append(path)
         except (OSError, http.client.HTTPException, LookupError, ValueError, RecursionError):
+            pass
+        return None
+
+    requests = 0
+    for path in plain[:APP_READS]:
+        if monotonic() >= deadline:
+            break
+        requests += 1
+        if answer := get(path):
+            _describe(*answer, app)
+
+    def active(path: str) -> bool:
+        # A module that answered with an error is switched off, with everything below it.
+        return not any(path == gone or path.startswith((gone + "/", gone + "?")) for gone in missing)
+
+    read, send = list(filter(active, read)), list(filter(active, send))
+    for item in app["lists"]:
+        first = item.pop("first")
+        key = _record_id(first)
+        path = item["url"][len(base) :]
+        template = re.compile(re.escape(path) + r"/\{[^{}/]*\}")
+        if (
+            key is None
+            or requests >= APP_READS
+            or monotonic() >= deadline
+            or not any(template.fullmatch(entry) for entry in read)
+        ):
             continue
+        requests += 1
+        if answer := get(f"{path}/{key}"):
+            item["record"] = _dump(answer[1])[:500]
+    app["read"] = read[:60]
+    app["send"] = [f"POST {path}" for path in send[:60]]
     return _fit_app(app)
 
 
@@ -826,6 +892,171 @@ def code_search(directory: str = APP_DIR):
     return web_code
 
 
+def _lines(parts: list[str]) -> list[str]:
+    return list(filter(None, (clean([line]) for line in "".join(parts).splitlines())))
+
+
+def _short_forms(forms: list[dict]) -> list[dict]:
+    result = []
+    for form in forms:
+        fields, inputs = [], []
+        for field in form["fields"]:
+            kind, name = field["type"].lower(), field["name"]
+            if kind not in BUTTON_TYPES:
+                inputs.append(kind)
+            if kind == "hidden":
+                fields.append(f"{name}={field.get('value', '')[:40]}")
+            elif "options" in field:
+                values = [option["value"][:30] for option in field["options"][:8]]
+                fields.append(f"{name}={'|'.join(values)}")
+            else:
+                fields.append(name)
+        if form["method"] == "GET" and inputs in (["text"], ["search"]):
+            continue
+        if len(fields) > 12:
+            fields[12:] = [f"... {len(fields) - 12} more"]
+        result.append({"method": form["method"], "action": form["action"], "fields": fields})
+    return result[:4]
+
+
+def _fit_map(sections: list[dict]) -> list[dict]:
+    """Keep the map below MAP_CHARS. Samples go first, whole sections last."""
+
+    def big() -> bool:
+        return len(_dump(sections)) >= MAP_CHARS
+
+    records = [section["record"] for section in sections if "record" in section]
+    for limit in (30, 0):
+        if not big():
+            return sections
+        for section in sections:
+            section["sample"] = [cell[:limit] for cell in section["sample"]] if limit else []
+        for record in records:
+            for table in record["tables"]:
+                table["row"] = [cell[:limit] for cell in table["row"]] if limit else []
+            record["details"] = {k: v[: limit or 20] for k, v in record["details"].items()}
+    for section in sections if big() else []:
+        section["text"] = section["text"][:80]
+    for part in ("links", "tables", "forms", "details"):
+        for record in records if big() else []:
+            record.pop(part, None)
+    while big() and sections:
+        sections.pop()
+    return sections
+
+
+def map_site(url: str, allowed: set[tuple[str, str, int]], cookie: str) -> dict:
+    """Each module list of an HTML site with one sample record. Failures leave parts out."""
+    deadline = monotonic() + MAP_SECONDS
+
+    def read(target: str):
+        try:
+            final, headers, data = fetch(target, allowed, cookie, deadline=deadline)
+            page = parse_html(final, headers, data, media_type_of(final, headers))
+            if page is None:
+                return None
+            snapshot = json.loads(redact(page.snapshot(final), cookie))
+            plain = [redact_value(line, cookie) for line in _lines(page.plain)]
+            return snapshot, plain, page.cell_links
+        except (OSError, http.client.HTTPException, LookupError, ValueError, RecursionError):
+            return None
+
+    def usable(link: str) -> bool:
+        try:
+            return origin(link) == origin(url) and not SKIP_READS.search(link)
+        except ValueError:
+            return False
+
+    entry = read(url)
+    if entry is None:
+        return {"sections": []}
+    home, home_plain, home_cells = entry
+    targets = []
+    for link, cell in zip(home["links"], home_cells):
+        target = urldefrag(link["url"]).url
+        if (
+            cell is None
+            and not ARROWS.fullmatch(link["text"])
+            and usable(target)
+            and target not in (urldefrag(url).url, home["url"])
+            and target not in targets
+        ):
+            targets.append(target)
+    pages = [(home["url"], entry)] if home["tables"] else []
+    pages += [(target, None) for target in targets[:MAP_SECTIONS]]
+    sections, seen = [], []
+    for target, found in pages:
+        if monotonic() >= deadline:
+            break
+        found = found or read(target)
+        if found is None:
+            continue
+        page, plain, cells = found
+        table = page["tables"][0] if page["tables"] else {"headers": [], "rows": []}
+        identity = (page["title"], table)
+        if identity in seen:
+            continue
+        seen.append(identity)
+        common = 0
+        if target != home["url"]:
+            while common < min(len(plain), len(home_plain)) and plain[common] == home_plain[common]:
+                common += 1
+        more = next(
+            (
+                link["url"]
+                for link, cell in zip(page["links"], cells)
+                if cell is None
+                and (target == home["url"] or link not in home["links"])  # Not navigation.
+                and NEXT_LINK.fullmatch(link["text"])
+                and urldefrag(link["url"]).url != target
+            ),
+            None,
+        )
+        section = {
+            "url": target,
+            "title": page["title"][:120],
+            "text": " | ".join(plain[common:])[:250],
+            "headers": [cell[:60] for cell in table["headers"][:18]],
+            "rows": len(table["rows"]),
+            "sample": [cell[:80] for cell in table["rows"][0][:18]] if table["rows"] else [],
+            **({"more": more} if more else {}),
+            "forms": _short_forms(page["forms"]),
+        }
+        sections.append(section)
+        first = next(
+            (
+                link["url"]
+                for link, cell in zip(page["links"], cells)
+                if cell == 0 and usable(link["url"])
+            ),
+            None,
+        )
+        record = read(first) if first and monotonic() < deadline else None
+        if record is None:
+            continue
+        detail = record[0]
+        known = {link["url"] for link in page["links"] + home["links"]}
+        section["record"] = {
+            "url": first,
+            "title": detail["title"][:120],
+            "details": {k[:60]: v[:80] for k, v in list(detail["details"].items())[:30]},
+            "tables": [
+                {
+                    "headers": [cell[:60] for cell in item["headers"][:18]],
+                    "row": [cell[:80] for cell in item["rows"][0][:18]] if item["rows"] else [],
+                }
+                for item in detail["tables"][:3]
+            ],
+            "forms": _short_forms(detail["forms"]),
+            "links": [
+                {"text": link["text"][:60], "url": link["url"]}
+                for link in detail["links"]
+                if link["url"] not in known
+            ][:5],
+        }
+    return {"sections": _fit_map(sections)}
+
+
 def _read_web(
     url: str,
     allowed: set[tuple[str, str, int]],
@@ -835,6 +1066,7 @@ def _read_web(
     deadline: float | None = None,
     text_chars: int = 900,
     rich: bool = False,
+    post: bool = True,
 ) -> tuple[dict, int]:
     if max_bytes == MAX_BYTES and deadline is None:
         url, headers, data = fetch(url, allowed, cookie)
@@ -854,7 +1086,7 @@ def _read_web(
             **preview(snapshot, text_chars),
         }
         if rich:
-            app = discover_app(url, data, snapshot, allowed, cookie, deadline)
+            app = discover_app(url, data, snapshot, allowed, cookie, deadline, post)
             if app is not None:
                 payload["app"] = app
         return payload, len(data)
@@ -900,8 +1132,9 @@ def read_web(
     *,
     text_chars: int = 900,
     rich: bool = False,
+    post: bool = True,
 ) -> dict:
-    result = _read_web(url, allowed, cookie, text_chars=text_chars, rich=rich)[0]
+    result = _read_web(url, allowed, cookie, text_chars=text_chars, rich=rich, post=post)[0]
     if result["kind"] == "json":
         result["usage"] = JSON_USAGE
         dumped = _dump(result["json"])
@@ -1028,7 +1261,7 @@ def _plain_text(path: Path) -> dict:
         return {}
 
 
-def page_reader(allowed: list, session_path: str = SESSION_PATH):
+def page_reader(allowed: list, session_path: str = SESSION_PATH, post: bool = True):
     """Build the web_pages function that is predefined in run_python."""
     origins = {tuple(item) for item in allowed}
 
@@ -1076,6 +1309,7 @@ def page_reader(allowed: list, session_path: str = SESSION_PATH):
                     max_bytes=min(MAX_BYTES, remaining),
                     deadline=deadline,
                     rich=True,
+                    post=post,
                 )
                 total_bytes += size
                 if payload["kind"] == "html":
@@ -1379,6 +1613,7 @@ def read_batch(
     *,
     budget_sec: float = BATCH_SECONDS,
     full_pages: bool = False,
+    post: bool = True,
 ) -> dict:
     items = _batch_urls(urls, file_path)
     deadline = monotonic() + max(0.1, budget_sec)
@@ -1416,6 +1651,7 @@ def read_batch(
                 max_bytes=min(MAX_BYTES, remaining),
                 deadline=deadline,
                 rich=full_pages,
+                post=post,
             )
             total_bytes += size
             entry: dict = {"index": index, "ok": True}
@@ -1676,6 +1912,12 @@ def main():
             if "json" in result and len(_dump(result["json"])) > SUBMIT_TEXT_CHARS:
                 dumped = _dump(result.pop("json"))
                 result.update(preview=dumped[:SUBMIT_TEXT_CHARS], chars=len(dumped))
+        elif sys.argv[1] == "--map":
+            allowed = {tuple(item) for item in json.loads(sys.argv[3])}
+            cookie = Path(SESSION_PATH).read_text(encoding="utf-8").strip()
+            if not cookie or any(ord(char) < 32 for char in cookie):
+                cookie = ""
+            result = map_site(sys.argv[2], allowed, cookie) if cookie else {"sections": []}
         elif sys.argv[1] == "--batch":
             payload = json.loads(sys.argv[2])
             allowed = {tuple(item) for item in json.loads(sys.argv[3])}
@@ -1696,6 +1938,7 @@ def main():
                 cookie,
                 budget_sec=float(sys.argv[4]),
                 full_pages=bool(payload.get("pages")),
+                post=payload.get("post", True),
             )
         else:
             target = sys.argv[1]
@@ -1710,9 +1953,12 @@ def main():
                     )
                 )
                 return
-            session = sys.argv[3:] == ["--pages"]
+            session = "--pages" in sys.argv[3:]
             text_chars = PAGE_TEXT_CHARS if session else 900
-            result = read_web(target, allowed, cookie, text_chars=text_chars, rich=session)
+            result = read_web(
+                target, allowed, cookie, text_chars=text_chars, rich=session,
+                post="--no-post" not in sys.argv[3:],
+            )
             if session and (result.get("table_count") or result.get("link_count")):
                 result["usage"] = PAGE_USAGE
     except WebReadError as exc:

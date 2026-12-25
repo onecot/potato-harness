@@ -200,7 +200,8 @@ def page_setup(
     # A module object keeps the reader's names out of the session and skips its main().
     origins = [list(item) for item in allowed]
     names = "web_pages, web_code, web_post" if post else "web_pages, web_code"
-    loaded = f"module.page_reader({origins!r}), module.code_search()"
+    reader = f"{origins!r}" if post else f"{origins!r}, post=False"
+    loaded = f"module.page_reader({reader}), module.code_search()"
     if post:
         loaded += f", module.post_sender({origins!r})"
     return f"""def _load():
@@ -231,6 +232,7 @@ async def _single_web_get(
     environment: BaseEnvironment,
     timeout_sec: int,
     web_python: bool = False,
+    web_post: bool = True,
 ) -> dict:
     try:
         if len(url) > 4096 or origin(url) not in allowed:
@@ -238,6 +240,8 @@ async def _single_web_get(
     except ValueError:
         return {"error": "Use an absolute HTTP(S) URL without credentials."}
     extra = ["--pages"] if web_python else []
+    if web_python and not web_post:
+        extra.append("--no-post")
     command = shlex.join(
         ["python3", "-I", "-c", SCRIPT, url, json.dumps(allowed), *extra]
     )
@@ -262,13 +266,18 @@ async def web_get(
     file: str | None = None,
     web_batch: bool = True,
     web_python: bool = False,
+    web_post: bool = True,
 ) -> dict:
     if not web_batch:
         if file is not None or not isinstance(url, str):
             return {"error": "Batch web_get is disabled. Provide one absolute URL."}
-        return await _single_web_get(url, allowed, environment, timeout_sec, web_python)
+        return await _single_web_get(
+            url, allowed, environment, timeout_sec, web_python, web_post
+        )
     if file is None and isinstance(url, str):
-        return await _single_web_get(url, allowed, environment, timeout_sec, web_python)
+        return await _single_web_get(
+            url, allowed, environment, timeout_sec, web_python, web_post
+        )
 
     if url is None:
         urls: list[str] = []
@@ -300,6 +309,8 @@ async def web_get(
     request = {"urls": urls, "file": file}
     if web_python:
         request["pages"] = True
+        if not web_post:
+            request["post"] = False
     payload = json.dumps(request, ensure_ascii=False)
     command = shlex.join(
         [
@@ -325,6 +336,24 @@ async def web_get(
     return {
         "error": "The batch could not be read. Check the URLs and try again if needed."
     }
+
+
+async def map_site(
+    url: str,
+    allowed: tuple[tuple[str, str, int], ...],
+    environment: BaseEnvironment,
+    timeout_sec: int = 20,
+) -> list[dict]:
+    """Module lists and sample records of an HTML site; empty when unavailable."""
+    command = shlex.join(["python3", "-I", "-c", SCRIPT, "--map", url, json.dumps(allowed)])
+    try:
+        result = await environment.exec(command, timeout_sec=timeout_sec)
+        data = json.loads(result.stdout or "")
+        if result.return_code == 0:
+            return data["sections"]
+    except Exception:  # The map is optional help.
+        pass
+    return []
 
 
 async def web_submit(
