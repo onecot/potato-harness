@@ -3,6 +3,8 @@
 import asyncio
 import os
 import tempfile
+import threading
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock
@@ -10,6 +12,7 @@ from unittest.mock import AsyncMock
 from harbor.environments.base import ExecResult
 from potato.python_session import PythonSession
 from potato.web import page_setup
+from test_web import FormHandler
 
 
 @skipUnless(os.name == "posix", "The task interpreter uses Unix sockets")
@@ -55,6 +58,30 @@ class PythonSessionTest(IsolatedAsyncioTestCase):
             self.assertNotIn("secretvalue123", result.stdout + result.stderr)
             self.assertEqual(session.names, ["web_pages"])
             await session.close()
+
+    async def test_web_post_is_not_sent_again_after_a_restart(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FormHandler)
+        server.requests, server.cookies = [], []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        cookie = Path(self.tmp) / "session"
+        cookie.write_text("session=secretvalue123", encoding="utf-8")
+        setup = page_setup((("http", "127.0.0.1", server.server_port),), post=True)
+        setup = setup.replace("/app/.session", str(cookie)).replace(
+            "/tmp/potato-posts.jsonl", str(Path(self.tmp) / "posts.jsonl")
+        )
+        session = PythonSession(self.env, setup=setup)
+        self.addAsyncCleanup(session.close)
+        code = (
+            f"r = web_post('http://127.0.0.1:{server.server_port}/ok', {{'id': 1}})\n"
+            "print(r['http_status'], r.get('already_sent', False))"
+        )
+        for expected in ("200 False", "200 True"):
+            result = await session.run(code, 10)
+            self.assertEqual(result.stdout.strip(), expected, result.stderr)
+            await session.close()
+        self.assertEqual(len(server.requests), 1)
 
     async def test_imports_functions_and_mutations_survive_exceptions(self):
         result = await self.session.run(

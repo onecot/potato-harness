@@ -1,12 +1,15 @@
 """Standard-library HTTP reader executed inside a Track 2 task container."""
 
+import hashlib
 import http.client
 import json
 import mimetypes
+import os
 import re
 import signal
 import sys
 import tempfile
+import threading
 import unicodedata
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
@@ -27,6 +30,10 @@ PAGE_TEXT_CHARS = 3000  # One page, when the web_python option is on.
 BATCH_TEXT_CHARS = 6000  # All inline texts of one batch together.
 MAX_SESSION_URLS = 200
 SESSION_SECONDS = 40
+POST_LOG = "/tmp/potato-posts.jsonl"  # One container per trial. Never holds the cookie.
+POST_LOG_READ_BYTES = 200_000
+BUTTON_TYPES = ("submit", "button", "reset", "image")
+CANCEL_WORDS = re.compile(r"cancel|back|hủy|huỷ|quay lại", re.IGNORECASE)
 FILE_TYPES = {
     "application/pdf": ".pdf",
     "image/png": ".png",
@@ -657,6 +664,231 @@ def page_reader(allowed: list, session_path: str = SESSION_PATH):
     return web_pages
 
 
+def _post_key(url: str, fields: dict) -> str:
+    request = resolve_url(url, url) + "\n" + urlencode(form_pairs(fields))
+    return hashlib.sha256(request.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _append_log(path: str, record: dict, cookie: str) -> None:
+    line = redact(record, cookie) + "\n"
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(descriptor, "ab") as handle:
+        handle.write(line.encode("utf-8", errors="replace"))
+
+
+def _log_records(data: bytes):
+    for line in data.split(b"\n"):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue  # A killed process may leave a partial line.
+        if isinstance(record, dict):
+            yield record
+
+
+def logged_submit(
+    url: str,
+    fields: dict,
+    method: str,
+    allowed: set[tuple[str, str, int]],
+    cookie: str,
+    *,
+    by: str,
+    log_path: str = POST_LOG,
+) -> dict:
+    """submit_web with an "attempt" line before sending and a "result" line after."""
+    record = {"by": by, "key": _post_key(url, fields), "url": url, "fields": fields}
+    logged = True
+    try:
+        _append_log(log_path, {"event": "attempt", **record}, cookie)
+    except OSError:
+        # Without the log web_post cannot promise a single send. web_submit still can.
+        if by == "web_post":
+            return {"url": url, "error": "Not sent: the request log cannot be written."}
+        logged = False
+    result = submit_web(url, fields, method, allowed, cookie)
+    if logged:
+        try:
+            _append_log(log_path, {"event": "result", **record, "result": result}, cookie)
+        except OSError:
+            pass  # The attempt line alone already means "unknown".
+    return result
+
+
+def _previous_result(url: str, key: str, log_path: str) -> dict | None:
+    """What an identical earlier request means now. None allows sending."""
+    try:
+        data = Path(log_path).read_bytes()
+    except FileNotFoundError:
+        return None
+    last = None
+    for record in _log_records(data):
+        if record.get("key") == key:
+            last = record
+    if last is None:
+        return None
+    result = last.get("result") or {}
+    status = result.get("http_status")
+    if isinstance(status, int):
+        return None if status >= 400 else {**result, "already_sent": True}
+    return {
+        **unknown_outcome(url, "No answer to an earlier identical request."),
+        "note": "Check the current state with web_pages. repeat=True sends it again.",
+        "already_sent": True,
+    }
+
+
+def _form_values(form: dict) -> dict | None:
+    """What a browser would send for this form, or None if input is still needed."""
+    if len(form["fields"]) >= 100:  # compact_forms may have cut some off.
+        return None
+    pairs, buttons, radios, chosen = [], [], set(), set()
+    for field in form["fields"]:
+        kind, name = field["type"].lower(), field["name"]
+        value = field.get("value", "")
+        if field.get("truncated") or kind in ("file", "password"):
+            return None
+        if kind == "hidden":
+            pairs.append((name, value))
+        elif kind in BUTTON_TYPES:
+            if kind == "submit" and not CANCEL_WORDS.search(f"{name} {value}"):
+                buttons.append((name, value))
+        elif kind == "radio":
+            radios.add(name)
+            if field.get("checked"):
+                chosen.add(name)
+                pairs.append((name, value or "on"))
+        elif kind == "checkbox":
+            if not field.get("checked"):
+                return None
+            pairs.append((name, value or "on"))
+        else:
+            if "options" in field:
+                selected = [o["value"] for o in field["options"] if o["selected"]]
+                value = selected[-1] if selected else ""
+            if not value:
+                return None
+            pairs.append((name, value))
+    # With several buttons the choice between them belongs to the caller.
+    if radios - chosen or len(buttons) > 1:
+        return None
+    values: dict[str, list[str]] = {}
+    for name, value in pairs + buttons:
+        if "[redacted]" in value:
+            return None
+        values.setdefault(name, []).append(value)
+    return {name: item[0] if len(item) == 1 else item for name, item in values.items()}
+
+
+def confirm_request(result: dict) -> dict | None:
+    actions = result.get("confirm_actions") or []
+    if not result.get("needs_confirmation") or len(actions) != 1:
+        return None
+    forms = [
+        form
+        for form in result.get("forms", [])
+        if form["action"] == actions[0] and form["method"] == "POST"
+    ]
+    fields = _form_values(forms[0]) if len(forms) == 1 else None
+    return None if fields is None else {"url": actions[0], "fields": fields}
+
+
+def post_sender(
+    allowed: list, session_path: str = SESSION_PATH, log_path: str = POST_LOG
+):
+    """Build the web_post function that is predefined in run_python."""
+    origins = {tuple(item) for item in allowed}
+    lock = threading.Lock()
+
+    def send(url, fields, repeat):
+        try:
+            if not isinstance(url, str) or len(url) > 4096 or origin(url) not in origins:
+                return {"error": "Not sent: use an absolute URL on an origin named in the task."}
+        except ValueError:
+            return {"error": "Not sent: use an absolute HTTP(S) URL without credentials."}
+        if not isinstance(fields, dict) or not all(
+            isinstance(name, str)
+            and all(
+                isinstance(item, (str, int, float))
+                for item in (value if isinstance(value, list) else [value])
+            )
+            for name, value in fields.items()
+        ):
+            return {"error": "Not sent: fields must map names to values or lists of values."}
+        if len(urlencode(form_pairs(fields))) > MAX_SUBMIT_BYTES:
+            return {"error": "Not sent: form data exceeds 64 KiB."}
+        try:
+            cookie = Path(session_path).read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            cookie = ""
+        if not cookie or any(ord(char) < 32 for char in cookie):
+            return {"error": "Not sent: the task session cookie is missing or invalid."}
+        if not repeat:
+            previous = _previous_result(url, _post_key(url, fields), log_path)
+            if previous is not None:
+                return previous
+        if hasattr(signal, "getitimer"):
+            left = signal.getitimer(signal.ITIMER_REAL)[0]
+            if left and left < 3:
+                return {"error": "Not sent: run_python time is almost over. Call again."}
+        return logged_submit(
+            url, fields, "POST", origins, cookie, by="web_post", log_path=log_path
+        )
+
+    def web_post(url, fields, repeat=False) -> dict:
+        with lock:  # Threads must not send the same request side by side.
+            result = send(url, fields, repeat)
+        return {**result, "confirm": confirm_request(result)}
+
+    return web_post
+
+
+def read_posts(offset: int, log_path: str = POST_LOG) -> dict:
+    """New web_post results, reduced to what confirmation tracking needs."""
+    try:
+        with open(log_path, "rb") as handle:
+            handle.seek(offset)
+            data = handle.read()
+    except FileNotFoundError:
+        data = b""
+    posts, size = [], 0
+    for line in data.splitlines(keepends=True):
+        if not line.endswith(b"\n"):
+            break
+        for record in _log_records(line):
+            if record.get("event") != "result" or record.get("by") != "web_post":
+                continue
+            result = record["result"]
+            actions = result.get("confirm_actions", [])
+            post = {
+                "url": record["url"],
+                "fields": record["fields"],
+                "result": {
+                    "http_status": result.get("http_status"),
+                    "needs_confirmation": result.get("needs_confirmation", False),
+                    "confirm_actions": actions,
+                    "forms": [
+                        {
+                            "action": form["action"],
+                            "fields": [
+                                field
+                                for field in form["fields"]
+                                if field["type"].lower() == "hidden"
+                            ],
+                        }
+                        for form in result.get("forms", [])
+                        if form["action"] in actions
+                    ],
+                },
+            }
+            size += len(json.dumps(post))
+            if posts and size > POST_LOG_READ_BYTES:
+                return {"offset": offset, "posts": posts}
+            posts.append(post)
+        offset += len(line)
+    return {"offset": offset, "posts": posts}
+
+
 def read_batch(
     urls: list[str] | None,
     file_path: str | None,
@@ -903,7 +1135,9 @@ def unknown_outcome(url: str, reason: str) -> dict:
 
 def main():
     try:
-        if sys.argv[1] == "--submit":
+        if sys.argv[1] == "--posts":
+            result = read_posts(int(sys.argv[2]))
+        elif sys.argv[1] == "--submit":
             request = json.loads(sys.argv[2])
             allowed = {tuple(item) for item in json.loads(sys.argv[3])}
             cookie = Path(SESSION_PATH).read_text(encoding="utf-8").strip()
@@ -914,9 +1148,11 @@ def main():
                     )
                 )
                 return
-            result = submit_web(
-                request["url"], request["fields"], request["method"], allowed, cookie
-            )
+            args = (request["url"], request["fields"], request["method"], allowed, cookie)
+            if sys.argv[4:] == ["--log"] and request["method"] == "POST":
+                result = logged_submit(*args, by="web_submit")
+            else:
+                result = submit_web(*args)
         elif sys.argv[1] == "--batch":
             payload = json.loads(sys.argv[2])
             allowed = {tuple(item) for item in json.loads(sys.argv[3])}

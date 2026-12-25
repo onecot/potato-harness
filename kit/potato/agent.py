@@ -56,9 +56,11 @@ from .verify import (
 )
 from .vision import VISION_MODEL, DocumentVision, rate_limit_delay
 from .web import (
+    compact_posts,
     confirmation_issues,
     html_parsing_hint,
     page_setup,
+    read_web_posts,
     track_confirmations,
     web_origins,
 )
@@ -126,6 +128,15 @@ session cookie and returns one dict per URL: url, title, text, tables ([{headers
 attachments have file_path; failures have error. When a task needs many records, select them in code
 from the list page, build their URLs in code and process them in the same call. Never type lists of IDs
 by hand. Keep the pages in a variable. Use web_submit for changes.
+"""
+
+WEB_POST_PROMPT = """
+For changes, web_post(url, fields) is defined there too. It sends one form like web_submit and returns
+http_status, title, text, needs_confirmation and confirm. Make the first change with web_submit and read
+its confirmation and result pages. Then do the remaining changes in one loop with web_post: if
+r["needs_confirmation"], check r["text"], then send web_post(**r["confirm"]). Print each record's ID and
+final status, then read the changed records back with web_pages. An identical request is never sent
+twice, so a corrected loop can run again safely.
 """
 
 # With read_documents on, these sentences replace the ones about reading one file at a time.
@@ -527,6 +538,7 @@ class Potato(BaseAgent):
             else ()
         )
         web_python = self.options.web_python and bool(origins)
+        web_post = web_python and self.options.web_submit
         progress_checkpoints = self.options.progress_checkpoints
         paths = (
             output_paths(
@@ -579,7 +591,11 @@ class Potato(BaseAgent):
         elif origins:
             prompt += WEB_PROMPT
             prompt += WEB_SUBMIT_PROMPT if self.options.web_submit else WEB_SCRIPT_PROMPT
-            if web_python:
+            if web_post:
+                prompt += WEB_PYTHON_PROMPT.replace(
+                    " Use web_submit for changes.\n", WEB_POST_PROMPT
+                )
+            elif web_python:
                 prompt += WEB_PYTHON_PROMPT
             elif self.options.web_batch:
                 prompt += WEB_BATCH_PROMPT
@@ -688,6 +704,7 @@ class Potato(BaseAgent):
         form_views: tuple[int, ...] = ()
         verify_blocks = 0
         unconfirmed: list[dict] = []
+        posted, post_offset = False, 0  # web_post calls made inside run_python.
         rules: dict[str, str] = {}
         rules_reviewed = False
         html_hinted = False
@@ -698,7 +715,7 @@ class Potato(BaseAgent):
         latest_output_snapshot: list[dict] | None = None
         post_check_prompt_key = None
         deadline = monotonic() + TIME_BUDGET
-        python = PythonSession(environment, setup=page_setup(origins) if web_python else None)
+        python = PythonSession(environment, setup=page_setup(origins, post=web_post) if web_python else None)
 
         try:
             async with AsyncOpenAI(
@@ -865,7 +882,7 @@ class Potato(BaseAgent):
                                     instruction, environment, min(10, remaining_timeout(deadline)),
                                     legacy=not (progress_checkpoints or self.options.post_write_verify),
                                 )
-                            issues = [*issues, *confirmation_issues(unconfirmed)]
+                            issues = [*issues, *confirmation_issues(unconfirmed, web_post=web_post)]
                         if issues:
                             verify_blocks += 1
                             step.extra["verify_blocked"] = issues
@@ -925,6 +942,20 @@ class Potato(BaseAgent):
                             remember_rules(rules, call.arguments, feedback)
                         if call.function_name == "web_submit" and origins:
                             track_confirmations(unconfirmed, call.arguments, json.loads(feedback))
+                        if web_post and call.function_name == "run_python":
+                            posted = posted or "web_post" in call.arguments["code"]
+                            if posted:
+                                posts, post_offset = await read_web_posts(
+                                    environment, post_offset, int(deadline - monotonic())
+                                )
+                                for post in posts:
+                                    track_confirmations(
+                                        unconfirmed,
+                                        {"url": post["url"], "fields": post["fields"], "method": "POST"},
+                                        post["result"],
+                                    )
+                                if posts:
+                                    step.extra["web_posts"] = compact_posts(posts)
                         if post_write_action:
                             remaining = max(0, int(deadline - monotonic()))
                             post_action_snapshot = (

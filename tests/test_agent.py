@@ -19,6 +19,7 @@ from potato.agent import (
     DELIVERY_PLAN_PROMPT,
     SYSTEM_PROMPT,
     WEB_BATCH_PROMPT,
+    WEB_POST_PROMPT,
     WEB_PROMPT,
     WEB_PYTHON_PROMPT,
     WEB_SUBMIT_PROMPT,
@@ -609,10 +610,71 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertTrue(on.agent.extra["web_python"])
         self.assertEqual(
             on.steps[0].message,
-            off.steps[0].message.replace(WEB_BATCH_PROMPT, WEB_PYTHON_PROMPT),
+            off.steps[0].message.replace(
+                WEB_BATCH_PROMPT,
+                WEB_PYTHON_PROMPT.replace(" Use web_submit for changes.\n", WEB_POST_PROMPT),
+            ),
         )
+        self.assertIn("web_post", on_command[-1])
         self.assertEqual(len(on_command), len(off_command) + 1)
         self.assertIn("web_pages", on_command[-1])
+
+    async def test_web_post_changes_block_finish_until_confirmed(self):
+        site = "http://shop.local:8080"
+        self.agent.options = Potato.parse_options({"web_python": True})
+
+        def post(path, pending):
+            form = {"action": site + "/confirm",
+                    "fields": [{"name": "id", "type": "hidden", "value": "7"}]}
+            return {
+                "url": site + path,
+                "fields": {"id": "7"},
+                "result": {
+                    "http_status": 200, "needs_confirmation": pending,
+                    "confirm_actions": [form["action"]] if pending else [],
+                    "forms": [form] if pending else [],
+                },
+            }
+
+        def ran(value):
+            return ExecResult(return_code=0, stdout=json.dumps(value))
+
+        cell = ran([0, "", "", []])
+        self.env.exec.side_effect = [
+            cell, ran({"offset": 10, "posts": [post("/approve", True)]}),
+            cell, ExecResult(return_code=1),  # A failed read does not fail the turn.
+            cell, ran({"offset": 20, "posts": [post("/confirm", False)]}),
+            ExecResult(return_code=0),
+        ]
+
+        def run(code, call_id):
+            return reply(tool(json.dumps({"code": code, "plan": "p"}), "run_python", call_id))
+
+        self.create.side_effect = [
+            run("web_post(u, f)", "a"),
+            reply(tool("{}", "finish", "early")),
+            run("pass", "b"),
+            run("pass", "c"),
+            reply(tool("{}", "finish", "done")),
+        ]
+        await self.agent.run(f"Approve on {site} using /app/.session", self.env, self.context)
+        trace = self.read_trace()
+        extras = [step.extra or {} for step in trace.steps]
+        blocked = [e["verify_blocked"] for e in extras if "verify_blocked" in e]
+        self.assertIn("web_submit or web_post", blocked[0][0])
+        self.assertEqual(len(blocked), 1)
+        posts = [e["web_posts"] for e in extras if "web_posts" in e]
+        self.assertEqual([p[0]["needs_confirmation"] for p in posts], [True, False])
+        self.assertEqual(self.env.exec.await_args_list[3].args[0].split()[-1], "10")
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+
+    async def test_web_post_needs_web_submit(self):
+        self.agent.options = Potato.parse_options({"web_python": True, "web_submit": False})
+        self.create.return_value = reply(tool("{}", "finish"))
+        await self.agent.run(
+            "Read http://shop.local:8080 using /app/.session", self.env, self.context
+        )
+        self.assertNotIn("web_post", self.read_trace().steps[0].message)
 
     async def test_web_python_needs_a_web_origin(self):
         self.agent.options = Potato.parse_options({"web_python": True})

@@ -104,15 +104,22 @@ WEB_SUBMIT = {
 SCRIPT = Path(__file__).with_name("web_reader.py").read_text(encoding="utf-8")
 
 
-def page_setup(allowed: tuple[tuple[str, str, int], ...]) -> str:
-    """Source that predefines web_pages in the run_python interpreter."""
+def page_setup(
+    allowed: tuple[tuple[str, str, int], ...], *, post: bool = False
+) -> str:
+    """Source that predefines web_pages, and web_post if asked, in run_python."""
     # A module object keeps the reader's names out of the session and skips its main().
+    origins = [list(item) for item in allowed]
+    names = "web_pages, web_post" if post else "web_pages"
+    loaded = f"module.page_reader({origins!r})"
+    if post:
+        loaded += f", module.post_sender({origins!r})"
     return f"""def _load():
     import types
     module = types.ModuleType("potato_web_reader")
     exec(compile({SCRIPT!r}, "web_reader", "exec"), module.__dict__)
-    return module.page_reader({[list(item) for item in allowed]!r})
-web_pages = _load()
+    return {loaded}
+{names} = _load()
 del _load
 """
 
@@ -239,6 +246,7 @@ async def web_submit(
     timeout_sec: int,
     *,
     method: str = "POST",
+    log: bool = False,
 ) -> dict:
     """Run one form request in the container. A lost response is never retried."""
     try:
@@ -253,6 +261,7 @@ async def web_submit(
         return {"error": "Form data exceeds 64 KiB."}
     command = shlex.join(
         ["python3", "-I", "-c", SCRIPT, "--submit", payload, json.dumps(allowed)]
+        + (["--log"] if log else [])
     )
     try:
         result = await environment.exec(command, timeout_sec=min(timeout_sec, 30))
@@ -262,6 +271,38 @@ async def web_submit(
     except (ValueError, TimeoutError, RuntimeError):
         pass
     return {"source": "web_submit", **unknown_outcome(url, "No result.")}
+
+
+async def read_web_posts(
+    environment: BaseEnvironment, offset: int, timeout_sec: int
+) -> tuple[list[dict], int]:
+    """web_post results logged since offset. A failed read is retried next time."""
+    if timeout_sec < 1:
+        return [], offset
+    command = shlex.join(["python3", "-I", "-c", SCRIPT, "--posts", str(offset)])
+    try:
+        result = await environment.exec(command, timeout_sec=min(timeout_sec, 5))
+        data = json.loads(result.stdout or "")
+        if result.return_code == 0:
+            return data["posts"], data["offset"]
+    except Exception:  # Bookkeeping must never fail the turn.
+        pass
+    return [], offset
+
+
+def compact_posts(posts: list[dict]) -> list[dict]:
+    """What the trajectory keeps about each web_post."""
+    return [
+        {
+            "url": post["url"],
+            "fields": {
+                name: str(value)[:200] for name, value in list(post["fields"].items())[:20]
+            },
+            "http_status": post["result"]["http_status"],
+            "needs_confirmation": post["result"]["needs_confirmation"],
+        }
+        for post in posts[:50]
+    ]
 
 
 def html_parsing_hint(code: str) -> str:
@@ -306,9 +347,10 @@ def track_confirmations(pending: list[dict], arguments: dict, result: dict) -> N
         pending.append({"request": (url, sent), "forms": forms})
 
 
-def confirmation_issues(pending: list[dict]) -> list[str]:
+def confirmation_issues(pending: list[dict], *, web_post: bool = False) -> list[str]:
+    tool = "web_submit or web_post" if web_post else "web_submit"
     return [
-        f"web_submit to {item['request'][0]} is still waiting for confirmation, so the change "
+        f"{tool} to {item['request'][0]} is still waiting for confirmation, so the change "
         f"is not applied. Submit the confirmation form ({', '.join(item['forms'])}) and verify "
         "with web_get, or correct the report."
         for item in pending

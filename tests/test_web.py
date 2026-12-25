@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import shlex
 import tempfile
 import threading
@@ -20,8 +21,12 @@ from potato.web_reader import (
     MAX_BATCH_URLS,
     WebReadError,
     fetch,
+    confirm_request,
+    logged_submit,
     page_reader,
+    post_sender,
     read_batch,
+    read_posts,
     read_web,
     submit_web,
 )
@@ -590,6 +595,10 @@ class WebPythonWrapperTest(IsolatedAsyncioTestCase):
             await web_get([SITE + "/a"], ORIGINS, env, 10, web_python=enabled)
             args = shlex.split(env.exec.await_args.args[0])
             self.assertEqual("pages" in json.loads(args[5]), enabled)
+            await web_submit(SITE + "/a", {}, ORIGINS, env, 10, log=enabled)
+            args = shlex.split(env.exec.await_args.args[0])
+            self.assertEqual(args[-1] == "--log", enabled)
+        self.assertNotIn("post_sender(", page_setup(ORIGINS).split("return ")[-1])
         self.assertLess(len(shlex.quote(page_setup(ORIGINS))), 100_000)
 
 
@@ -638,6 +647,126 @@ class FormHandler(BaseHTTPRequestHandler):
             self.close_connection = True
         else:
             self.reply(200, "<title>Phiếu 7</title><p>Đã lưu</p>")
+
+
+class WebPostTest(TestCase):
+    cookie = "session=topsecret123"
+
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), FormHandler)
+        self.server.requests, self.server.cookies = [], []
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.allowed = [["http", "127.0.0.1", self.server.server_port]]
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        session = tmp / "session"
+        session.write_text(self.cookie, encoding="utf-8")
+        self.log = tmp / "posts.jsonl"
+        self.web_post = post_sender(self.allowed, str(session), str(self.log))
+
+    def post(self, path, fields, **options):
+        result = self.web_post(self.base + path, fields, **options)
+        self.assertNotIn("topsecret123", json.dumps(result))
+        if self.log.exists():
+            self.assertNotIn("topsecret123", self.log.read_text(encoding="utf-8"))
+        return result
+
+    def sent(self):
+        return [path for method, path, _ in self.server.requests if method == "POST"]
+
+    def test_confirm_completes_the_step_and_repeats_are_not_sent(self):
+        first = self.post("/approve", {"id": 7, "note": "ok"})
+        self.assertEqual(
+            first["confirm"],
+            {"url": self.base + "/confirm", "fields": {"id": "7", "note": "ok"}},
+        )
+        done = self.web_post(**first["confirm"])
+        self.assertEqual((done["http_status"], done["confirm"]), (200, None))
+        again = self.post("/approve", {"id": "7", "note": "ok"})
+        self.assertTrue(again["already_sent"])
+        self.assertEqual(again["confirm"], first["confirm"])
+        self.assertTrue(self.web_post(**again["confirm"])["already_sent"])
+        self.assertEqual(self.sent(), ["/approve", "/confirm"])
+        self.assertNotIn("already_sent", self.post("/approve", {"id": 7, "note": "ok"}, repeat=True))
+        self.assertEqual(len(self.sent()), 3)
+        if os.name == "posix":
+            self.assertEqual(self.log.stat().st_mode & 0o777, 0o600)
+
+    def test_unknown_outcome_waits_and_client_error_may_be_sent_again(self):
+        for attempt in range(2):
+            result = self.post("/drop", {"id": 1})
+            self.assertEqual(result["outcome"], "unknown")
+            self.assertEqual(bool(result.get("already_sent")), attempt == 1)
+            self.assertEqual(self.post("/bad", {"id": 1})["http_status"], 400)
+        self.assertEqual(self.sent(), ["/drop", "/bad", "/bad"])
+        # An attempt whose process died left no result line.
+        lines = self.log.read_text(encoding="utf-8").splitlines(keepends=True)
+        self.log.write_text(lines[0], encoding="utf-8")
+        self.assertTrue(self.post("/drop", {"id": 1})["already_sent"])
+        self.assertEqual(len(self.sent()), 3)
+
+    def test_rejections_and_short_time_send_nothing(self):
+        for url, fields in (
+            ("http://elsewhere.local/x", {}),
+            ("/relative", {}),
+            (self.base + "/ok", {"a": {"b": 1}}),
+            (self.base + "/ok", "a=1"),
+        ):
+            self.assertIn("Not sent", self.web_post(url, fields)["error"])
+        with patch("potato.web_reader.signal") as timer:
+            timer.getitimer.return_value = (2.0, 0)
+            self.assertIn("Not sent", self.post("/ok", {"id": 1})["error"])
+        self.assertEqual(self.sent(), [])
+
+    def test_web_submit_is_logged_skipped_and_only_web_post_is_tracked(self):
+        allowed = {tuple(item) for item in self.allowed}
+        result = logged_submit(
+            self.base + "/ok", {"id": 5}, "POST", allowed, self.cookie,
+            by="web_submit", log_path=str(self.log),
+        )
+        self.assertNotIn("already_sent", result)
+        self.assertTrue(self.post("/ok", {"id": "5"})["already_sent"])
+        self.post("/approve", {"id": 7})
+        self.assertEqual(self.sent(), ["/ok", "/approve"])
+        read = read_posts(0, str(self.log))
+        self.assertEqual(read["offset"], self.log.stat().st_size)
+        self.assertEqual([p["url"] for p in read["posts"]], [self.base + "/approve"])
+        self.assertEqual(read_posts(read["offset"], str(self.log))["posts"], [])
+        pending = []
+        post = read["posts"][0]
+        track_confirmations(
+            pending, {"url": post["url"], "fields": post["fields"]}, post["result"]
+        )
+        self.assertEqual(len(pending), 1)
+
+    def test_no_confirm_when_a_choice_or_input_is_missing(self):
+        def result(*fields, actions=("/c",), forms=1):
+            form = {"action": "/c", "method": "POST", "fields": list(fields)}
+            return {
+                "needs_confirmation": True,
+                "confirm_actions": list(actions),
+                "forms": [form] * forms,
+            }
+
+        hidden = {"name": "id", "type": "hidden", "value": "7"}
+        button = {"name": "go", "type": "submit", "value": "yes"}
+        cancel = {"name": "go", "type": "submit", "value": "cancel"}
+        self.assertEqual(
+            confirm_request(result(hidden, button, cancel))["fields"],
+            {"id": "7", "go": "yes"},
+        )
+        for bad in (
+            result(hidden, actions=("/c", "/d")),
+            result(hidden, forms=2),
+            result(hidden, {"name": "why", "type": "text", "value": ""}),
+            result(hidden, {"name": "why", "type": "textarea"}),
+            result(hidden, {"name": "agree", "type": "checkbox", "value": "1"}),
+            result(hidden, {"name": "r", "type": "radio", "value": "1"}),
+            result(hidden, button, {**button, "value": "other"}),
+        ):
+            self.assertIsNone(confirm_request(bad))
 
 
 class WebSubmitTest(TestCase):

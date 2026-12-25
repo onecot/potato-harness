@@ -992,6 +992,7 @@ async def execute_tool(
             environment,
             timeout_sec,
             method=call.arguments.get("method", "POST"),
+            log=web_python,
         )
         feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "read_documents" and reader is not None and desktop is None:
