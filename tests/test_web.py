@@ -20,8 +20,9 @@ from potato.web_reader import (
     MAX_BATCH_FILE_BYTES,
     MAX_BATCH_URLS,
     WebReadError,
-    fetch,
+    _plain_text,
     confirm_request,
+    fetch,
     logged_submit,
     page_reader,
     post_sender,
@@ -545,12 +546,26 @@ class WebPagesTest(TestCase):
         page = self.read(self.site + "/file.csv")[0][0]
         self.assertEqual((page["content_type"], page["size"]), ("text/csv", 8))
         self.assertEqual(Path(page["file_path"]).read_text(), "a,b\n1,2\n")
+        self.assertEqual(page["text"], "a,b\n1,2\n")
         with patch("potato.web_reader.SESSION_SECONDS", 0):
             pages = self.read([self.site + "/p/1"])[0]
         self.assertIn("Call web_pages again", pages[0]["error"])
         self.assertNotIn("/p/1", PageHandler.requests)
         with self.assertRaises(ValueError):
             self.web_pages([self.site] * 201)
+
+    def test_plain_text_only_for_small_text_attachments(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "file"
+            for data, expected in (
+                ("\ufeff<a>Hóa đơn</a>".encode(), {"text": "<a>Hóa đơn</a>"}),
+                (b"%PDF-1.4 plain", {}),
+                (b"PK\x00\x01", {}),
+                (b"\xff\xfe", {}),
+                (b"a" * (256 * 1024 + 1), {}),
+            ):
+                path.write_bytes(data)
+                self.assertEqual(_plain_text(path), expected)
 
     def test_batch_inline_text_and_full_result_file(self):
         urls = [self.site + path for path in ("/p/1", "/long/2", "/long/3", "/file.csv")]

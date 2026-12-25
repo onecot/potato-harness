@@ -125,9 +125,9 @@ that already succeeded.
 WEB_PYTHON_PROMPT = """
 In run_python, web_pages(urls) is already defined for the task site. It GETs up to 200 pages with the
 session cookie and returns one dict per URL: url, title, text, tables ([{headers, rows}]), forms, links;
-attachments have file_path; failures have error. When a task needs many records, select them in code
-from the list page, build their URLs in code and process them in the same call. Never type lists of IDs
-by hand. Keep the pages in a variable. Use web_submit for changes.
+attachments have file_path, and text for XML or CSV; failures have error. When a task needs many
+records, select them in code from the list page, build their URLs in code and process them in the same
+call. Never type lists of IDs by hand. Keep the pages in a variable. Use web_submit for changes.
 """
 
 WEB_POST_PROMPT = """

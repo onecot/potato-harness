@@ -29,6 +29,7 @@ SESSION_PATH = "/app/.session"
 PAGE_TEXT_CHARS = 3000  # One page, when the web_python option is on.
 BATCH_TEXT_CHARS = 6000  # All inline texts of one batch together.
 MAX_SESSION_URLS = 200
+MAX_ATTACHMENT_TEXT = 256 * 1024
 SESSION_SECONDS = 40
 POST_LOG = "/tmp/potato-posts.jsonl"  # One container per trial. Never holds the cookie.
 POST_LOG_READ_BYTES = 200_000
@@ -582,6 +583,18 @@ def inline_pages(results: list[dict]) -> list[dict]:
     return pages
 
 
+def _plain_text(path: Path) -> dict:
+    """The text of a small XML, CSV, JSON or text attachment. Empty for other files."""
+    with open(path, "rb") as handle:
+        data = handle.read(MAX_ATTACHMENT_TEXT + 1)
+    if len(data) > MAX_ATTACHMENT_TEXT or b"\0" in data or data.startswith(b"%PDF"):
+        return {}
+    try:
+        return {"text": data.decode("utf-8-sig")}
+    except UnicodeDecodeError:
+        return {}
+
+
 def page_reader(allowed: list, session_path: str = SESSION_PATH):
     """Build the web_pages function that is predefined in run_python."""
     origins = {tuple(item) for item in allowed}
@@ -638,6 +651,7 @@ def page_reader(allowed: list, session_path: str = SESSION_PATH):
                     done[url] = {
                         "url": url,
                         **{key: payload[key] for key in ("file_path", "content_type", "size")},
+                        **_plain_text(Path(payload["file_path"])),
                     }
             except (
                 WebReadError,
