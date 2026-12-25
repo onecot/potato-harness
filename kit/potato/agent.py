@@ -174,6 +174,13 @@ final status. HTTP 200 does not prove a change was saved: read the changed recor
 An identical request is never sent twice, so a corrected loop can run again safely.
 """
 
+# With audit on, the first change is reviewed together with the saved answer.
+PLANNED_ANSWER_PROMPT = """
+Save the planned answer first: the run_python call that works out the decisions also writes them, for all
+records, to the requested output file. The harness reviews this file once when you send the first change. It
+refuses a change that comes before the file exists, and that costs a whole call.
+"""
+
 WEB_PYTHON_PROMPTS = (
     (
         """For HTTP tasks use the supplied session on the authorized site only. A file containing name=value
@@ -752,6 +759,8 @@ class Potato(BaseAgent):
                 for own, provided in WEB_PYTHON_PROMPTS:
                     prompt = prompt.replace(own, provided)
                 prompt += WEB_PYTHON_PROMPT + (WEB_POST_PROMPT if web_post else WEB_SCRIPT_PROMPT)
+                if web_post and self.options.audit and output_paths(instruction):
+                    prompt += PLANNED_ANSWER_PROMPT
             else:
                 prompt += WEB_PROMPT
                 prompt += WEB_SUBMIT_PROMPT if self.options.web_submit else WEB_SCRIPT_PROMPT

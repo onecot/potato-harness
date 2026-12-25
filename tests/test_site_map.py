@@ -144,7 +144,7 @@ class SiteTest(TestCase):
                 self.site + "/app", self.allowed, self.cookie, rich=True, post=False
             )["app"]
         self.assertEqual(app["read"], ["/api/things", "/api/things/{id}"])
-        self.assertEqual(app["send"], ["POST /api/things/{id}/close"])
+        self.assertEqual(app["send"], ["POST /api/things/{id}/close {}"])
         self.assertIn("/api/things/T%201", self.server.requests)
         self.assertEqual(len(app["lists"][0]["record"]), 500)
         self.assertNotIn("first", app["lists"][0])

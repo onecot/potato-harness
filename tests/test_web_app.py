@@ -179,7 +179,7 @@ class AppTest(TestCase):
         )
         self.assertEqual(
             app["send"],
-            ["POST /api/v1/things/{enc}/close", "POST /api/v1/things", "POST /api/v1/notes",
+            ["POST /api/v1/things/{enc}/close {}", "POST /api/v1/things", "POST /api/v1/notes",
              "POST /api/v1/things/{enc}/lines?from={id}"],
         )
         things = app["lists"][0]
@@ -201,8 +201,38 @@ class AppTest(TestCase):
         self.assertLess(len(out.getvalue().splitlines()), 8)
 
     def test_templates_without_wrapper_are_reads(self):
-        read, send = script_urls('list("/api/a"); other("/api/b", v); x = "/img/c.png"', "http://h/")
-        self.assertEqual((read, send), (["/api/a", "/api/b"], []))
+        found = script_urls('list("/api/a"); other("/api/b", v); x = "/img/c.png"', "http://h/")
+        self.assertEqual(found, (["/api/a", "/api/b"], [], {}))
+
+    def test_body_fields_of_posts(self):
+        script = r"""
+async function api(path, body) { return fetch(path, { method: "POST", body: JSON.stringify(body) }); }
+const refund = (p) => dialog("Refund", [{ name: "orderId", value: p.id }, { label: "Why", name: "reason", options: ME.reasons },
+  { name: "amount", label: "Amount", hint: "Whole number" }], "Save", (v) => api("/api/refunds", v));
+function receive(o) {
+  dialog("Receive", [{ name: "note" }], "Save", async (v) => {
+    const lines = o.lines.map((l) => ({ sku: l.sku, quantity: v[`q:${l.sku}`] })).filter((l) => l.quantity !== "");
+    await api(`/api/orders/${o.id}/receipts`, { store: v.store, note: "a, b: {c}", lines });
+  });
+}
+function price(p) {
+  const specs = [{ name: "price", label: "New price" }];
+  if (p.cost) specs.push({ name: "cost", label: "Cost" });
+  return button(() => dialog("Price", specs, "Save", (v) => api(`/api/products/${p.sku}/price`, v), "x"));
+}
+fetch("/api/notes", { method: "POST", body: JSON.stringify({ text: t, by: { id } }) });
+fetch("/api/raw", { method: "POST", body: data });
+api("/api/other", v);
+"""
+        bodies = script_urls(script, "http://h/")[2]
+        self.assertEqual(bodies, {
+            "/api/refunds": "{orderId, reason=ME.reasons, amount (Whole number)}",
+            "/api/orders/{id}/receipts": "{store, note, lines: [{sku, quantity}]}",
+            "/api/products/{sku}/price": "{price, cost}",
+            "/api/notes": "{text, by}",
+            "/api/raw": "",
+            "/api/other": "",
+        })
 
 
 class JsonToolTest(IsolatedAsyncioTestCase):

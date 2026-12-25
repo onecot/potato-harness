@@ -65,8 +65,8 @@ APP_CHARS = 12_000
 APP_NOTE = (
     "This page is built by JavaScript from a JSON API. Read data with "
     'web_pages(api_url)[0]["json"]. Send values as strings like the page\'s own inputs do unless '
-    "the code converts them. Read a changed record back. Before the first POST call "
-    'web_code("<path part>") to see the exact body field names,'
+    "the code converts them. Read a changed record back. send lists the POST calls with the exact names of "
+    'their body fields. Only for an entry without {...} call web_code("<path part>") first to see them,'
 )
 SKIP_READS = re.compile(r"logout|sign.?out|dang-xuat|delete|remove|export", re.IGNORECASE)
 RECORD_KEYS = ("items", "data", "results", "records", "rows")
@@ -759,12 +759,88 @@ def _wrappers(source: str, masked: str) -> set[str]:
     return names
 
 
-def script_urls(source: str, origin_url: str) -> tuple[list[str], list[str]]:
-    """URL templates the script reads, and those it POSTs to."""
+_FIELD_NAME = re.compile(r"\bname\s*:\s*([\"'])([\w.-]+)\1")
+
+
+def _spec_fields(source: str, masked: str, start: int, end: int) -> list[str]:
+    """Input names in the field lists of a dialog, such as [{ name: "note", label: "Note" }]."""
+    fields = []
+    for match in _FIELD_NAME.finditer(source, start, end):
+        opening = masked.rfind("{", start, match.start())
+        if opening < 0:
+            continue
+        spec = source[opening : _closing(masked, opening) + 1]
+        options = re.search(r"\boptions\s*:\s*([\w$.]+)\s*[,}]", spec)
+        hint = re.search(r"\bhint\s*:\s*([\"'])(.*?)\1", spec)
+        fields.append(
+            match.group(2)
+            + (f"={options.group(1)}" if options else "")
+            + (f" ({hint.group(2)[:90]})" if hint else "")
+        )
+    return fields
+
+
+def _literal_fields(source: str, masked: str, opening: int) -> list[str]:
+    """The keys of the object literal at opening. A list built just before is described too."""
+    keys, depth, index = [], 0, opening
+    closing = _closing(masked, opening)
+    while index < closing:
+        char = masked[index]
+        depth += (char in "([{") - (char in ")]}")
+        if depth == 1 and char in "{,":
+            if key := re.match(r"[{,]\s*([\w$]+)\s*([:,}])", masked[index : index + 80]):
+                name, after = key.groups()
+                if after != ":":
+                    made = [m.end() for m in re.finditer(rf"\b{re.escape(name)}\s*=\s*", masked[:opening])]
+                    literal = masked.find("{", made[-1], opening) if made else -1
+                    if literal >= 0 and opening - made[-1] < 800:
+                        name += f": [{{{', '.join(_literal_fields(source, masked, literal))}}}]"
+                keys.append(name)
+        index += 1
+    return keys
+
+
+def _body_fields(source: str, masked: str, call: int, start: int, end: int) -> str:
+    """The body of the POST call at source[start:end] as {field, field}, or "" when unclear."""
+    if made := re.search(r"\bJSON\s*\.\s*stringify\s*\(", masked[start:end]):
+        start += made.end()
+    elif re.search(r"\bfetch\s*$", masked[max(0, call - 20) : call]):
+        return ""  # The second argument holds options, not the body.
+    while start < end and masked[start].isspace():
+        start += 1
+    if masked[start : start + 1] == "{":
+        return "{" + ", ".join(_literal_fields(source, masked, start)) + "}"
+    if not re.fullmatch(r"[\w$]+\s*", masked[start:end]):
+        return ""
+    # The values of a dialog: its field list is an argument of a call around this one.
+    index, depth, levels = call, 0, 0
+    while index > max(0, call - 3000) and levels < 6:
+        index -= 1
+        depth += (masked[index] in ")]}") - (masked[index] in "([{")
+        if depth >= 0:
+            continue
+        depth, levels = 0, levels + 1
+        if masked[index] != "(" or not re.search(r"[\w$]\s*$", masked[max(0, index - 40) : index]):
+            continue
+        if fields := _spec_fields(source, masked, index, call):
+            return "{" + ", ".join(fields) + "}"
+        first = max(0, index - 3000)
+        for name in re.findall(r"[(,]\s*([\w$]+)\s*(?=,)", masked[index:call]):
+            pattern = rf"\b{re.escape(name)}\s*(?:=\s*(?=\[)|\.push(?=\())"
+            for made in re.finditer(pattern, masked[first:index]):
+                opening = first + made.end()
+                fields += _spec_fields(source, masked, opening, _closing(masked, opening))
+            if fields:
+                return "{" + ", ".join(dict.fromkeys(fields)) + "}"
+    return ""
+
+
+def script_urls(source: str, origin_url: str) -> tuple[list[str], list[str], dict[str, str]]:
+    """URL templates the script reads, those it POSTs to, and the body fields of these."""
     masked, literals = scan_js(source)
     wrappers = _wrappers(source, masked)
     base = "{0.scheme}://{0.netloc}".format(urlsplit(origin_url))
-    read, send = [], []
+    read, send, bodies = [], [], {}
     for start, end, value in literals:
         if value.startswith(base + "/"):
             value = value[len(base) :]
@@ -793,7 +869,9 @@ def script_urls(source: str, origin_url: str) -> tuple[list[str], list[str]]:
             else:
                 sends = callee.endswith(".post") or (callee in wrappers and bool(rest.strip()))
         (send if sends else read).append(value)
-    return list(dict.fromkeys(read)), list(dict.fromkeys(send))
+        if sends and not bodies.get(value):
+            bodies[value] = _body_fields(source, masked, opening, comma + 1, close)
+    return list(dict.fromkeys(read)), list(dict.fromkeys(send)), bodies
 
 
 def _describe(url: str, value, app: dict) -> None:
@@ -883,7 +961,7 @@ def discover_app(
     )
     limit = monotonic() + APP_SECONDS
     deadline = limit if deadline is None else min(limit, deadline)
-    scripts, read, send = [], [], []
+    scripts, read, send, bodies = [], [], [], {}
     for source in list(dict.fromkeys(sources))[:APP_SCRIPTS]:
         try:
             script = resolve_url(url, source)
@@ -902,6 +980,7 @@ def discover_app(
         scripts.append(path)
         read += found[0]
         send += found[1]
+        bodies.update(found[2])
     if not scripts:
         return None
     base = "{0.scheme}://{0.netloc}".format(urlsplit(url))
@@ -958,7 +1037,7 @@ def discover_app(
         if answer := get(f"{path}/{key}"):
             item["record"] = _dump(answer[1])[:500]
     app["read"] = read[:60]
-    app["send"] = [f"POST {path}" for path in send[:60]]
+    app["send"] = [f"POST {path} {bodies.get(path, '')}".rstrip() for path in send[:60]]
     return _fit_app(app)
 
 

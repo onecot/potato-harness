@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories import Observation, ObservationResult, Step, ToolCall, Trajectory
-from potato.agent import Potato
+from potato.agent import PLANNED_ANSWER_PROMPT, Potato
 from potato.audit import (
     AUDIT_MODEL,
     FALLBACK_MODEL,
@@ -268,6 +268,7 @@ class GateRunTest(IsolatedAsyncioTestCase):
         cell = reply(tool('{"code":"web_post(u, f)","plan":"p"}', "run_python", "py"))
         trace = await self.run_agent(cell, answer(verdict()), reply(tool("{}", "finish", "end")))
         self.assertEqual(self.statuses(trace), ["ok"])
+        self.assertIn(PLANNED_ANSWER_PROMPT, trace.steps[0].message)
         self.assertEqual(sum("web_post(u, f)" in args for args in self.commands), 1)
         self.assertEqual(self.create.await_count, 3)
 
@@ -304,4 +305,5 @@ class GateRunTest(IsolatedAsyncioTestCase):
         trace = await self.run_agent(reply(tool("{}", "finish")))
         self.assertNotIn("audit", trace.agent.extra)
         self.assertNotIn("typed_hint", trace.agent.extra)
+        self.assertNotIn(PLANNED_ANSWER_PROMPT, trace.steps[0].message)
         self.assertEqual(self.create.await_count, 1)
