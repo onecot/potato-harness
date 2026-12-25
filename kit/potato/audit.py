@@ -188,7 +188,7 @@ def build_case(
 def parse_findings(content: str) -> list[dict]:
     """Items judged wrong or unsure. Raises on an unusable answer."""
     text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", content.strip())
-    result = json.loads(text)
+    result, _ = json.JSONDecoder().raw_decode(text)  # Now and then stray brackets follow.
     items = result
     if isinstance(result, dict):
         items = result["problems"] if "problems" in result else result["items"]

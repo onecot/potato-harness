@@ -101,6 +101,7 @@ class CaseTest(TestCase):
                 parse_findings(bad)
         self.assertEqual(parse_findings('{"problems": []}'), [])
         self.assertEqual(parse_findings("[]"), [])
+        self.assertEqual(len(parse_findings(verdict(WRONG) + "]}`")), 1)
         self.assertEqual(
             parse_findings('{"problems": [{"item": "q4", "verdict": "Unsure", "mine": null}]}'),
             [{"item": "q4", "verdict": "Unsure", "mine": "None"}],
