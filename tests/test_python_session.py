@@ -40,9 +40,7 @@ class PythonSessionTest(IsolatedAsyncioTestCase):
     async def test_setup_defines_web_pages_again_after_a_restart(self):
         cookie = Path(self.tmp) / "session"
         cookie.write_text("session=secretvalue123", encoding="utf-8")
-        setup = page_setup((("http", "shop.local", 8080),)).replace(
-            "/app/.session", str(cookie)
-        )
+        setup = page_setup((("http", "shop.local", 8080),), session_path=str(cookie))
         session = PythonSession(self.env, setup=setup)
         self.addAsyncCleanup(session.close)
         code = (
@@ -56,7 +54,7 @@ class PythonSessionTest(IsolatedAsyncioTestCase):
             self.assertEqual(result.stdout.splitlines()[-1], "[]")
             self.assertIn("outside the origins", result.stdout)
             self.assertNotIn("secretvalue123", result.stdout + result.stderr)
-            self.assertEqual(sorted(session.names), ["web_code", "web_pages"])
+            self.assertEqual(sorted(session.names), ["web_code", "web_pages", "web_rows"])
             await session.close()
 
     async def test_web_post_is_not_sent_again_after_a_restart(self):
@@ -67,9 +65,9 @@ class PythonSessionTest(IsolatedAsyncioTestCase):
         self.addCleanup(server.shutdown)
         cookie = Path(self.tmp) / "session"
         cookie.write_text("session=secretvalue123", encoding="utf-8")
-        setup = page_setup((("http", "127.0.0.1", server.server_port),), post=True)
-        setup = setup.replace("/app/.session", str(cookie)).replace(
-            "/tmp/potato-posts.jsonl", str(Path(self.tmp) / "posts.jsonl")
+        setup = page_setup(
+            (("http", "127.0.0.1", server.server_port),), post=True,
+            session_path=str(cookie), log_path=str(Path(self.tmp) / "posts.jsonl"),
         )
         session = PythonSession(self.env, setup=setup)
         self.addAsyncCleanup(session.close)

@@ -29,6 +29,7 @@ from .brief import BRIEF_HEADER, needs_brief, write_brief
 from .context import request_messages
 from .desktop import desktop_for
 from .documents import DocumentReader
+from .helpers import HELPERS_SETUP
 from .outputs import (
     checkpoint_turns,
     compare_output_snapshots,
@@ -796,7 +797,10 @@ class Potato(BaseAgent):
         latest_output_snapshot: list[dict] | None = None
         post_check_prompt_key = None
         deadline = monotonic() + TIME_BUDGET
-        python = PythonSession(environment, setup=page_setup(origins, post=web_post) if web_python else None)
+        setup = [HELPERS_SETUP] if web_python or documents else []
+        if web_python:
+            setup.append(page_setup(origins, post=web_post))
+        python = PythonSession(environment, setup="\n".join(setup) or None)
         page_guard = PageGuard() if web_python else None
 
         try:

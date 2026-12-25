@@ -34,14 +34,27 @@ def _keep_rule(rules: dict[str, str], path: str, text: str, limit: int) -> None:
         rules[path] = text
 
 
+# A downloaded document counts as a rule document when its file name says so.
+_RULE_NAME = re.compile(
+    r"quy[\W_]*(?:trinh|trình|dinh|định|che|chế)|chinh[\W_]*sach|chính[\W_]*sách|"
+    r"huong[\W_]*dan|hướng[\W_]*dẫn|policy|rules?(?![a-z])|procedure|guideline",
+    re.IGNORECASE,
+)
+
+
+def _rule_place(path: str) -> bool:
+    if path.startswith("/tmp/potato-doc-"):
+        return bool(_RULE_NAME.search(path.rsplit("/", 1)[-1]))
+    return path.startswith("/app/files/") and "/" not in path.removeprefix("/app/files/")
+
+
 def rule_documents(result: dict) -> dict[str, str]:
     """Complete PDF/DOCX files directly in the task folder, from a read_documents result."""
     incomplete = {item.get("path") for item in result.get("errors", [])}
     return {
         item["path"]: item["text"]
         for item in result.get("files", [])
-        if item["path"].startswith("/app/files/")
-        and "/" not in item["path"].removeprefix("/app/files/")
+        if _rule_place(item["path"])
         and item["kind"] in ("pdf", "scan", "docx")
         and not item.get("shortened")
         and item["path"] not in incomplete

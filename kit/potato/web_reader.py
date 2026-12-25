@@ -14,7 +14,16 @@ import unicodedata
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from time import monotonic
-from urllib.parse import quote, urldefrag, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import (
+    parse_qsl,
+    quote,
+    unquote,
+    urldefrag,
+    urlencode,
+    urljoin,
+    urlsplit,
+    urlunsplit,
+)
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_BATCH_URLS = 25
@@ -63,6 +72,17 @@ APP_SEND_POST = "then send with web_post(url, {...}, json=True)."
 APP_SEND_OTHER = (
     "then send changes the way the system prompt describes (the web_submit tool with json=true "
     "if it is listed, else your own request in run_python)."
+)
+# web_rows: every record of one list.
+ROWS_PAGES = 200
+ROWS_SECONDS = 120
+PAGE_PARAM = re.compile(r"p|pg|page|trang|so_trang|pageno|page_?number|page_?index", re.IGNORECASE)
+# Linked documents that the harness may download before the first call.
+DOCUMENT_PATH = re.compile(r"\.(?:pdf|docx|xlsx|png|jpe?g)$", re.IGNORECASE)
+DOCUMENT_BYTES = 3 * 1024 * 1024
+DOCUMENT_COUNT = 5
+PAGE_RUN = re.compile(
+    r"(?:\b(?:trang|page)\s+)?(?<![\d/])\d+(?:\s+(?:\d+|…|\.\.\.|[←→«»‹›]))+(?![\d/])", re.IGNORECASE
 )
 # The site map read once before the first model call.
 MAP_SECTIONS = 8
@@ -189,7 +209,8 @@ class Page(HTMLParser):
             self.link_table = None
             if self.stack and self.stack[-1][2] and self.stack[-1][2][-1][0] == "td":
                 table = self.stack[-1][0]
-                self.link_table = next(i for i, item in enumerate(self.tables) if item is table)
+                number = next(i for i, item in enumerate(self.tables) if item is table)
+                self.link_table = (number, len(table["rows"]))
         elif tag == "form":
             self.form = {
                 "action": attrs.get("action", ""),
@@ -930,13 +951,15 @@ def _fit_map(sections: list[dict]) -> list[dict]:
         if not big():
             return sections
         for section in sections:
-            section["sample"] = [cell[:limit] for cell in section["sample"]] if limit else []
+            if "sample" in section:
+                section["sample"] = [cell[:limit] for cell in section["sample"]] if limit else []
         for record in records:
             for table in record["tables"]:
                 table["row"] = [cell[:limit] for cell in table["row"]] if limit else []
             record["details"] = {k: v[: limit or 20] for k, v in record["details"].items()}
     for section in sections if big() else []:
-        section["text"] = section["text"][:80]
+        if "text" in section:
+            section["text"] = section["text"][:80]
     for part in ("links", "tables", "forms", "details"):
         for record in records if big() else []:
             record.pop(part, None)
@@ -961,6 +984,19 @@ def map_site(url: str, allowed: set[tuple[str, str, int]], cookie: str) -> dict:
         except (OSError, http.client.HTTPException, LookupError, ValueError, RecursionError):
             return None
 
+    def document(link: dict) -> bool:
+        return bool(DOCUMENT_PATH.search(urlsplit(link["url"]).path))
+
+    listed: set[str] = set()
+
+    def documents(page: dict) -> list[dict]:
+        found = []
+        for link in page["links"]:
+            if usable(link["url"]) and document(link) and link["url"] not in listed:
+                listed.add(link["url"])
+                found.append({"text": link["text"][:80], "url": link["url"]})
+        return found[:DOCUMENT_COUNT]
+
     def usable(link: str) -> bool:
         try:
             return origin(link) == origin(url) and not SKIP_READS.search(link)
@@ -978,6 +1014,7 @@ def map_site(url: str, allowed: set[tuple[str, str, int]], cookie: str) -> dict:
             cell is None
             and not ARROWS.fullmatch(link["text"])
             and usable(target)
+            and not document(link)
             and target not in (urldefrag(url).url, home["url"])
             and target not in targets
         ):
@@ -997,10 +1034,9 @@ def map_site(url: str, allowed: set[tuple[str, str, int]], cookie: str) -> dict:
         if identity in seen:
             continue
         seen.append(identity)
-        common = 0
-        if target != home["url"]:
-            while common < min(len(plain), len(home_plain)) and plain[common] == home_plain[common]:
-                common += 1
+        if target != home["url"]:  # Lines of the entry page are navigation.
+            plain = [line for line in plain if line not in home_plain]
+        plain = list(filter(None, (PAGE_RUN.sub("", line).strip(" ·|") for line in plain)))
         more = next(
             (
                 link["url"]
@@ -1015,19 +1051,21 @@ def map_site(url: str, allowed: set[tuple[str, str, int]], cookie: str) -> dict:
         section = {
             "url": target,
             "title": page["title"][:120],
-            "text": " | ".join(plain[common:])[:250],
+            "text": " | ".join(plain)[:250],
             "headers": [cell[:60] for cell in table["headers"][:18]],
             "rows": len(table["rows"]),
             "sample": [cell[:80] for cell in table["rows"][0][:18]] if table["rows"] else [],
             **({"more": more} if more else {}),
             "forms": _short_forms(page["forms"]),
         }
+        if found_documents := documents(page):
+            section["documents"] = found_documents
         sections.append(section)
         first = next(
             (
                 link["url"]
                 for link, cell in zip(page["links"], cells)
-                if cell == 0 and usable(link["url"])
+                if cell is not None and cell[0] == 0 and usable(link["url"]) and not document(link)
             ),
             None,
         )
@@ -1054,7 +1092,36 @@ def map_site(url: str, allowed: set[tuple[str, str, int]], cookie: str) -> dict:
                 if link["url"] not in known
             ][:5],
         }
+    if found_documents := documents(home):  # The entry page is not a section of its own.
+        sections.append({"url": home["url"], "documents": found_documents})
     return {"sections": _fit_map(sections)}
+
+
+def fetch_documents(urls: list[str], allowed: set[tuple[str, str, int]], cookie: str) -> dict:
+    """Save linked documents for the document reader, under their own file names."""
+    deadline = monotonic() + MAP_SECONDS
+    folder = tempfile.mkdtemp(prefix="potato-doc-")
+    files = []
+    for index, url in enumerate(urls[:DOCUMENT_COUNT]):
+        try:
+            final, headers, data = fetch(
+                url, allowed, cookie, max_bytes=DOCUMENT_BYTES + 1, deadline=deadline
+            )
+            if len(data) > DOCUMENT_BYTES:
+                raise WebReadError("Larger than 3 MiB.")
+            if parse_html(final, headers, data, media_type_of(final, headers)) is not None:
+                raise WebReadError("The server returned a web page, not the document.")
+            name = re.sub(r"[^\w.-]+", "_", PurePosixPath(unquote(urlsplit(url).path)).name)
+            path = Path(folder, str(index), name[-100:].lstrip("."))
+            path.parent.mkdir()
+            path.write_bytes(data)
+            files.append({"url": url, "path": str(path)})
+        except (WebReadError, OSError, http.client.HTTPException, LookupError, ValueError) as exc:
+            message = str(exc) if isinstance(exc, WebReadError) else type(exc).__name__
+            if "batch byte limit" in message:
+                message = "Larger than 3 MiB."
+            files.append({"url": url, "error": message})
+    return {"files": files}
 
 
 def _read_web(
@@ -1067,6 +1134,7 @@ def _read_web(
     text_chars: int = 900,
     rich: bool = False,
     post: bool = True,
+    row_links: list | None = None,
 ) -> tuple[dict, int]:
     if max_bytes == MAX_BYTES and deadline is None:
         url, headers, data = fetch(url, allowed, cookie)
@@ -1085,6 +1153,12 @@ def _read_web(
             "data_path": save(encoded.encode(), ".json"),
             **preview(snapshot, text_chars),
         }
+        if rich and row_links is not None:
+            row_links.extend(
+                (cell, redact_value(link["url"], cookie))
+                for link, cell in zip(page.links, page.cell_links)
+                if cell is not None
+            )
         if rich:
             app = discover_app(url, data, snapshot, allowed, cookie, deadline, post)
             if app is not None:
@@ -1114,15 +1188,15 @@ def _read_web(
         ).suffix.lower()
         if suffix not in FILE_TYPES.values():
             suffix = ".bin"
-    return (
-        {
-            "kind": "file",
-            "content_type": media_type,
-            "file_path": save(data, suffix),
-            "size": len(data),
-        },
-        len(data),
-    )
+    payload = {
+        "kind": "file",
+        "content_type": media_type,
+        "file_path": save(data, suffix),
+        "size": len(data),
+    }
+    if rich:
+        payload["final_url"] = url
+    return payload, len(data)
 
 
 def read_web(
@@ -1261,11 +1335,230 @@ def _plain_text(path: Path) -> dict:
         return {}
 
 
+def _failed_page(url, message: str) -> dict:
+    """The page shape with nothing in it, so that a loop over pages does not crash."""
+    return {
+        "ok": False,
+        "url": url,
+        "final_url": url,
+        "error": message,
+        "title": "",
+        "text": "",
+        "details": {},
+        "tables": [],
+        "links": [],
+        "forms": [],
+    }
+
+
+def _column_names(headers: list[str], width: int) -> list[str]:
+    """One distinct name per column, so that no cell is lost in a dict."""
+    names: list[str] = []
+    for index in range(width):
+        base = headers[index] if index < len(headers) else ""
+        base = base or f"Col {index + 1}"
+        name, copy = base, 1
+        while name in names or name == "_url":
+            copy += 1
+            name = f"{base} {copy}"
+        names.append(name)
+    return names
+
+
+def _query(url: str) -> tuple[str, dict]:
+    parsed = urlsplit(url)
+    return parsed.path or "/", {k: v for k, v in parse_qsl(parsed.query) if v}
+
+
+def _page_link(start: str, link: dict) -> tuple[str, int] | None:
+    """(parameter, number) when the link is another page of the list at start."""
+    try:
+        if origin(link["url"]) != origin(start):
+            return None
+    except ValueError:
+        return None
+    path, query = _query(link["url"])
+    start_path, base = _query(start)
+    if path != start_path:
+        return None
+    changed = [key for key in set(query) | set(base) if query.get(key) != base.get(key)]
+    named = [key for key in changed if PAGE_PARAM.fullmatch(key)]
+    if len(changed) != 1:
+        return None
+    key = changed[0]
+    value = query.get(key, "1" if named else "0")
+    if not value.isdigit() or not (named or NEXT_LINK.fullmatch(link["text"])) or key == "id":
+        return None
+    return key, int(value)
+
+
+def _with_param(url: str, key: str, value) -> str:
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != key]
+    return urlunsplit(parts._replace(query=urlencode([*query, (key, value)]), fragment=""))
+
+
+def _records(value) -> tuple[list | None, object]:
+    """The record list of a JSON answer and its total."""
+    if isinstance(value, list):
+        return value, len(value)
+    if isinstance(value, dict):
+        for key in RECORD_KEYS:
+            if isinstance(value.get(key), list):
+                return value[key], value.get("total")
+        lists = [item for item in value.values() if isinstance(item, list)]
+        if len(lists) == 1 and lists[0] and isinstance(lists[0][0], dict):
+            return lists[0], value.get("total")
+    return None, None
+
+
+def _rows_reader(read):
+    """web_rows on top of the function that reads pages for web_pages."""
+
+    def web_rows(url: str) -> list[dict]:
+        seconds = ROWS_SECONDS
+        if hasattr(signal, "getitimer"):
+            left = signal.getitimer(signal.ITIMER_REAL)[0]
+            if left:
+                seconds = min(seconds, left - 3)
+        deadline = monotonic() + seconds
+        rows: list = []
+        problems: list[str] = []
+        links: dict[str, list] = {}
+
+        def done(pages: int, columns: list) -> list:
+            print(f"web_rows: {len(rows)} rows from {pages} pages; columns: {', '.join(columns)}")
+            if problems:
+                print(f"web_rows: WARNING, the list is INCOMPLETE: {'; '.join(problems[:3])}")
+            return rows
+
+        first = read([url], links)[0]
+        if not first["ok"]:
+            problems.append(first["error"])
+            return done(0, [])
+        if "json" in first:
+            page, pages, seen = first, 0, {url}
+            while True:
+                records, total = _records(page["json"])
+                if records is None:
+                    problems.append("this JSON answer holds no record list")
+                    break
+                rows.extend(records)
+                pages += 1
+                value = page["json"] if isinstance(page["json"], dict) else {}
+                current = dict(parse_qsl(urlsplit(page["url"]).query))
+                target = None
+                if "nextOffset" in value:
+                    if value["nextOffset"] is not None:
+                        target = _with_param(page["url"], "offset", value["nextOffset"])
+                elif isinstance(value.get("next"), str) and value["next"]:
+                    target = resolve_url(page["url"], value["next"])
+                elif isinstance(total, int) and len(rows) < total and records:
+                    if "offset" in value:
+                        target = _with_param(page["url"], "offset", value["offset"] + len(records))
+                    elif "page" in value:
+                        number = int(current.get("page", value["page"]))
+                        target = _with_param(page["url"], "page", number + 1)
+                if target is None:
+                    if isinstance(total, int) and len(rows) < total:
+                        problems.append(f"the server reports {total} records")
+                    break
+                if target in seen or pages >= ROWS_PAGES or monotonic() >= deadline:
+                    problems.append("page or time limit reached")
+                    break
+                seen.add(target)
+                page = read([target])[0]
+                if not page["ok"] or "json" not in page:
+                    problems.append(f"{target}: {page.get('error', 'not JSON')}")
+                    break
+            keys = list(rows[0]) if rows and isinstance(rows[0], dict) else []
+            return done(pages, keys)
+
+        tables = [t for t in first.get("tables", []) if t["headers"]]
+        if not tables:
+            problems.append(
+                "no table with headers on this page (for a JavaScript page pass its list API URL)"
+            )
+            return done(0, [])
+        headers = max(tables, key=lambda table: len(table["rows"]))["headers"]
+        # Page number -> fetched page. The start URL is whatever number its query names.
+        start_query = _query(url)[1]
+        param = next((k for k in start_query if PAGE_PARAM.fullmatch(k)), None)
+        numbers: dict[int, str] = {}
+        fetched: dict[int, dict] = {}
+        fetched_number = int(start_query[param]) if param and start_query[param].isdigit() else None
+
+        def collect(page: dict) -> None:
+            nonlocal param
+            for link in page["links"]:
+                if found := _page_link(url if param is None else _with_param(url, param, 1), link):
+                    if param is None:
+                        param = found[0]
+                    if found[0] == param:
+                        numbers.setdefault(found[1], urldefrag(link["url"]).url)
+
+        collect(first)
+        if fetched_number is None:
+            named = bool(param and PAGE_PARAM.fullmatch(param))
+            fetched_number = 1 if named or param is None else 0
+        fetched[fetched_number] = first
+        while True:
+            if param and PAGE_PARAM.fullmatch(param) and numbers:
+                # "1 2 3 … 48": fill the numbers in between.
+                for number in range(1, min(max(numbers), ROWS_PAGES) + 1):
+                    numbers.setdefault(number, _with_param(url, param, number))
+            waiting = [n for n in sorted(numbers) if n not in fetched]
+            if not waiting:
+                break
+            if len(fetched) >= ROWS_PAGES:
+                problems.append(f"the limit of {ROWS_PAGES} pages was reached")
+                break
+            if monotonic() >= deadline:
+                problems.append(f"time limit reached after {len(fetched)} pages")
+                break
+            batch = waiting[: min(10, ROWS_PAGES - len(fetched))]
+            for number, page in zip(batch, read([numbers[n] for n in batch], links)):
+                fetched[number] = page
+                if page["ok"]:
+                    collect(page)
+                else:
+                    problems.append(f"page {number}: {page['error']}")
+        columns: list = []
+        used = 0
+        for number in sorted(fetched):
+            page = fetched[number]
+            for index, table in enumerate(page.get("tables", [])):
+                if table["headers"] != headers:
+                    continue
+                used += 1
+                records = {}
+                for (at, row), target in links.get(page["url"], []):
+                    try:
+                        same = origin(target) == origin(url)
+                    except ValueError:
+                        same = False
+                    if at == index and same and not SKIP_READS.search(target):
+                        records.setdefault(row, target)
+                for row, cells in enumerate(table["rows"]):
+                    if len(cells) == 1 and len(headers) > 1:
+                        continue  # "No data" and group rows spanning the table.
+                    names = _column_names(headers, max(len(headers), len(cells)))
+                    columns = names if len(names) > len(columns) else columns
+                    record = {n: cells[i] if i < len(cells) else "" for i, n in enumerate(names)}
+                    if row in records:
+                        record["_url"] = records[row]
+                    rows.append(record)
+                break
+        return done(used, columns or _column_names(headers, len(headers)))
+
+    return web_rows
+
+
 def page_reader(allowed: list, session_path: str = SESSION_PATH, post: bool = True):
     """Build the web_pages function that is predefined in run_python."""
     origins = {tuple(item) for item in allowed}
 
-    def web_pages(urls) -> list[dict]:
+    def read(urls, row_links: dict | None = None) -> list[dict]:
         items = [urls] if isinstance(urls, str) else list(urls)
         if len(items) > MAX_SESSION_URLS:
             raise ValueError(f"web_pages reads at most {MAX_SESSION_URLS} URLs per call.")
@@ -1302,6 +1595,7 @@ def page_reader(allowed: list, session_path: str = SESSION_PATH, post: bool = Tr
                 remaining = MAX_BATCH_BYTES - total_bytes
                 if remaining <= 0:
                     raise WebReadError("Byte limit reached. Call web_pages again for this URL.")
+                cells: list = []
                 payload, size = _read_web(
                     url,
                     origins,
@@ -1310,25 +1604,30 @@ def page_reader(allowed: list, session_path: str = SESSION_PATH, post: bool = Tr
                     deadline=deadline,
                     rich=True,
                     post=post,
+                    row_links=None if row_links is None else cells,
                 )
+                if row_links is not None:
+                    row_links[url] = cells
                 total_bytes += size
+                done[url] = page = {"ok": True, "url": url, "final_url": url}
                 if payload["kind"] == "html":
-                    done[url] = _load_snapshot(payload["data_path"])
+                    snapshot = _load_snapshot(payload["data_path"])
                     Path(payload["data_path"]).unlink()
+                    page.update(snapshot, url=url, final_url=snapshot["url"])
                     if "app" in payload:
-                        done[url]["app"] = payload["app"]
+                        page["app"] = payload["app"]
                 elif payload["kind"] == "json":
-                    done[url] = {
-                        "url": url,
-                        "file_path": payload["data_path"],
+                    page.update(
+                        final_url=payload["url"],
+                        file_path=payload["data_path"],
                         **{key: payload[key] for key in ("content_type", "size", "json")},
-                    }
+                    )
                 else:
-                    done[url] = {
-                        "url": url,
-                        **{key: payload[key] for key in ("file_path", "content_type", "size")},
+                    page.update(
+                        {key: payload[key] for key in ("file_path", "content_type", "size")},
+                        final_url=payload["final_url"],
                         **_plain_text(Path(payload["file_path"])),
-                    }
+                    )
             except (
                 WebReadError,
                 OSError,
@@ -1339,11 +1638,11 @@ def page_reader(allowed: list, session_path: str = SESSION_PATH, post: bool = Tr
                 message = _error_message(exc)
                 if monotonic() >= deadline:
                     message = "Time limit reached. Call web_pages again for this URL."
-                done[url] = {"url": url, "error": message}
+                done[url] = _failed_page(url, message)
         results = [done[item if isinstance(item, str) else str(item)] for item in items]
         if cookie:
             results = json.loads(redact({"results": results}, cookie))["results"]
-        errors = [page for page in results if "error" in page]
+        errors = [page for page in results if not page["ok"]]
         if errors:
             first = "; ".join(
                 f"{page['url'][:120]}: {page['error']}" for page in errors[:3]
@@ -1351,6 +1650,10 @@ def page_reader(allowed: list, session_path: str = SESSION_PATH, post: bool = Tr
             print(f"web_pages: {len(errors)} of {len(results)} URLs failed. {first}")
         return results
 
+    def web_pages(urls) -> list[dict]:
+        return read(urls)
+
+    web_pages.rows = _rows_reader(read)
     return web_pages
 
 
@@ -1681,14 +1984,16 @@ def read_batch(
                     }
                 )
             if full_pages:
+                entry["final_url"] = payload.get("final_url") or payload.get("url") or item
                 if payload["kind"] == "html":
                     entry.update(_load_snapshot(payload["data_path"]))
                     if "app" in payload:
                         entry["app"] = payload["app"]
+                elif "json" in payload:
+                    entry["json"] = payload["json"]
                 else:
-                    entry["url"] = item
-                    if "json" in payload:
-                        entry["json"] = payload["json"]
+                    entry.update(_plain_text(Path(payload["file_path"])))
+                entry["url"] = item
             results.append(entry)
         except (
             WebReadError,
@@ -1701,23 +2006,26 @@ def read_batch(
             message = _error_message(exc)
             error = {"index": index, "error": message}
             errors.append(error)
-            results.append({**error, "ok": False})
+            if full_pages:
+                results.append({"index": index, **_failed_page(item, message)})
+            else:
+                results.append({**error, "ok": False})
     ok = sum(1 for entry in results if entry["ok"])
     summary = {
         "count": len(results),
         "ok": ok,
         "failed": len(results) - ok,
     }
-    batch_doc = {**summary, "results": results}
+    batch_doc = {**summary, "pages" if full_pages else "results": results}
     encoded = json.dumps(batch_doc, ensure_ascii=False)
     if full_pages:
         encoded = redact(batch_doc, cookie)
     summary["result_path"] = save(encoded.encode("utf-8"), ".json")
     summary["errors"] = errors
     if full_pages:
-        summary["pages"] = inline_pages(json.loads(encoded)["results"])
+        summary["pages"] = inline_pages(json.loads(encoded)["pages"])
         summary["usage"] = (
-            "These pages in run_python: pages = json.load(open(result_path))['results'], or "
+            "These pages in run_python: pages = json.load(open(result_path))['pages'], or "
             "pages = web_pages(urls) for these and more URLs built in code. Each page has text, "
             "details, tables, forms and links."
         )
@@ -1918,6 +2226,12 @@ def main():
             if not cookie or any(ord(char) < 32 for char in cookie):
                 cookie = ""
             result = map_site(sys.argv[2], allowed, cookie) if cookie else {"sections": []}
+        elif sys.argv[1] == "--fetch":
+            allowed = {tuple(item) for item in json.loads(sys.argv[3])}
+            cookie = Path(SESSION_PATH).read_text(encoding="utf-8").strip()
+            if not cookie or any(ord(char) < 32 for char in cookie):
+                raise WebReadError("The task session cookie is missing or invalid.")
+            result = fetch_documents(json.loads(sys.argv[2]), allowed, cookie)
         elif sys.argv[1] == "--batch":
             payload = json.loads(sys.argv[2])
             allowed = {tuple(item) for item in json.loads(sys.argv[3])}
