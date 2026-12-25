@@ -1481,8 +1481,9 @@ def read_batch(
     if full_pages:
         summary["pages"] = inline_pages(json.loads(encoded)["results"])
         summary["usage"] = (
-            "pages = json.load(open(result_path))['results']; "
-            "pages[0]['text'], pages[0]['tables'][0]['rows']"
+            "These pages in run_python: pages = json.load(open(result_path))['results'], or "
+            "pages = web_pages(urls) for these and more URLs built in code. Each page has text, "
+            "details, tables, forms and links."
         )
     return summary
 

@@ -67,7 +67,7 @@ class CaseTest(TestCase):
         names = [line for line in case.splitlines() if line.startswith("# ")]
         self.assertEqual(
             names,
-            ["# TASK", "# TASK DOCUMENTS", "# WORK LOG", "# PLANNED ANSWER", "# NEXT ACTION"],
+            ["# TASK", "# TASK DOCUMENTS", "# WORK LOG", "# PLANNED ANSWER", "# FIRST CHANGE (held for this review, not sent yet)"],
         )
         self.assertIn("Late items move.", case)
         self.assertIn("[2] run_python\nCx", case)
@@ -177,7 +177,7 @@ class WebGetSchemaTest(TestCase):
         for batch in (False, True):
             on = schema(web_batch=batch, web_python=True)["function"]["parameters"]
             self.assertEqual((list(on["properties"]), on["required"]), (["urls"], ["urls"]))
-            self.assertEqual(on["properties"]["urls"]["maxItems"], 25)
+            self.assertEqual(on["properties"]["urls"]["maxItems"], 5)
             self.assertEqual(schema(web_batch=batch), schema(web_batch=batch, web_python=False))
         for args in ({"url": SITE}, {"urls": [SITE]}):
             response = reply(tool(json.dumps(args), "web_get"))

@@ -22,6 +22,7 @@ from potato.agent import (
     WEB_POST_PROMPT,
     WEB_PROMPT,
     WEB_PYTHON_PROMPT,
+    WEB_PYTHON_PROMPTS,
     WEB_SUBMIT_PROMPT,
     Potato,
 )
@@ -609,12 +610,14 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(others[0], others[1])
         self.assertNotIn("web_python", off.agent.extra)
         self.assertTrue(on.agent.extra["web_python"])
+        (own, provided), = WEB_PYTHON_PROMPTS
+        self.assertEqual(off.steps[0].message.count(own), 1)
         self.assertEqual(
             on.steps[0].message,
             off.steps[0].message.replace(
-                WEB_BATCH_PROMPT,
-                WEB_PYTHON_PROMPT.replace(" Use web_submit for changes.\n", WEB_POST_PROMPT),
-            ),
+                WEB_PROMPT + WEB_SUBMIT_PROMPT + WEB_BATCH_PROMPT,
+                WEB_PYTHON_PROMPT + WEB_POST_PROMPT,
+            ).replace(own, provided),
         )
         self.assertIn("web_post", on_command[-1])
         self.assertEqual(len(on_command), len(off_command) + 1)

@@ -692,6 +692,10 @@ class PageGuardTest(IsolatedAsyncioTestCase):
         self.assertNotIn("error", await call("web_get", {"urls": [SITE + "/kho/K-1"]}))
         for _ in range(SIMILAR_PAGE_CALLS + 1):
             self.assertNotIn("error", await call("web_get", {"urls": [SITE + "/don"]}))
+        sent = env.exec.await_count
+        many = await call("web_get", {"urls": [f"{SITE}/list?page={n}" for n in range(6)]})
+        self.assertIn("web_pages(urls)", many["error"])
+        self.assertEqual(env.exec.await_count, sent)
         answers = [
             await call("web_submit", {"url": f"{SITE}/don/DH-{n}/duyet", "fields": {}})
             for n in range(SIMILAR_PAGE_CALLS)

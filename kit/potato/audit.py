@@ -31,6 +31,8 @@ Part 2, rules. For every number, list and decision in the answer, write down the
 
 Part 3, decisions. Decide every item again yourself. For a refused, rejected or unplaced item, check that the quoted condition is really true and that no allowed option was left. For an approved item, check that every condition holds. If items compete for the same resource or the best total is wanted, list all combinations.
 
+If the case file says PLANNED ANSWER, no change has been sent yet; all planned changes follow this review. Never report an action as missing or not done yet. Check only whether each planned decision, record and value is right.
+
 Report only problems. "wrong": the quoted text and the logged facts prove the error. "unsure": a clause or fact that can change the result was not checked by the worker, and the case file does not show the answer. Do not report style, wording, optional checks, or points that cannot change the result. If everything holds, return an empty list.
 Reply with JSON only: {"problems":[{"item":"which answer or action","verdict":"wrong|unsure","reason":"clause or source quote against what the worker did","check":"one concrete thing to look up or recompute, with the record selection","mine":"your value or decision, or null"}]}
 """
@@ -161,13 +163,15 @@ def build_case(instruction: str, documents: dict[str, str], steps, outputs, held
             else f"[{item['path']}] {item['size']} bytes"
             for item in outputs
         )
-    title = "FINAL OUTPUT" if held.function_name == "finish" else "PLANNED ANSWER"
+    finishing = held.function_name == "finish"
+    title = "FINAL OUTPUT" if finishing else "PLANNED ANSWER"
+    action = "NEXT ACTION" if finishing else "FIRST CHANGE (held for this review, not sent yet)"
     sections = (
         ("TASK", instruction),
         ("TASK DOCUMENTS", rules),
         ("WORK LOG", _work_log(steps, documents)),
         (title, answer),
-        ("NEXT ACTION", f"{held.function_name}\n{_call_text(held)}"),
+        (action, f"{held.function_name}\n{_call_text(held)}"),
     )
     return "\n\n".join(f"# {name}\n{body or '(none)'}" for name, body in sections)
 

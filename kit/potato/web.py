@@ -71,16 +71,17 @@ WEB_GET_BATCH = {
     },
 }
 
-# With web_python on: one array covers one page and many.
+# With web_python on: a few pages to look at. Longer lists belong in run_python.
+WEB_GET_PAGES = 5
 WEB_GET_URLS = {
     "type": "function",
     "function": {
         "name": "web_get",
         "description": (
-            "GET absolute URLs on sites named in the task, using the session cookie. One URL "
-            "returns its links, forms, table samples, text and data_path (complete page data as "
-            "JSON), or file_path for an attachment. Several URLs return their page texts and "
-            "save the complete data to result_path."
+            f"Look at 1 to {WEB_GET_PAGES} pages on sites named in the task, using the session cookie. "
+            "One URL returns its links, forms, table samples, text and data_path (complete page "
+            "data as JSON), or file_path for an attachment. Several URLs return their page texts. "
+            "To read more pages, call web_pages(urls) in run_python."
         ),
         "parameters": {
             "type": "object",
@@ -89,7 +90,7 @@ WEB_GET_URLS = {
                     "type": "array",
                     "items": {"type": "string", "maxLength": 4096},
                     "minItems": 1,
-                    "maxItems": MAX_BATCH_URLS,
+                    "maxItems": WEB_GET_PAGES,
                 },
             },
             "required": ["urls"],
@@ -156,6 +157,12 @@ class PageGuard:
 
     def before_read(self, target) -> str | None:
         """The reason not to run this web_get, or None."""
+        if isinstance(target, list) and len(target) > WEB_GET_PAGES:
+            return (
+                f"Not opened: web_get takes at most {WEB_GET_PAGES} URLs. In run_python call "
+                "pages = web_pages(urls) (up to 200 URLs) with a list built in code from the rows "
+                "of the list page. Do not type IDs by hand."
+            )
         url = target[0] if isinstance(target, list) and target else target
         shape = page_shape(url) if isinstance(url, str) else ""
         if "#" not in shape:

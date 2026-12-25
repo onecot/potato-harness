@@ -131,23 +131,40 @@ data_path or file_path. Check the errors list and retry failed URLs without rere
 that already succeeded.
 """
 
+# With web_python on, this section replaces the web sections above.
 WEB_PYTHON_PROMPT = """
-In run_python, web_pages(urls) is already defined for the task site. It GETs up to 200 pages with the
-session cookie and returns one dict per URL: url, title, text, tables ([{headers, rows}]), forms, links;
-attachments have file_path, and text for XML or CSV; failures have error. When a task needs many
-records, select them in code from the list page, build their URLs in code and process them in the same
-call. Never type lists of IDs by hand. Keep the pages in a variable. A JSON answer is in page["json"].
-web_code("text") shows the script of a page built by JavaScript. Use web_submit for changes.
+Task site. The tools below send the session cookie themselves: never open the cookie file and never
+write your own HTTP requests.
+- web_get opens 1 to 5 pages so that you can look at them.
+- In run_python, web_pages(urls) is predefined. It GETs up to 200 pages and returns one dict per URL: url,
+  title, text, details ({label: value}), tables ([{headers, rows}]), forms, links. A JSON answer is in
+  page["json"]. Attachments have file_path, and text for XML or CSV. Failures have error.
+- web_code("text") prints the matching script lines of a page built by JavaScript.
+Read records in code, in this order: read the list pages and follow pagination to the end, select the
+records by their fields, build their URLs from the selected rows, read them all in the same call and keep
+them in a variable. Never type a list of IDs or URLs by hand: IDs are not consecutive.
 """
 
 WEB_POST_PROMPT = """
-For changes, web_post(url, fields) is defined there too. It sends one form like web_submit and returns
-http_status, title, text, needs_confirmation and confirm. Make the first change with web_submit and read
-its confirmation and result pages. Then do the remaining changes in one loop with web_post: if
+Changes. web_submit sends one form with the observed action, method and fields. In run_python,
+web_post(url, fields) does the same and returns http_status, title, text, needs_confirmation and confirm.
+A JSON API needs json=true, or json=True in web_post. Make the first change with web_submit and read its
+confirmation and result pages. Do the remaining changes in one loop with web_post: if
 r["needs_confirmation"], check r["text"], then send web_post(**r["confirm"]). Print each record's ID and
-final status, then read the changed records back with web_pages. An identical request is never sent
-twice, so a corrected loop can run again safely. For a JSON API, use web_post(url, fields, json=True).
+final status. HTTP 200 does not prove a change was saved: read the changed records back with web_pages.
+An identical request is never sent twice, so a corrected loop can run again safely.
 """
+
+WEB_PYTHON_PROMPTS = (
+    (
+        """For HTTP tasks use the supplied session on the authorized site only. A file containing name=value
+is already a Cookie header value. In Python use headers={"Cookie": Path(cookie_path).read_text().strip()}
+with urllib.request.Request. With curl use -b "$(cat /path/to/cookie)" instead of -b /path/to/cookie.
+Never print, decode or hardcode credentials. Inspect links and forms, follow pagination in code.
+""",
+        "Never print, decode or hardcode credentials.\n",
+    ),
+)
 
 # With read_documents on, these sentences replace the ones about reading one file at a time.
 DOCUMENTS_PROMPTS = (
@@ -637,16 +654,15 @@ class Potato(BaseAgent):
             else:
                 prompt += BROWSER_PROMPT
         elif origins:
-            prompt += WEB_PROMPT
-            prompt += WEB_SUBMIT_PROMPT if self.options.web_submit else WEB_SCRIPT_PROMPT
-            if web_post:
-                prompt += WEB_PYTHON_PROMPT.replace(
-                    " Use web_submit for changes.\n", WEB_POST_PROMPT
-                )
-            elif web_python:
-                prompt += WEB_PYTHON_PROMPT
-            elif self.options.web_batch:
-                prompt += WEB_BATCH_PROMPT
+            if web_python:
+                for own, provided in WEB_PYTHON_PROMPTS:
+                    prompt = prompt.replace(own, provided)
+                prompt += WEB_PYTHON_PROMPT + (WEB_POST_PROMPT if web_post else WEB_SCRIPT_PROMPT)
+            else:
+                prompt += WEB_PROMPT
+                prompt += WEB_SUBMIT_PROMPT if self.options.web_submit else WEB_SCRIPT_PROMPT
+                if self.options.web_batch:
+                    prompt += WEB_BATCH_PROMPT
         copy_files_enabled = self.options.file_copy and bool(copy_paths) and desktop is None
         prefetch = self.options.prefetch and desktop is None
         if prefetch:
