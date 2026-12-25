@@ -40,7 +40,9 @@ SITE_WHOLE = (
     "The whole site was read: it has no other lists. What the task calls by another name, such as a "
     "personnel file or a customer record, is in the details of these record pages. Never guess URLs."
 )
-SITE_DOCUMENT_CHARS = 14_000  # Site documents up to this size together are shown whole.
+# Site documents up to this size together are shown whole. Printing them takes several calls,
+# and the old results are shortened again before the work is done.
+SITE_DOCUMENT_CHARS = 32_000
 SITE_MAP = "Site pages (each with one sample record):"
 READ_ALL = "Read all records you need with web_pages(urls) in run_python."
 HEADER = "Inputs read by the harness before your first call. Do not read them again"
@@ -260,7 +262,7 @@ async def site_documents(summary: dict, reader, environment, origins) -> str:
     if not saved:
         return f"Site documents: none could be downloaded. {missing}"
     result = await reader.read(
-        list(saved), environment, inline_chars=INLINE_CHARS, limit=end - monotonic(),
+        list(saved), environment, inline_chars=SITE_DOCUMENT_CHARS + 1, limit=end - monotonic(),
         aliases=saved, parallel=SITE_PARALLEL,
     )
     if "error" in result:

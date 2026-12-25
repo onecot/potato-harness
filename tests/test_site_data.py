@@ -329,6 +329,8 @@ class SiteDocumentsTest(IsolatedAsyncioTestCase):
                 ):
                     self.assertIn('Sample of site["mails"]', await site_documents(summary, reader, env, ()))
                 self.assertEqual(reader.read.await_args.kwargs["parallel"], 5)
+                # One character more than is shown whole: a cut text is never taken for a whole one.
+                self.assertEqual(reader.read.await_args.kwargs["inline_chars"], 4)
                 self.assertIn("potato-site-texts.json", env.exec.await_args.args[0])
             else:
                 self.assertIn("121 pages", note)
