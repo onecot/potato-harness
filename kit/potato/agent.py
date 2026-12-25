@@ -51,6 +51,7 @@ from .outputs import (
 )
 from .prefetch import SITE_LIMIT, read_inputs
 from .python_session import PythonSession
+from .second import INPUT_CHARS, SecondSolution
 from .tools import (
     EXTENDED_OUTPUT_CHARS,
     OUTPUT_CHARS,
@@ -365,6 +366,7 @@ class PotatoOptions(AgentOptions):
     typed_hint: bool = False
     code_check: bool = False
     audit: bool = False
+    second_solution: bool = False  # Needs audit and prefetch. For tasks made of files only.
     documents: bool = False
     prefetch: bool = False
     brief: bool = False  # Needs prefetch.
@@ -873,6 +875,11 @@ class Potato(BaseAgent):
                     **({"code_check": True} if self.options.code_check and desktop is None else {}),
                     **({"audit": True} if self.options.audit and desktop is None else {}),
                     **(
+                        {"second_solution": True}
+                        if self.options.second_solution and prefetch and not origins and desktop is None
+                        else {}
+                    ),
+                    **(
                         {"desktop": desktop.kind}
                         if desktop
                         else {}
@@ -909,6 +916,7 @@ class Potato(BaseAgent):
         if site_data:
             setup.append(SITE_SETUP)
         site_tasks: list[asyncio.Task] = []  # The background read of the site documents.
+        second: SecondSolution | None = None
         python = PythonSession(environment, setup="\n".join(setup) or None)
         page_guard = PageGuard() if web_python else None
 
@@ -951,6 +959,13 @@ class Potato(BaseAgent):
                     inputs = {"Inputs read before the work": text}
                     if self.options.rule_check and found:
                         remember_rules(rules, {"paths": []}, json.dumps(found))
+                    if (
+                        self.options.second_solution and gate and gate.paths
+                        and not origins and len(text) <= INPUT_CHARS
+                    ):
+                        second = gate.second = SecondSolution(
+                            client, environment, instruction, text, gate.paths, deadline, clock=monotonic
+                        )
                     for record in reader.take_records() if reader else ():
                         record_vision_step(trajectory, record, context)
                     self._save(trajectory)
@@ -1323,6 +1338,8 @@ class Potato(BaseAgent):
                             self._save(trajectory)
                     for record in gate.auditor.take_records() if gate else ():
                         record_audit_step(trajectory, record, context)
+                    for record in second.take_records() if second else ():
+                        record_audit_step(trajectory, record, context, kind="second")
                     if self.options.python_state and call.function_name == "run_python":
                         step.extra["python_names"] = python.names
                     completed_turn = turn + 1
@@ -1413,6 +1430,10 @@ class Potato(BaseAgent):
             for task in site_tasks:
                 task.cancel()
             await asyncio.gather(*site_tasks, return_exceptions=True)
+            if second:
+                await second.close()
+                for record in second.take_records():
+                    record_audit_step(trajectory, record, context, kind="second")
             try:
                 self._save(trajectory)
             finally:

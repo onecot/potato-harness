@@ -1,0 +1,408 @@
+"""A second solution by code, made without seeing the first one. Where both differ, one is wrong."""
+
+import asyncio
+import json
+import re
+import shlex
+from time import monotonic as _monotonic
+
+from .helpers import HELPERS_SETUP
+from .model_calls import create_patiently
+
+SECOND_MODEL = "vnptai-hackathon-2026/v-pro"
+SECOND_MAX_TOKENS = 16384
+SECOND_CALLS = 3  # The program, then corrections after an error or after reading its log.
+CALL_TIMEOUT = 110
+MIN_CALL = 30
+RUN_SECONDS = 45
+COMPARE_SECONDS = 60
+RESERVE = 110  # Left for the worker to settle the differences.
+INPUT_CHARS = 60_000
+LOG_CHARS = 10_000
+SHOWN = 25
+OUTPUT = "/app/output"
+WORK = "/tmp/potato-second"
+
+SECOND_PROMPT = """You solve an office task with one Python program. A colleague solves the same task without seeing your work, and both results are compared at the end. So work only from the task and its documents.
+
+You get the task and the text of its input files as a program read them. Answer with one complete Python 3 program in one ```python block and nothing else. It runs once, without questions.
+- Read data files by their paths in code. Only what a program cannot read, such as text of scanned pages and pictures, may be typed into the code.
+- Predefined: the usual imports of the standard library, and number(text), which turns "1.250.000 đ" into 1250000 and returns None without digits. openpyxl is installed.
+- Write every requested output file under the path, with the names, order and format that the task states. Write values, not formulas. Leave everything else as it is.
+- Make every rule its own small function, with one plain if per case. No chained conditional expressions.
+- Texts that people typed (notes, remarks, reasons, names): decide each distinct text by its meaning, and write that decision into a dict in the code. No loose patterns.
+- At the end print a log of at most 120 short lines: per source record what it counted for, or why it was left out; then the results.
+"""
+_CHECK = """The program ran. Files written: {files}. Its log:
+{log}
+
+Compare the log with the task, rule by rule: records on and next to every limit, months at the turn of the year, double entries, cancelled records, every typed text, empty cells, records left out, sums. If something is wrong, answer with the complete corrected program. If all is right, answer only OK."""
+_FAILED = """The program did not finish the task: {problem}
+{log}
+
+Answer with the complete corrected program."""
+_DIFFERENT = (
+    "Not finished yet. A second solution, made from the same inputs without seeing yours, has other "
+    "values in {count} places. One of the two is wrong there. For each kind of difference print the "
+    "source records and the rule, work out the value again in code, and decide who is right. Never "
+    "copy the second value without that proof. Correct your output where it was wrong, then call "
+    "finish again. This is shown once.\nThe second solution, to find the step where they part: "
+    "{folder}/program.py, and its log {folder}/log.txt\n{items}"
+)
+
+# Both scripts are executed inside the task container in isolated mode. This one runs the program as
+# a user who cannot change the files of the task, with the output folder replaced by its own.
+_RUN_SCRIPT = r"""
+import glob, json, os, subprocess, sys
+
+spec, program = json.loads(sys.argv[1]), sys.argv[2]
+folder, output = spec["folder"], spec["folder"] + "/output"
+os.makedirs(output, exist_ok=True)
+with open(folder + "/program.py", "w", encoding="utf-8") as target:
+    target.write(spec["setup"] + "\n\n" + program.replace(spec["output"], output))
+user = {}
+if os.getuid() == 0:
+    for path in glob.glob("/tmp/potato-docs-*"):  # Full texts of the documents.
+        subprocess.run(["chmod", "-R", "a+rX", path])
+    for path in (folder, output):
+        os.chown(path, 65534, 65534)
+    user = {"user": 65534, "group": 65534, "extra_groups": []}
+env = {**os.environ, "HOME": folder, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
+try:
+    done = subprocess.run(
+        [sys.executable, folder + "/program.py"], cwd=folder, env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=spec["seconds"], **user)
+    code, log = done.returncode, done.stdout
+except subprocess.TimeoutExpired as exc:
+    code, log = 124, (exc.stdout or b"") + b"\nStopped: it ran too long."
+log = log.decode("utf-8", "replace")
+with open(folder + "/log.txt", "w", encoding="utf-8") as target:
+    target.write(log)
+files = sorted(
+    os.path.relpath(os.path.join(place, name), output)
+    for place, _, names in os.walk(output) for name in names)
+half = spec["chars"] // 2
+if len(log) > spec["chars"]:
+    log = log[:half] + "\n[...]\n" + log[-half:]
+print(json.dumps({"code": code, "log": log, "files": files[:200]}))
+"""
+
+# Compares the values of two results, not their format. Only reads.
+_COMPARE_SCRIPT = r"""
+import csv, io, json, math, os, re, subprocess, sys, tempfile, unicodedata
+from collections import Counter
+from datetime import date, datetime
+
+spec = json.loads(sys.argv[1])
+MISSING = "(missing)"
+found, compared = [], 0
+
+def plain(value):
+    # One form for values that mean the same.
+    if value is None or isinstance(value, bool):
+        return "" if value is None else value
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M").removesuffix(" 00:00")
+    if isinstance(value, date):
+        return value.isoformat()
+    text = re.sub(r"\s+", " ", unicodedata.normalize("NFC", str(value))).strip()
+    if re.fullmatch(r"-?(0|[1-9]\d{0,14})(\.\d+)?", text):
+        return float(text)
+    if day := re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", text):
+        return f"{day[3]}-{int(day[2]):02d}-{int(day[1]):02d}"
+    return text
+
+def prose(value):
+    return isinstance(value, str) and len(value.split()) > 10
+
+def equal(a, b):
+    a, b = plain(a), plain(b)
+    if type(a) is float and type(b) is float:
+        return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-6)
+    return a == b or prose(a) and prose(b)
+
+def note(where, a, b):
+    found.append([where, a, b])
+
+def values(where, a, b):
+    global compared
+    if isinstance(a, dict) and isinstance(b, dict):
+        for key in [*a, *(key for key in b if key not in a)]:
+            values(f"{where}.{key}" if where else str(key), a.get(key, MISSING), b.get(key, MISSING))
+    elif isinstance(a, list) and isinstance(b, list):
+        if a and b and all(isinstance(item, dict) for item in a + b):
+            records(where, a, b)
+        elif any(isinstance(item, (dict, list)) for item in a + b) and len(a) == len(b):
+            for number, pair in enumerate(zip(a, b)):
+                values(f"{where}[{number}]", *pair)
+        else:
+            whole(where, a, b)
+    else:
+        compared += 1
+        if not equal(a, b):
+            note(where, a, b)
+
+def form(item):
+    return json.dumps(item, ensure_ascii=False, sort_keys=True, default=str) if isinstance(item, (dict, list, tuple)) else plain(item)
+
+def whole(where, a, b):
+    # Items that have no key: what is only in one of the two.
+    global compared
+    compared += max(len(a), len(b))
+    left, right = Counter(map(form, a)), Counter(map(form, b))
+    only_a, only_b = list((left - right).elements()), list((right - left).elements())
+    if only_a or only_b:
+        note(f"{where}: only in", only_a, only_b)
+    elif [form(item) for item in a] != [form(item) for item in b]:
+        note(f"{where}: same items, other order", a, b)
+
+def records(where, a, b):
+    for key in a[0]:
+        left, right = ({str(plain(row.get(key))): row for row in rows} for rows in (a, b))
+        common = left.keys() & right.keys()
+        if len(left) < len(a) or len(right) < len(b) or 2 * len(common) < max(len(a), len(b)):
+            continue
+        for name in [*left, *(name for name in right if name not in left)]:
+            place = f"{where}[{key}={name}]"
+            if name in common:
+                values(place, left[name], right[name])
+            else:
+                note(place, left.get(name, MISSING), right.get(name, MISSING))
+        if [n for n in left if n in common] != [n for n in right if n in common]:
+            note(f"{where}: same records, other order", list(left), list(right))
+        return
+    whole(where, a, b)
+
+def table(where, text_a, text_b):
+    a, b = (list(csv.reader(io.StringIO(text.lstrip("\ufeff")))) for text in (text_a, text_b))
+    if a and b and a[0] == b[0] and len(set(a[0])) == len(a[0]) and len(a) > 1 and len(b) > 1:
+        records(where, *([dict(zip(rows[0], row)) for row in rows[1:] if row] for rows in (a, b)))
+    else:
+        whole(where, *([[plain(value) for value in row] for row in rows] for rows in (a, b)))
+
+def book(path, computed=False):
+    import openpyxl
+    if computed:
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(
+                ["soffice", "--headless", f"-env:UserInstallation=file://{folder}/profile",
+                 "--convert-to", "xlsx", "--outdir", folder, path], capture_output=True, timeout=40)
+            return book_values(openpyxl.load_workbook(f"{folder}/{os.path.basename(path)}", data_only=True))
+    return book_values(openpyxl.load_workbook(path))
+
+def book_values(workbook):
+    sheets = {}
+    for sheet in workbook.worksheets:
+        rows = [[cell.value for cell in row] for row in sheet.iter_rows()]
+        while rows and all(plain(value) == "" for value in rows[-1]):
+            rows.pop()
+        sheets[sheet.title] = rows
+    return sheets
+
+def column(number):
+    name = ""
+    while number:
+        number, rest = divmod(number - 1, 26)
+        name = chr(65 + rest) + name
+    return name
+
+def sheets(where, a, b):
+    global compared
+    for title in [*a, *(title for title in b if title not in a)]:
+        place = f"{where} {title}"
+        if title not in a or title not in b:
+            note(f"{place}: sheet", *("there" if title in side else MISSING for side in (a, b)))
+        elif len(a[title]) != len(b[title]):
+            note(f"{place}: number of rows", len(a[title]), len(b[title]))
+            whole(place, *([[plain(value) for value in row] for row in side[title]] for side in (a, b)))
+        else:
+            for number, (row_a, row_b) in enumerate(zip(a[title], b[title]), 1):
+                for index in range(max(len(row_a), len(row_b))):
+                    pair = [row[index] if index < len(row) else None for row in (row_a, row_b)]
+                    if plain(pair[0]) != "" or plain(pair[1]) != "":
+                        compared += 1
+                        if not equal(*pair):
+                            note(f"{place}!{column(index + 1)}{number}", *pair)
+
+def file(where, a, b):
+    global compared
+    with open(a, "rb") as one, open(b, "rb") as two:
+        left, right = one.read(), two.read()
+    kind = os.path.splitext(a)[1].lower()
+    if left == right:
+        compared += 1
+    elif kind in (".xlsx", ".xlsm"):
+        start = len(found)
+        sheets(where, book(a), book(b))
+        if any(str(value).startswith("=") for item in found[start:] for value in item[1:]):
+            del found[start:]
+            sheets(where, book(a, True), book(b, True))
+    else:
+        try:
+            left, right = left.decode("utf-8"), right.decode("utf-8")
+        except UnicodeDecodeError:
+            return note(where, f"{len(left)} bytes", f"{len(right)} bytes")
+        if kind == ".json":
+            values(where, json.loads(left), json.loads(right))
+        elif kind == ".csv":
+            table(where, left, right)
+        else:
+            compared += 1
+            a, b = ([plain(line) for line in text.splitlines() if line.strip()] for text in (left, right))
+            if a != b:
+                whole(f"{where} lines", a, b)
+
+def files(root):
+    return {
+        os.path.relpath(os.path.join(place, name), root): os.path.join(place, name)
+        for place, _, names in os.walk(root) for name in names}
+
+for path in spec["paths"]:
+    name = path[len(spec["output"]) + 1:].rstrip("/")
+    mine, other = path.rstrip("/"), f"{spec['second']}/{name}"
+    try:
+        if path.endswith("/"):
+            left, right = files(mine), files(other)
+            for part in sorted(left.keys() | right.keys()):
+                if part in left and part in right:
+                    file(f"{name}/{part}", left[part], right[part])
+                else:
+                    note(f"{name}/{part}", *("there" if part in side else MISSING for side in (left, right)))
+        elif os.path.isfile(other):
+            file(name, mine, other)
+    except Exception as exc:
+        note(name, "could not be compared", type(exc).__name__)
+
+def short(value):
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    return text if len(text) <= 300 else text[:300] + "..."
+
+print(json.dumps({"compared": compared, "count": len(found), "items": [
+    [where, short(a), short(b)] for where, a, b in found[:spec["shown"]]]}))
+"""
+
+
+def program_of(answer: str) -> str | None:
+    """The program in an answer, or None if it has none."""
+    blocks = re.findall(r"```(?:python|py)?[ \t]*\n(.*?)(?:```|\Z)", answer, re.S)
+    return max(blocks, key=len).strip() or None if blocks else None
+
+
+async def _script(environment, script: str, spec: dict, *more: str, timeout: float) -> dict:
+    command = shlex.join(["python3", "-I", "-c", script, json.dumps(spec), *more])
+    result = await environment.exec(command, timeout_sec=max(1, int(timeout)))
+    if result.return_code:
+        raise RuntimeError((result.stderr or "The script failed")[-300:])
+    return json.loads(result.stdout)
+
+
+class SecondSolution:
+    """Works beside the worker from the start. For tasks whose answer is a file made from files."""
+
+    def __init__(
+        self, client, environment, instruction: str, inputs: str, paths: list[str],
+        deadline: float, *, clock=_monotonic,
+    ) -> None:
+        self.client = client
+        self.environment = environment
+        self.paths = paths
+        self.deadline = deadline
+        self.clock = clock
+        self.folder = ""  # Of the last program that wrote every output.
+        self.records: list[dict] = []
+        self.messages = [
+            {"role": "system", "content": SECOND_PROMPT},
+            {"role": "user", "content": f"# TASK\n{instruction}\n\n# INPUTS\n{inputs}"},
+        ]
+        self.work = asyncio.create_task(self._solve())
+
+    def take_records(self) -> list[dict]:
+        records, self.records = self.records, []
+        return records
+
+    async def close(self) -> None:
+        self.work.cancel()
+        await asyncio.gather(self.work, return_exceptions=True)
+
+    async def _solve(self) -> None:
+        for number in range(1, SECOND_CALLS + 1):
+            left = self.deadline - RESERVE - self.clock()
+            if left < MIN_CALL:
+                return
+            answer = await self._ask(min(CALL_TIMEOUT, left))
+            program = program_of(answer)
+            if program is None:
+                return
+            self.messages += [
+                {"role": "assistant", "content": answer},
+                {"role": "user", "content": await self._run(program, f"{WORK}/{number}")},
+            ]
+
+    async def _ask(self, timeout: float) -> str:
+        response, _ = await create_patiently(
+            self.client,
+            model=SECOND_MODEL,
+            messages=self.messages,
+            max_tokens=SECOND_MAX_TOKENS,
+            stream=False,
+            timeout=timeout,
+            reasoning_effort="medium",
+        )
+        choice = response.choices[0] if response.choices else None
+        complete = bool(choice and choice.finish_reason == "stop" and choice.message.content)
+        self.records.append(
+            {"response": response, "model": SECOND_MODEL, "error": None if complete else "Incomplete"}
+        )
+        return choice.message.content if complete else ""
+
+    async def _run(self, program: str, folder: str) -> str:
+        """Run a program. Returns what its author needs to see next."""
+        spec = {
+            "folder": folder, "output": OUTPUT, "seconds": RUN_SECONDS, "chars": LOG_CHARS,
+            "setup": HELPERS_SETUP,
+        }
+        result = await _script(self.environment, _RUN_SCRIPT, spec, program, timeout=RUN_SECONDS + 10)
+        names = [path.removeprefix(OUTPUT + "/") for path in self.paths]
+        missing = [
+            name for name in names
+            if not any(file == name or name[-1] == "/" and file.startswith(name) for file in result["files"])
+        ]
+        if result["code"]:
+            return _FAILED.format(problem=f"exit code {result['code']}.", log=result["log"])
+        if missing:
+            return _FAILED.format(problem=f"not written: {', '.join(missing)}.", log=result["log"])
+        self.folder = folder
+        return _CHECK.format(files=", ".join(result["files"][:40]), log=result["log"])
+
+    async def check(self, extra: dict) -> str | None:
+        """What the worker must settle before the end, "" if both agree, None without a second result."""
+        started = self.clock()
+        await asyncio.wait([self.work], timeout=max(0.01, self.deadline - RESERVE - started))
+        await self.close()
+        if not self.folder:
+            return None
+        spec = {
+            "paths": self.paths, "output": OUTPUT, "second": f"{self.folder}/output", "shown": SHOWN,
+        }
+        try:
+            result = await _script(
+                self.environment, _COMPARE_SCRIPT, spec,
+                timeout=min(COMPARE_SECONDS, self.deadline - self.clock()),
+            )
+        except Exception:  # noqa: BLE001 - the comparison is optional
+            return None
+        if not result["compared"] and not result["count"]:
+            return None
+        extra["audit"] = {
+            "status": "second_differs" if result["count"] else "second_agrees",
+            "count": result["count"], "compared": result["compared"], "items": result["items"],
+            "model": SECOND_MODEL, "seconds": round(self.clock() - started, 1),
+        }
+        if not result["count"]:
+            return ""
+        items = [f"- {where}: yours {mine} | second {other}" for where, mine, other in result["items"]]
+        if result["count"] > len(items):
+            items.append(f"- and {result['count'] - len(items)} more")
+        return _DIFFERENT.format(count=result["count"], folder=self.folder, items="\n".join(items))

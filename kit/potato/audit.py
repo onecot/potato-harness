@@ -16,6 +16,7 @@ AUDIT_RESERVE = 90  # Left for the agent to act on the findings.
 FALLBACK_TIMEOUT = 45
 FALLBACK_MIN_LEFT = 100
 FLASH_TIMEOUT = 75  # 17 to 45 seconds are usual.
+FLASH_MAX_TOKENS = 24576  # 16384 were used up by the thinking in half of the spreadsheet tasks.
 FLASH_MIN_TIMEOUT = 40
 AUDIT_MIN_TURNS = 4
 CODE_CHARS = 3500
@@ -30,7 +31,7 @@ AUDIT_PROMPT = """You check finished office work done by someone else. Use only 
 
 Part 1, facts. The worker often types dates, times, IDs, names, amounts and limits into code or forms by hand and gets some wrong. Compare every typed fact with the source text in the documents or the log, field by field (whose, which date, which time, which record). Report each one that differs from its source, or that has no source in the case file.
 
-Part 2, rules. For every number, list and decision in the answer, write down the rule yourself from the task and the documents, before you look at how the worker did it. For every kind of source record that can matter (orders, refunds, receipts, busy slots, letters and so on), say when ANY such record counts for this item, from the record's own fields and its parent record. Do not start from the worker's selection: when a clause moves or carries over a record from another period, order, page or person, that record counts here too. Then compare with the code or the decision. Report every clause that is not carried out, or that is used for an item it does not cover. If the case file has WORKING RULES, the worker got them before the start: check them against the documents, then check that the code carries out every line.
+Part 2, rules. For every number, list and decision in the answer, write down the rule yourself from the task and the documents, before you look at how the worker did it. For every kind of source record that can matter (orders, refunds, receipts, busy slots, letters and so on), say when ANY such record counts for this item, from the record's own fields and its parent record. Do not start from the worker's selection: when a clause moves or carries over a record from another period, order, page or person, that record counts here too. Then compare with the code or the decision. Report every clause that is not carried out, or that is used for an item it does not cover. The code adds up right, so never add up columns yourself: check for single records, above all those next to a limit, that the code puts them into the right group. If the case file has WORKING RULES, the worker got them before the start: check them against the documents, then check that the code carries out every line.
 
 Part 3, decisions. Decide every item again yourself. For a refused, rejected or unplaced item, check that the quoted condition is really true and that no allowed option was left. For an approved item, check that every condition holds. If items compete for the same resource or the best total is wanted, list all combinations.
 
@@ -232,9 +233,13 @@ class Auditor:
 
     async def _ask_flash(self, case: str, timeout: float) -> list[dict] | None:
         thinking = {"extra_body": {"chat_template_kwargs": {"enable_thinking": True}}}
-        return await self._ask(FALLBACK_MODEL, case, timeout, **thinking)
+        return await self._ask(
+            FALLBACK_MODEL, case, timeout, max_tokens=FLASH_MAX_TOKENS, **thinking
+        )
 
-    async def _ask(self, model: str, case: str, timeout: float, **thinking) -> list[dict] | None:
+    async def _ask(
+        self, model: str, case: str, timeout: float, max_tokens: int = AUDIT_MAX_TOKENS, **thinking
+    ) -> list[dict] | None:
         self.model = model
         response, findings, error = None, None, None
         try:
@@ -245,7 +250,7 @@ class Auditor:
                     {"role": "system", "content": AUDIT_PROMPT},
                     {"role": "user", "content": case},
                 ],
-                max_tokens=AUDIT_MAX_TOKENS,
+                max_tokens=max_tokens,
                 stream=False,
                 timeout=timeout,
                 hedge=False,  # A long review is normal and costs many tokens.
@@ -268,6 +273,7 @@ class AuditGate:
         self.auditor = auditor
         self.paths = paths
         self.brief = ""  # The working rules the worker got, if any.
+        self.second = None  # A SecondSolution. Its comparison replaces the review of a finished task.
         self.plan_requested = False
         self.done = False
 
@@ -284,6 +290,11 @@ class AuditGate:
             return None
         outputs = await read_outputs(self.environment, self.paths, int(min(5, left)))
         finishing = call.function_name == "finish"
+        if finishing and self.second:
+            feedback = await self.second.check(extra)
+            if feedback is not None:
+                self.done = True
+                return feedback or None
         if not finishing and self.paths and outputs == [] and not self.plan_requested:
             self.plan_requested = True
             extra["audit"] = {"status": "plan_requested"}
