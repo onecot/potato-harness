@@ -10,6 +10,7 @@ import test_agent
 from harbor.environments.base import ExecResult
 from openai import APITimeoutError, BadRequestError
 from potato.agent import Potato, turns_within_time
+from potato.verify import MAX_RULE_CHARS, remember_rules
 from potato.context import EXTENDED_HISTORY_CHARS, RECENT_PAIRS, request_messages
 from test_agent import reply, tool
 
@@ -98,3 +99,33 @@ class ExtendedAgentTest(IsolatedAsyncioTestCase):
         trace = await self.run_extended()
         self.assertEqual(trace.extra, {"stop_reason": "time_limit"})
         self.create.assert_not_awaited()
+
+    async def test_rule_review_pauses_finish_once(self):
+        pdf = {"text_path": "/tmp/rules", "window": "Rule 5: break ties by revenue.", "render": {}}
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=json.dumps(pdf))
+        read = reply(tool('{"path":"/app/files/rules.pdf"}', "read_pdf"))
+        finish = reply(tool("{}", "finish"))
+        self.create.side_effect = [read, finish, finish]
+        trace = await self.run_extended(rule_check=True)
+        self.assertEqual(self.create.await_count, 3)
+        self.assertIn("break ties by revenue", trace.steps[3].observation.results[0].content)
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+        self.create.reset_mock(side_effect=True)
+        self.create.side_effect = [read, finish]
+        await self.run_extended()
+        self.assertEqual(self.create.await_count, 2)
+
+
+class RememberRulesTest(TestCase):
+    def test_only_short_task_documents_are_kept(self):
+        def result(text, **extra):
+            return json.dumps({"source": "pdftotext", "stdout": text, **extra})
+
+        rules = {}
+        remember_rules(rules, {"path": "/app/files/a.pdf"}, result("Rule 1"))
+        remember_rules(rules, {"path": "/tmp/b.pdf"}, result("Attachment"))
+        remember_rules(rules, {"path": "/app/files/long.pdf"}, result("x", next_offset=8000))
+        remember_rules(rules, {"path": "/app/files/big.pdf"}, result("x" * MAX_RULE_CHARS))
+        remember_rules(rules, {"path": "/app/files/scan.pdf"}, [{"type": "text", "text": "image"}])
+        remember_rules(rules, {"path": "/app/files/bad.pdf"}, '{"error": "No text."}')
+        self.assertEqual(rules, {"/app/files/a.pdf": "Rule 1"})

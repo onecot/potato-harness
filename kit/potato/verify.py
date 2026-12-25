@@ -9,6 +9,32 @@ from harbor.environments.base import BaseEnvironment
 from .outputs import output_paths
 
 MAX_VERIFY_BLOCKS = 2
+MAX_RULE_CHARS = 8000
+
+
+def remember_rules(rules: dict[str, str], arguments: dict, feedback: object) -> None:
+    """Keep the text of short PDFs supplied with the task. They usually hold its rules."""
+    path = arguments.get("path", "")
+    if not path.startswith("/app/files/") or arguments.get("offset") or not isinstance(feedback, str):
+        return
+    result = json.loads(feedback)
+    text = result.get("stdout", "")
+    if result.get("source") != "pdftotext" or "next_offset" in result or not text.strip():
+        return
+    if path in rules or sum(map(len, rules.values())) + len(text) <= MAX_RULE_CHARS:
+        rules[path] = text
+
+
+def rule_review(rules: dict[str, str]) -> str:
+    documents = "\n\n".join(f"[{path}]\n{text.strip()}" for path, text in rules.items())
+    return (
+        "Finish paused once for a rule review. Below are the task documents you read. Go through "
+        "every numbered rule and compare it with what your code or actions really did: exclusions, "
+        "tie-breaks, cutoff dates, rounding, priority order, and records with several items. In one "
+        "run_python call print the evidence for each rule that applies, then correct the outputs if "
+        "any differ. Do not repeat changes that were already applied. If everything matches, call "
+        "finish again.\n\n" + documents
+    )
 
 
 def _extract_top_keys(block: str) -> list[str]:

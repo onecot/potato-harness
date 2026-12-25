@@ -48,6 +48,8 @@ from .tools import (
 from .verify import (
     MAX_VERIFY_BLOCKS,
     inspect_files,
+    remember_rules,
+    rule_review,
     verify_browser_report,
     verify_files,
 )
@@ -177,6 +179,7 @@ class PotatoOptions(AgentOptions):
     planning: bool = False
     delivery_planning: bool = True
     verify: bool = True
+    rule_check: bool = False
     web: bool = True
     web_batch: bool = False
     web_submit: bool = True
@@ -604,6 +607,7 @@ class Potato(BaseAgent):
                     "planning": planning,
                     "delivery_planning": self.options.delivery_planning,
                     "verify": self.options.verify,
+                    **({"rule_check": True} if self.options.rule_check else {}),
                     **({"vision_facts": True} if self.options.vision_facts else {}),
                     **({"web_get": True} if origins else {}),
                     **(
@@ -636,6 +640,8 @@ class Potato(BaseAgent):
         form_views: tuple[int, ...] = ()
         verify_blocks = 0
         unconfirmed: list[dict] = []
+        rules: dict[str, str] = {}
+        rules_reviewed = False
         pending_checkpoint = False
         checkpoint_statuses: list[dict[str, str]] | None = None
         checkpoint_issues: list[str] | None = None
@@ -819,6 +825,15 @@ class Potato(BaseAgent):
                             observation = ObservationResult(
                                 source_call_id=call.tool_call_id, content=feedback
                             )
+                        elif (
+                            self.options.rule_check and rules and not rules_reviewed and turns_left > 2
+                        ):
+                            rules_reviewed = True
+                            step.extra["rule_review"] = sorted(rules)
+                            feedback = rule_review(rules)
+                            observation = ObservationResult(
+                                source_call_id=call.tool_call_id, content=feedback
+                            )
                         else:
                             missing_report = browser and desktop.report_status == ""
                             trajectory.extra = {
@@ -853,6 +868,8 @@ class Potato(BaseAgent):
                             vision=vision,
                             output_limit=EXTENDED_OUTPUT_CHARS if extended else OUTPUT_CHARS,
                         )
+                        if self.options.rule_check and call.function_name == "read_pdf":
+                            remember_rules(rules, call.arguments, feedback)
                         if call.function_name == "web_submit" and origins:
                             track_confirmations(unconfirmed, call.arguments, json.loads(feedback))
                         if post_write_action:
