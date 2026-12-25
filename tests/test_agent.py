@@ -565,8 +565,9 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(
             trace.steps[0].message,
             SYSTEM_PROMPT + WEB_PROMPT + WEB_SUBMIT_PROMPT + WEB_BATCH_PROMPT
-            + "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
-            "Use page=N to render another page, then call view_image with the returned image_path."
+            + "\nScanned PDFs: read_pdf returns page images; use pages=[...] to view several at once. "
+            "With several files, skim each first page to triage before reading deeply. "
+            "Note facts in Python variables."
             + DELIVERY_PLAN_PROMPT
         )
         self.assertTrue(trace.agent.extra["web_get"])
@@ -606,8 +607,9 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(
             trace.steps[0].message,
             SYSTEM_PROMPT + WEB_PROMPT + WEB_SUBMIT_PROMPT
-            + "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
-            "Use page=N to render another page, then call view_image with the returned image_path.",
+            + "\nScanned PDFs: read_pdf returns page images; use pages=[...] to view several at once. "
+            "With several files, skim each first page to triage before reading deeply. "
+            "Note facts in Python variables.",
         )
         self.assertNotIn("web_batch", trace.agent.extra)
         self.assertTrue(trace.agent.extra["web_get"])
@@ -664,8 +666,9 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(
             request["messages"][0]["content"],
             SYSTEM_PROMPT
-            + "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
-            "Use page=N to render another page, then call view_image with the returned image_path."
+            + "\nScanned PDFs: read_pdf returns page images; use pages=[...] to view several at once. "
+            "With several files, skim each first page to triage before reading deeply. "
+            "Note facts in Python variables."
             + "\nYou have 30 calls left including this one and finish.",
         )
         self.assertTrue(

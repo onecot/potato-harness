@@ -71,6 +71,26 @@ class ContextTest(TestCase):
         self.assertEqual(messages[5], self.history[5])
         self.assertEqual(self.history[3]["content"][0]["image_url"]["url"], "first")
 
+    def test_multi_image_history_is_capped_and_names_what_was_seen(self):
+        def images(name, count):
+            return [
+                part
+                for page in range(1, count + 1)
+                for part in (
+                    {"type": "text", "text": f"[image: /app/{name}.pdf page {page}]"},
+                    {"type": "image_url", "image_url": {"url": f"{name}{page}"}},
+                )
+            ]
+
+        for name, count in (("a", 4), ("b", 4), ("c", 6)):
+            self.add_pair(images(name, count))
+        before = deepcopy(self.history)
+        messages = request_messages(self.history, 10)
+        self.assertEqual(messages[7]["content"][:-1], self.history[7]["content"])  # Note appended.
+        self.assertIn("/app/b.pdf pages 1, 2, 3, 4", messages[5]["content"])
+        self.assertIn("/app/a.pdf pages 1, 2, 3, 4", messages[3]["content"])
+        self.assertEqual(self.history, before)
+
     def test_two_recent_pdf_extractions_survive_later_tool_calls(self):
         for index in range(3):
             text = "a" * 1100 + f"rule {index}" + "b" * 1100

@@ -1,6 +1,7 @@
 """Build a smaller view of the history without editing the original observations."""
 
 import json
+import re
 from copy import deepcopy
 
 from .outputs import checkpoint_note, output_note, post_write_note
@@ -12,6 +13,8 @@ OLD_TEXT_LIMIT = 500
 # leaves room in a 64K-token context for the prompt, tools, images and 8,192 output tokens.
 EXTENDED_HISTORY_CHARS = 20_000
 OLD_CODE_LIMIT = 1200
+MAX_REQUEST_IMAGES = 8
+_IMAGE_LABEL = re.compile(r"\[image: (.*?)(?: page (\d+))?\]")
 
 
 def browser_images(history: list[dict]) -> set[int]:
@@ -161,6 +164,29 @@ def progress_note(used: int, left: int) -> str:
     return ""
 
 
+def omitted_images(content: list[dict], call: dict) -> str:
+    """Name the files and pages already seen so they are not rendered again."""
+    seen = {}
+    for part in content:
+        label = _IMAGE_LABEL.fullmatch(part.get("text", ""))
+        if label:
+            pages = seen.setdefault(label[1], [])
+            if label[2]:
+                pages.append(label[2])
+    if not seen:
+        try:
+            path = json.loads(call["tool_calls"][0]["function"]["arguments"]).get("path")
+        except (KeyError, IndexError, ValueError, AttributeError):
+            path = None
+        if not isinstance(path, str):
+            return "Older image omitted. Reopen if needed."
+        seen = {path: []}
+    viewed = "; ".join(
+        f"{path} pages {', '.join(pages)}" if pages else path for path, pages in seen.items()
+    )
+    return f"Older images omitted. Already viewed: {viewed}. Use your notes; reopen only if needed."
+
+
 def request_messages(
     history: list[dict],
     turns_left: int,
@@ -191,6 +217,7 @@ def request_messages(
     documents_left = 2
     latest_plan = None
     seen_image = False
+    images_sent = 0
     retained = browser_images(history) if browser else None
     if retained is not None:
         if turns_left == 1 and form_views:
@@ -223,9 +250,14 @@ def request_messages(
             continue
         content = message["content"]
         if isinstance(content, list):
-            omit = i not in retained if retained is not None else seen_image and i < image_start
-            if omit:
-                messages[i] = {**message, "content": "Older image omitted. Reopen if needed."}
+            count = sum(part.get("type") == "image_url" for part in content)
+            if retained is not None:
+                if i not in retained:
+                    messages[i] = {**message, "content": "Older image omitted. Reopen if needed."}
+            elif seen_image and (i < image_start or images_sent + count > MAX_REQUEST_IMAGES):
+                messages[i] = {**message, "content": omitted_images(content, history[i - 1])}
+            else:
+                images_sent += count
             seen_image = True
         elif content.startswith("{") and len(content) > OLD_TEXT_LIMIT:
             result = json.loads(content)

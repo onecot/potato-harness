@@ -7,6 +7,7 @@ import re
 import shlex
 from copy import deepcopy
 from pathlib import Path
+from time import monotonic
 
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.models.trajectories import (
@@ -21,7 +22,8 @@ from .desktop import ACTIONS, Desktop
 from .python_session import PythonSession
 from .web import WEB_GET, WEB_GET_BATCH, WEB_SUBMIT, web_get, web_submit
 
-MAX_IMAGE_BYTES = 4 * 1024 * 1024
+MAX_IMAGE_BYTES = 4 * 1024 * 1024  # Also the total for all images of one call.
+MAX_BATCH_IMAGES = 6
 PDF_CHARS = 8000
 OUTPUT_CHARS = 2000
 EXTENDED_OUTPUT_CHARS = 8000  # Used with --ak extended=true.
@@ -63,11 +65,23 @@ VIEW_IMAGE = {
     "type": "function",
     "function": {
         "name": "view_image",
-        "description": "View a PNG or JPEG in the task container. Provide an absolute file path.",
+        "description": (
+            "View PNG or JPEG files in the task container by absolute path. "
+            "Use paths to view several images in one call."
+        ),
         "parameters": {
             "type": "object",
-            "properties": {"path": {"type": "string"}},
-            "required": ["path"],
+            "properties": {
+                "path": {"type": "string"},
+                "paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": MAX_BATCH_IMAGES,
+                    "description": "Use instead of path for several images.",
+                },
+            },
+            "required": [],
             "additionalProperties": False,
         },
     },
@@ -80,7 +94,7 @@ READ_PDF = {
             "Extract a PDF in the container. Read the layout-preserving text in stdout. "
             "Use text_path in scripts for the complete UTF-8 text, including tables. "
             "For longer documents, pass next_offset as offset to continue reading. "
-            "For scanned pages, use page to render a PNG, then view the returned image_path."
+            "Scanned PDFs return page images directly. Use pages to see other pages."
         ),
         "parameters": {
             "type": "object",
@@ -94,7 +108,15 @@ READ_PDF = {
                 "page": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Optional 1-based page number to render as PNG.",
+                    "description": "Optional 1-based page number to view as an image.",
+                },
+                "pages": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 1},
+                    "minItems": 1,
+                    "maxItems": MAX_BATCH_IMAGES,
+                    "uniqueItems": True,
+                    "description": "1-based page numbers to view as images in one call.",
                 },
             },
             "required": ["path"],
@@ -185,7 +207,8 @@ def tool_definitions(
             "Use text_path in scripts for the complete UTF-8 text, including tables. "
             "For longer documents, pass next_offset as offset to continue reading."
         )
-        read_pdf_tool["function"]["parameters"]["properties"].pop("page", None)
+        for key in ("page", "pages"):
+            read_pdf_tool["function"]["parameters"]["properties"].pop(key, None)
     if copy_enabled:
         tools.insert(-1, deepcopy(COPY_FILES))
     if not planning:
@@ -273,9 +296,11 @@ def parse_call(
                 "run_shell": "command", "run_python": "code", "web_get": "url",
                 "copy_files": "files",
             }.get(name, "path")
+            if name == "view_image" and "paths" in args:
+                key = "paths"  # Passing both path and paths is rejected below.
             allowed = {key, "offset"} if name == "read_pdf" else {key}
             if name == "read_pdf" and pdf_render:
-                allowed.add("page")
+                allowed.update(("page", "pages"))
             if planning:
                 # Some gateways omit required metadata. Keep a valid action and reuse
                 # the last checklist rather than losing the entire trial.
@@ -284,8 +309,15 @@ def parse_call(
                 raise ToolArgumentsError(tool_call)
             if "offset" in args and (type(args["offset"]) is not int or args["offset"] < 0):
                 raise ToolArgumentsError(tool_call)
+            if "pages" in args and ("page" in args or not _valid_pages(args["pages"])):
+                raise ToolArgumentsError(tool_call)
             value = args[key]
-            if name == "copy_files":
+            if key == "paths":
+                if not isinstance(value, list) or not 1 <= len(value) <= MAX_BATCH_IMAGES or not all(
+                    isinstance(item, str) and item.strip() and "\x00" not in item for item in value
+                ):
+                    raise ToolArgumentsError(tool_call)
+            elif name == "copy_files":
                 if (
                     not isinstance(value, list) or not 1 <= len(value) <= 20
                     or any(
@@ -324,6 +356,15 @@ def parse_call(
     return tool_call
 
 
+def _valid_pages(pages: object) -> bool:
+    return (
+        isinstance(pages, list)
+        and 1 <= len(pages) <= MAX_BATCH_IMAGES
+        and all(type(page) is int and page >= 1 for page in pages)
+        and len(set(pages)) == len(pages)
+    )
+
+
 def shell_output(text: str | None, limit: int = 2000) -> str:
     """Avoid replaying binary dumps and session cookies on every turn."""
     if not text:
@@ -347,7 +388,7 @@ async def view_image(
         return "Use an absolute image path in the task container."
     if path.lower().endswith(".pdf"):
         if pdf_render:
-            return "Use read_pdf with page=1, then view the returned image_path."
+            return "Use read_pdf with pages=[1] to view PDF pages."
         return "Use read_pdf for text, or render a page with pdftoppm -png first."
 
     # Read one byte past the limit so an oversized image is never sent partially.
@@ -369,15 +410,48 @@ async def view_image(
     return "Expected a complete PNG or JPEG. Convert the file with run_shell first."
 
 
+async def view_images(
+    paths: list[str], environment: BaseEnvironment, timeout_sec: int, *, pdf_render: bool = True
+) -> tuple[list[tuple[str, bytes]], list[dict]]:
+    """Read several images under one size and time budget, reporting each failure."""
+    images, errors, used = [], [], 0
+    deadline = monotonic() + timeout_sec
+    for path in paths:
+        left = int(deadline - monotonic())
+        if left < 1:
+            errors.append({"path": path, "error": "Skipped: time limit reached."})
+            continue
+        try:
+            image = await view_image(path, environment, left, pdf_render=pdf_render)
+        except (RuntimeError, TimeoutError):
+            image = "Image read timed out or the container command failed."
+        if isinstance(image, str):
+            errors.append({"path": path, "error": image})
+        elif used + len(image) > MAX_IMAGE_BYTES:
+            errors.append({"path": path, "error": "Omitted: total exceeds 4 MiB. View it separately."})
+        else:
+            used += len(image)
+            images.append((f"[image: {path}]", image))
+    return images, errors
+
+
 # Run inside the task container. Keep text extraction and rendering in private /tmp paths.
 _PDF_PROCESS = r"""
-import json, os, shutil, subprocess, sys, tempfile
+import base64, json, os, re, shutil, subprocess, sys, tempfile, time
 
-source, offset, size, requested, render_enabled = sys.argv[1:]
+source, offset, size, requested, render_enabled, seconds = sys.argv[1:]
 offset, size, render_enabled = int(offset), int(size), render_enabled == "1"
+deadline = time.monotonic() + int(seconds)
+LIMIT = 4 * 1024 * 1024
 text_path = None
 window = ""
 text_error = None
+scanned = False
+breaks = 0
+
+def limit(seconds):
+    return max(0.1, min(seconds, deadline - time.monotonic()))
+
 if not requested and not shutil.which("pdftotext"):
     text_error = "pdftotext is not installed."
 elif not requested:
@@ -386,7 +460,7 @@ elif not requested:
     try:
         result = subprocess.run(
             ["pdftotext", "-layout", "-enc", "UTF-8", source, text_path],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True, timeout=limit(20),
         )
         if result.returncode:
             text_error = result.stderr.strip()[:300] or "pdftotext failed."
@@ -401,65 +475,131 @@ elif not requested:
                         break
                     skip -= len(chunk)
                 window = f.read(size + 1)
+            scanned = True
+            with open(text_path, encoding="utf-8") as f:
+                for chunk in iter(lambda: f.read(65536), ""):
+                    breaks += chunk.count("\f")
+                    scanned = scanned and not chunk.strip()
     except subprocess.TimeoutExpired:
         text_error = "pdftotext timed out."
         os.unlink(text_path)
         text_path = None
 
-page = int(requested) if requested else (
-    1 if render_enabled and offset == 0 and not window.strip() and not text_error else None
-)
+page_count = 0
+if shutil.which("pdfinfo"):
+    try:
+        info = subprocess.run(["pdfinfo", source], capture_output=True, timeout=limit(5))
+        found = re.search(rb"^Pages:\s+(\d+)", info.stdout, re.M)
+        page_count = int(found.group(1)) if found else 0
+    except subprocess.TimeoutExpired:
+        pass
+page_count = page_count or breaks
+
+wanted = [int(n) for n in requested.split(",") if n]
+if not wanted and render_enabled and scanned:
+    wanted = list(range(1, min(page_count or 4, 4) + 1))
+
 render = {"status": "not_requested"}
-if page is not None:
-    if not shutil.which("pdftoppm"):
-        render = {"status": "unavailable", "diagnostic": "pdftoppm is not installed."}
-    else:
-        folder = tempfile.mkdtemp(prefix="potato-pdf-render-", dir="/tmp")
-        prefix = os.path.join(folder, "page")
-        try:
-            result = subprocess.run(
-                ["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile",
-                 "-scale-to", "1400", "-png", source, prefix],
-                capture_output=True, text=True, timeout=20,
-            )
-            image = prefix + ".png"
-            if result.returncode or not os.path.isfile(image):
-                detail = result.stderr.strip()[:240] or "pdftoppm produced no image."
-                render = {"status": "failed", "diagnostic": detail}
-                shutil.rmtree(folder, ignore_errors=True)
-            else:
-                with open(image, "rb") as f:
-                    data = f.read(4 * 1024 * 1024 + 1)
-                if len(data) > 4 * 1024 * 1024:
-                    render = {"status": "failed", "diagnostic": "Rendered image exceeds 4 MiB."}
-                    shutil.rmtree(folder, ignore_errors=True)
-                elif not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB`\x82"):
-                    render = {"status": "failed", "diagnostic": "pdftoppm did not produce a complete PNG."}
-                    shutil.rmtree(folder, ignore_errors=True)
+if wanted and not shutil.which("pdftoppm"):
+    render = {"status": "unavailable", "diagnostic": "pdftoppm is not installed."}
+elif wanted:
+    folder = tempfile.mkdtemp(prefix="potato-pdf-render-", dir="/tmp")
+    pages, errors, omitted, used = [], [], [], 0
+    for page in wanted:
+        prefix = os.path.join(folder, "page-%d" % page)
+        image = prefix + ".jpg"
+        status, detail = "failed", None
+        if time.monotonic() >= deadline:
+            status, detail = "timeout", "Skipped: time limit reached."
+        else:
+            try:
+                result = subprocess.run(
+                    ["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile",
+                     "-scale-to", "1200", "-gray", "-jpeg", "-jpegopt", "quality=80",
+                     source, prefix],
+                    capture_output=True, text=True, timeout=limit(20),
+                )
+                if result.returncode or not os.path.isfile(image):
+                    detail = result.stderr.strip()[:240] or "pdftoppm produced no image."
                 else:
-                    render = {"status": "rendered", "page": page, "image_path": image}
-        except subprocess.TimeoutExpired:
-            render = {"status": "timeout", "diagnostic": "pdftoppm timed out."}
-            shutil.rmtree(folder, ignore_errors=True)
-print(json.dumps({"text_path": text_path, "window": window,
-                  "text_error": text_error, "render": render}, ensure_ascii=False))
+                    with open(image, "rb") as f:
+                        data = f.read(LIMIT + 1)
+                    if not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9"):
+                        detail = "pdftoppm did not produce a complete JPEG."
+                    elif used + len(data) > LIMIT:
+                        omitted.append(page)
+                        os.unlink(image)
+                        continue
+                    else:
+                        used += len(data)
+                        pages.append({"page": page, "image_path": image,
+                                      "data": base64.b64encode(data).decode("ascii")})
+                        continue
+            except subprocess.TimeoutExpired:
+                status, detail = "timeout", "pdftoppm timed out."
+        errors.append({"page": page, "status": status, "diagnostic": detail})
+    if pages:
+        render = {"status": "rendered", "pages": pages}
+    elif errors:
+        render = {"status": errors[0]["status"], "diagnostic": errors[0]["diagnostic"]}
+    else:
+        render = {"status": "failed", "diagnostic": "Rendered image exceeds 4 MiB."}
+    render.update(errors=errors, omitted=omitted)
+    if not pages:
+        shutil.rmtree(folder, ignore_errors=True)
+print(json.dumps({"text_path": text_path, "window": window, "scanned": scanned,
+                  "page_count": page_count, "text_error": text_error,
+                  "render": render}, ensure_ascii=False))
 """
+
+
+def _render_fields(data: dict) -> tuple[dict, list[dict]]:
+    """Split the renderer report into model-visible fields and the image bytes."""
+    render = data.get("render", {})
+    fields = {"page_count": data["page_count"]} if data.get("page_count") else {}
+    images = []
+    for item in render.get("pages", []):
+        try:
+            image = base64.b64decode(item["data"], validate=True)
+        except (KeyError, TypeError, ValueError):
+            continue
+        images.append({"page": item["page"], "image_path": item["image_path"], "data": image})
+    if len(images) == 1:
+        fields.update(image_path=images[0]["image_path"], page=images[0]["page"])
+    elif images:
+        fields["rendered_pages"] = [
+            {"page": item["page"], "image_path": item["image_path"]} for item in images
+        ]
+    if render.get("errors") and images:
+        fields["page_errors"] = [
+            {"page": e["page"], "diagnostic": e["diagnostic"]} for e in render["errors"]
+        ]
+    if render.get("omitted"):
+        fields["omitted_pages"] = render["omitted"]
+        fields["omitted_note"] = "Over the 4 MiB limit. Request these pages separately."
+    if images:
+        fields["images"] = images
+    return fields, images
 
 
 async def read_pdf(
     path: str, environment: BaseEnvironment, timeout_sec: int, offset: int = 0,
-    page: int | None = None, *, render_enabled: bool = True,
+    page: int | None = None, *, pages: list[int] | None = None, render_enabled: bool = True,
 ) -> dict:
-    """Keep text pagination intact and optionally render one page to a private PNG."""
+    """Keep text pagination intact and return page images for scans or requested pages."""
     if not path.startswith("/"):
         return {"error": "Use an absolute PDF path in the task container."}
     if page is not None and (type(page) is not int or page < 1):
         return {"error": "page must be a positive integer."}
-    if not render_enabled and page is not None:
+    if pages is not None and (page is not None or not _valid_pages(pages)):
+        return {"error": f"pages must be 1-{MAX_BATCH_IMAGES} unique positive integers, without page."}
+    wanted = pages if pages is not None else [page] if page is not None else []
+    if not render_enabled and wanted:
         return {"error": "Page rendering is disabled."}
     command = shlex.join([
         "python3", "-I", "-c", _PDF_PROCESS, path, str(offset), str(PDF_CHARS),
-        str(page or ""), "1" if render_enabled else "0",
+        ",".join(map(str, wanted)), "1" if render_enabled else "0",
+        str(max(1, min(timeout_sec - 2, 45))),
     ])
     try:
         result = await environment.exec(command, timeout_sec=timeout_sec)
@@ -478,26 +618,29 @@ async def read_pdf(
         return {"error": "PDF text transfer failed."}
     text_path, window = data.get("text_path"), data.get("window", "")
     text_error, render = data.get("text_error"), data.get("render", {})
-    if text_error and not (page is not None and render.get("status") == "rendered"):
+    fields, images = _render_fields(data)
+    if text_error and not (wanted and images):
         return {
             "error": "PDF extraction failed. Check the path and pdftotext.",
             "stderr": shell_output(text_error),
         }
     if text_path is None:
-        if not render_enabled and page is None:
+        if not render_enabled and not wanted:
             return {"error": "No extractable text. Render with pdftoppm -png and use view_image."}
         return {
             "render_status": render.get("status"),
-            **({"image_path": render["image_path"], "page": render["page"]}
-               if render.get("status") == "rendered" else {}),
+            **fields,
             **({"diagnostic": text_error or render.get("diagnostic")}
                if text_error or render.get("diagnostic") else {}),
         }
-    if not offset and len(window) <= PDF_CHARS and not window.strip() and render.get("status") != "rendered":
+    scanned = data.get("scanned") or (not offset and len(window) <= PDF_CHARS and not window.strip())
+    if scanned and not images:
         if not render_enabled:
             return {"error": "No extractable text. Render with pdftoppm -png and use view_image."}
         return {
             "error": "No extractable text.",
+            "scanned": True,
+            **fields,
             "render_status": render.get("status"),
             **({"diagnostic": render["diagnostic"]} if render.get("diagnostic") else {}),
         }
@@ -511,11 +654,18 @@ async def read_pdf(
             "the table into a dictionary by hand. Check parsed entries against the source."
         ),
     }
-    if len(window) > PDF_CHARS:
+    if scanned:
+        payload = {
+            "source": "pdf_scan",
+            "scanned": True,
+            "usage": "No text layer. Read the page images below and note facts in Python variables.",
+        }
+        if data.get("page_count", 0) > len(images):
+            payload["more_pages"] = "Call read_pdf with pages=[...] (up to 6) for other pages."
+    elif len(window) > PDF_CHARS:
         payload["next_offset"] = offset + PDF_CHARS
-    if render.get("status") == "rendered":
-        payload.update({"image_path": render["image_path"], "page": render["page"]})
-    elif render.get("status") not in (None, "not_requested"):
+    payload.update(fields)
+    if not images and render.get("status") not in (None, "not_requested"):
         payload["render_status"] = render["status"]
         if render.get("diagnostic"):
             payload["render_diagnostic"] = render["diagnostic"]
@@ -707,21 +857,44 @@ def execution_feedback(
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _image_part(image: bytes, target: Path) -> tuple[dict, ContentPart]:
+    """Write one image for the trajectory and build its inline API part."""
+    target.write_bytes(image)
+    source = ImageSource(media_type=f"image/{target.suffix[1:]}", path=target.name)
+    encoded = base64.b64encode(image).decode("ascii")
+    url = f"data:{source.media_type};base64,{encoded}"
+    return {"type": "image_url", "image_url": {"url": url}}, ContentPart(type="image", source=source)
+
+
+def _extension(image: bytes) -> str:
+    return "png" if image.startswith(b"\x89PNG") else "jpeg"
+
+
 def image_feedback(
     image: bytes, logs_dir: Path, step_id: int, call_id: str, caption: str = ""
 ) -> tuple[list[dict], ObservationResult]:
     """Send the image inline, but store a relative file reference in the trajectory."""
-    extension = "png" if image.startswith(b"\x89PNG") else "jpeg"
-    target = logs_dir / f"step-{step_id}.{extension}"
-    target.write_bytes(image)
-    source = ImageSource(media_type=f"image/{extension}", path=target.name)
-    parts = [ContentPart(type="image", source=source)]
-    encoded = base64.b64encode(image).decode("ascii")
-    url = f"data:{source.media_type};base64,{encoded}"
-    feedback = [{"type": "image_url", "image_url": {"url": url}}]
+    item, part = _image_part(image, logs_dir / f"step-{step_id}.{_extension(image)}")
+    feedback, parts = [item], [part]
     if caption:
         parts.append(ContentPart(type="text", text=caption))
         feedback.append({"type": "text", "text": caption})
+    return feedback, ObservationResult(source_call_id=call_id, content=parts)
+
+
+def images_feedback(
+    images: list[tuple[str, bytes]], summary: str, logs_dir: Path, step_id: int, call_id: str
+) -> tuple[list[dict], ObservationResult]:
+    """Send a summary and labelled images, one log file per image."""
+    feedback, parts = [], []
+    if summary:
+        feedback.append({"type": "text", "text": summary})
+        parts.append(ContentPart(type="text", text=summary))
+    for number, (label, image) in enumerate(images, 1):
+        suffix = f"-{number}" if len(images) > 1 else ""
+        item, part = _image_part(image, logs_dir / f"step-{step_id}{suffix}.{_extension(image)}")
+        feedback += [{"type": "text", "text": label}, item]
+        parts += [ContentPart(type="text", text=label), part]
     return feedback, ObservationResult(source_call_id=call_id, content=parts)
 
 
@@ -806,14 +979,29 @@ async def execute_tool(
             call.arguments["path"], environment, timeout_sec,
             offset=call.arguments.get("offset", 0), page=call.arguments.get("page"),
             render_enabled=pdf_render,
+            **({"pages": call.arguments["pages"]} if "pages" in call.arguments else {}),
         )
+        images = payload.pop("images", [])
         feedback = json.dumps(payload, ensure_ascii=False)
+        if images:
+            path = call.arguments["path"]
+            return images_feedback(
+                [(f"[image: {path} page {item['page']}]", item["data"]) for item in images],
+                feedback, logs_dir, step_id, call.tool_call_id,
+            )
     elif call.function_name == "copy_files":
         payload = await copy_files(
             call.arguments["files"], environment, timeout_sec, declared_outputs or [],
             declared_inputs=declared_inputs,
         )
         feedback = json.dumps(payload, ensure_ascii=False)
+    elif call.function_name == "view_image" and "paths" in call.arguments:
+        images, errors = await view_images(
+            call.arguments["paths"], environment, timeout_sec, pdf_render=pdf_render
+        )
+        feedback = json.dumps({"errors": errors}, ensure_ascii=False) if errors else ""
+        if images:
+            return images_feedback(images, feedback, logs_dir, step_id, call.tool_call_id)
     elif call.function_name == "view_image":
         image = await view_image(call.arguments["path"], environment, timeout_sec, pdf_render=pdf_render)
         if isinstance(image, bytes):
