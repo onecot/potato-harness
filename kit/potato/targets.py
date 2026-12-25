@@ -8,6 +8,7 @@ import numpy as np
 PINK = (120, 0, 210)
 MAX_TARGETS = 160  # Numbered controls of one page. Links are found by their text.
 SELECTED = (132, 105, 74)  # Selected row in Tk's default theme (BGR).
+BUTTON_FACE = 239  # Gray of Chromium's own buttons.
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,10 @@ def _control_kind(image: np.ndarray, x: int, y: int, w: int, h: int) -> str:
     left, right = columns[0], w - 6 - 1 - columns[-1]
     if abs(int(left) - int(right)) > 5 or left < 3 or w > 320:
         return "field"
-    return "button" if w >= 40 or h > 22 else "badge"
+    if w >= 40 or h > 22:
+        return "button"
+    fill = np.median(image[y + 2 : y + h - 2, x + 2 : x + w - 2], axis=(0, 1))
+    return "button" if np.abs(fill - BUTTON_FACE).max() <= 1 else "badge"
 
 
 def _outlined(image: np.ndarray) -> list[Target]:

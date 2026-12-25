@@ -58,12 +58,15 @@ class ToolSetTest(TestCase):
 
     def test_a_step_called_like_a_tool_is_accepted(self):
         call = parse_call(response("click", label="PC-1"), desktop=desktop_for(WEB))
-        self.assertEqual((call.function_name, call.arguments), ("click", {"label": "PC-1"}))
+        steps = {"steps": [{"action": "click", "label": "PC-1"}]}
+        self.assertEqual((call.function_name, call.arguments), ("act", steps))
 
     def test_planning_does_not_leak_into_other_sessions(self):
         desktop = Desktop("x11")
         tools = tool_definitions(True, desktop)
-        self.assertIn("plan", tools[0]["function"]["parameters"]["required"])
+        look = tools[0]["function"]["parameters"]
+        self.assertIn("plan", look["properties"])
+        self.assertNotIn("plan", look["required"])
         self.assertNotIn(
             "plan", tool_definitions(False, desktop)[0]["function"]["parameters"]["properties"]
         )

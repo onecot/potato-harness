@@ -10,7 +10,7 @@ from harbor.environments.base import BaseEnvironment, ExecResult
 # Harbor exec starts a fresh shell each time. A local Unix socket connects each
 # short-lived client to the same interpreter. Only JSON crosses this boundary.
 _WORKER = r"""
-import json, os, signal, socket, sys, tempfile, traceback, types
+import ast, json, os, signal, socket, sys, tempfile, traceback, types
 
 listener = socket.socket(fileno=int(sys.argv[1]))
 listener.settimeout(600)
@@ -22,6 +22,56 @@ for source in setup:
         exec(compile(source, "<setup>", "exec"), namespace)
     except Exception:
         pass  # The session still works without the predefined helpers.
+predefined = {n: f for n, f in namespace.items() if type(f) is types.FunctionType and n[0] != "_"}
+
+def parse(code):
+    # An own version of a predefined helper has replaced a tested one by a wrong one, so it is left out.
+    tree, names = ast.parse(code, "<run_python>"), []
+    for node in list(tree.body):
+        if isinstance(node, ast.FunctionDef) and node.name in predefined:
+            if len(node.args.args) == predefined[node.name].__code__.co_argcount:
+                tree.body.remove(node)
+                names.append(node.name)
+    return tree, names
+
+PARSER = set(
+    "Decimal Exception InvalidOperation TypeError ValueError all any bool compile endswith findall float "
+    "format fullmatch group groups int isdigit isinstance isnumeric join len lower lstrip match max min "
+    "number re replace round rsplit rstrip search split startswith str strip sub sum translate maketrans "
+    "tuple list upper".split()
+)
+
+def used(code):
+    names = set(code.co_names)
+    for value in code.co_consts:
+        if type(value) is types.CodeType:
+            names |= used(value)
+    return names
+
+def wrong_parser(before):
+    # Try new functions that turn text into a number on two amounts. Only known names, so no side effects.
+    if "number" not in predefined:
+        return ""
+    for name, value in list(namespace.items()):
+        if type(value) is not types.FunctionType or before.get(name) is value or value in predefined.values():
+            continue
+        code, names = value.__code__, used(value.__code__)
+        if code.co_argcount - len(value.__defaults__ or ()) != 1 or not names <= PARSER:
+            continue
+        if not names & {"replace", "sub", "translate", "findall", "join"} or not names & {"float", "int", "Decimal"}:
+            continue
+        for text, right in (("2.650.000 \u20ab", 2650000), ("975.000 \u20ab", 975000)):
+            try:
+                result = value(text)
+                if isinstance(result, bool) or float(result) == right:
+                    continue
+            except Exception:
+                break
+            return (
+                f"[harness] Wrong amounts: your {name}({text!r}) returns {result!r}, but the amount is {right}. "
+                "Everything computed with it is wrong. Use the predefined number(text) and compute again."
+            )
+    return ""
 
 def live_names():
     # Prefer reusable definitions over loop counters. Never inspect or print values.
@@ -54,12 +104,21 @@ def execute(code, timeout):
         os.dup2(out.fileno(), 1)
         os.dup2(err.fileno(), 2)
         status = 0
+        before = dict(namespace)
         signal.alarm(timeout)
         try:
-            exec(compile(code, "<run_python>", "exec"), namespace)
+            tree, ignored = parse(code)
+            for name in ignored:
+                print(f"[harness] {name}() is predefined and tested. Your own version of it was not used.")
+            exec(compile(tree, "<run_python>", "exec"), namespace)
         except BaseException:
             traceback.print_exc()
             status = 1
+        try:
+            if warning := wrong_parser(before):
+                print(warning)
+        except BaseException:
+            pass
         finally:
             signal.alarm(0)
             sys.stdout.flush()

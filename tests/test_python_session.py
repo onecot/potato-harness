@@ -10,6 +10,7 @@ from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import AsyncMock
 
 from harbor.environments.base import ExecResult
+from potato.helpers import HELPERS_SETUP
 from potato.python_session import PythonSession
 from potato.web import page_setup
 from test_web import FormHandler
@@ -145,6 +146,34 @@ class PythonSessionTest(IsolatedAsyncioTestCase):
         self.assertTrue(result.stdout.endswith("end\n"))
         self.assertLess(len(result.stdout), 17000)
         self.assertEqual(result.stderr, "warning\n")
+
+    async def test_own_version_of_a_predefined_helper_is_not_used(self):
+        self.session.setup = HELPERS_SETUP
+        code = "def number(text):\n    return float(text.replace('₫', ''))\nprint(number('975.000 ₫'))"
+        result = await self.session.run(code, 10)
+        self.assertIn("Your own version of it was not used", result.stdout)
+        self.assertEqual(result.stdout.splitlines()[-1], "975000")
+        result = await self.session.run("def number(text, default):\n    return default\nprint(number('x', 3))", 10)
+        self.assertEqual(result.stdout, "3\n")
+
+    async def test_wrong_reader_of_amounts_is_reported(self):
+        self.session.setup = HELPERS_SETUP
+        wrong = (
+            "def parse_money(text):\n    text = text.replace('₫', '').strip()\n    try:\n        return float(text)\n"
+            "    except ValueError:\n        return float(text.replace('.', ''))\nprint('total 238')"
+        )
+        result = await self.session.run(wrong, 10)
+        self.assertIn("total 238", result.stdout)
+        self.assertIn("your parse_money('975.000 ₫') returns 975.0, but the amount is 975000", result.stdout)
+        for code in (
+            "import re\ndef money(text): return int(re.sub(r'\\D', '', text))",
+            "def first(text): return int(text.split('-')[0].replace('x', ''))",
+            "calls = []\ndef save(text):\n    calls.append(text)\n    return int(text.replace('.', '')[:1])",
+            "print(calls)",
+        ):
+            result = await self.session.run(code, 10)
+            self.assertNotIn("[harness]", result.stdout)
+        self.assertEqual(result.stdout, "[]\n")
 
     async def test_no_interpreter_when_budget_is_exhausted(self):
         result = await self.session.run("print(1)", 2)

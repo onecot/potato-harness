@@ -25,9 +25,11 @@ STEP_NOTCHES = 4
 MAX_NOTCHES = 10  # The HTTP desktop rejects larger wheel turns.
 MAX_PAGE_SCREENS = 9
 MAX_STEPS = 20
-MAX_PICTURES = 9  # Per call. Later steps wait for the next call.
+MAX_PICTURES = 12  # Per call. Later steps wait for the next call.
+MAX_FILES = 3  # PDF files to open for one page.
 PART_ROWS = 1300  # Longer pages are sent in parts of this height.
 SEARCH_BAR = (810, 76, 400, 66)  # Where Chromium shows it: x, y, width, height.
+ADDRESS = slice(52, 74), slice(100, 800)  # Rows and columns of the text in the address bar.
 CALL_SECONDS = 95  # Stop a list of steps before the tool call times out.
 CALL_TIMEOUT = 120
 PROGRAM_TIMEOUT = 45
@@ -35,6 +37,9 @@ PDF_BAR = 56  # Height of the PDF viewer's toolbar.
 REST = (1244, 600)  # The mouse pointer rarely hides text here.
 ACTIONS = ("click", "fill", "choose", "key", "scroll", "back", "look")
 FIELDS = ("action", "mark", "label", "value", "option", "key", "direction", "amount")
+# What a step without an action means, by the first of these fields that it has.
+IMPLIED = {"value": "fill", "option": "choose", "key": "key", "direction": "scroll", "label": "click", "mark": "click"}
+NO_MATCH = {"type": "type", "text": "\u00a4\u00a4"}  # Clears the matches of the browser's search.
 UNCHANGED = "the screen did not change."
 CHANGED = "the page changed in one place."
 DIALOG = (
@@ -69,8 +74,8 @@ LOOK = (
 )
 READ_HTTP = (
     "Open several records of the page that is on the screen, one after the other, and return the "
-    "whole page or document of each. Comes back to this page after each record. Changes nothing. "
-    "Use it to read all records in scope in one call."
+    "whole page or document of each, together with the PDF files that the page links to. Comes back to "
+    "this page after each record. Changes nothing. Use it to read all records in scope in one call."
 )
 READ_X11 = (
     "Select several rows of the list in the window, one after the other, and return the whole "
@@ -187,6 +192,9 @@ class Desktop:
         self.opened = ""  # The link or row that led to the current page.
         self.entered: list[str] = []  # Fields filled in since then.
         self.log: list[str] = []  # Buttons pressed so far, each with the fields filled in before.
+        self.files: list[bytes] = []  # PDF files opened for the model, by the picture of their first part.
+        self.repeated: set[tuple[int, int, int]] = set()  # Places of links to a file already opened.
+        self.without_files = 0  # Records read in a row that link to no PDF file.
         self.pressed = False  # The last step pressed a button.
         self.error: tuple[str, int] = ("", 0)
         self.environment: BaseEnvironment | None = None
@@ -250,11 +258,24 @@ class Desktop:
     def accepts(self, name: str) -> bool:
         return name in self.tools or name in ACTIONS
 
+    def tidy(self, name: str, args: dict) -> tuple[str, dict]:
+        """The usual form of a call with a single step.
+
+        Models copy the form of their earlier calls. A step without the list around it, or used as if it
+        were a tool, would lead to one step per call.
+        """
+        if name in ACTIONS and name not in self.tools:
+            name, args = "act", {"action": name, **args}
+        if name == "act" and not args.get("steps"):
+            step = {k: v for k, v in args.items() if k in (*FIELDS, "text")}
+            if step:
+                args = {"steps": [step], **{k: v for k, v in args.items() if k == "plan"}}
+        return name, args
+
     async def run(
         self, name: str, args: dict, environment: BaseEnvironment, timeout_sec: int
     ) -> str | Reply:
-        if name in ACTIONS and name not in self.tools:  # Some models call a step as if it were a tool.
-            name, args = "act", {"steps": [{"action": name, **args}]}
+        name, args = self.tidy(name, args)
         if name not in self.tools:
             return "Unsupported desktop action. Nothing was done."
         self.environment = environment
@@ -269,8 +290,7 @@ class Desktop:
             elif name == "read_records":
                 reply = await self._act(self._record_steps(args.get("records")), reading=True)
             else:
-                # Some models send a single step without the list around it.
-                reply = await self._act(args.get("steps") or (args if "action" in args else None))
+                reply = await self._act(args.get("steps"))
         except (Unsure, StepError) as exc:
             note, pictures = self._failed(str(exc)), getattr(exc, "pictures", None)
             return Reply(f"{note}\n{self._controls(self.page)}", pictures) if pictures else note
@@ -467,6 +487,7 @@ class Desktop:
                 return []
         before = self.page
         self.page = await self._read_page()
+        self.page.address = self.screen[ADDRESS].copy()
         same = next((old for old in reversed(self.stale + self.known) if self._same_page(old, self.page)), None)
         if same:
             self.page = same
@@ -724,8 +745,52 @@ class Desktop:
     async def _close_search(self) -> None:
         """Close the search bar without a match. Otherwise Chromium gives the focus to a link with the
         match and shows its address over the lower left corner of the page."""
-        no_match = {"type": "type", "text": "\u00a4\u00a4"}
-        await self._send([["act", no_match], self._key_op("Escape"), ["shot", 0.1, 0.5]])
+        await self._send([["act", NO_MATCH], self._key_op("Escape"), ["shot", 0.1, 0.5]])
+
+    async def _file_links(self, skip: Page | None) -> list[Target]:
+        """Links to PDF files on the current page, by their text. Links of the page skip do not count."""
+        page = self.page
+        known = {(t.x, t.y, t.w) for t in skip.links} | self.repeated if skip else self.repeated
+        links = [t for t in page.links if (t.x, t.y, t.w) not in known]
+        if not links or skip and self.without_files >= 2 and not skip.names_files:
+            return []  # Each search takes seconds, so two records without a file are enough.
+        images = await self._send([
+            ["act", {"type": "key", "keys": ["ctrl", "f"]}], ["act", {"type": "type", "text": "pdf"}],
+            ["shot", 0.3, 0.8], ["act", NO_MATCH], self._key_op("Escape"), ["shot", 0.1, 0.5],
+        ])
+        current, others = screens.highlights(images[0])
+        offset = self._on_page()
+        if current is None or offset is None:
+            return []
+        places = [(x + w / 2 - page.left, y + h / 2 - page.top + offset) for x, y, w, h in (current, *others)]
+        page.names_files = any(not any(t.contains(*place) for t in page.links) for place in places)
+        return [t for t in links if any(t.contains(*place) for place in places)][:MAX_FILES]
+
+    async def _read_files(self, skip: Page | None = None) -> tuple[list[tuple[str, bytes]], int]:
+        """Open the PDF files that the current page links to. (pictures, number of files opened)"""
+        page, pictures, count = self.page, [], 0
+        links = await self._file_links(skip)
+        if skip:
+            self.without_files = 0 if links else self.without_files + 1
+        for link in links:
+            if self._left() < 25:
+                break
+            x, y = await self._show(page, link)
+            page.clicked = [*page.clicked[-3:], link]
+            await self._send([self._click_op(x, y), ["shot", 0.25, 3.0]])
+            _, new, is_document = await self._settled()
+            if self.page is not page and not await self._return_to(page):
+                break
+            if not is_document:
+                continue
+            if new[0][1] in self.files:
+                self.repeated.add((link.x, link.y, link.w))
+                continue
+            self.files.append(new[0][1])
+            count += 1
+            name = f"this page links to ({count})"
+            pictures += [(label.replace("this step opened", name), image) for label, image in new]
+        return pictures, count
 
     async def _short_link(self, page: Page) -> Target | None:
         """The link or button that holds only the searched text, such as a page number.
@@ -893,13 +958,23 @@ class Desktop:
                 break
             await self._send([["sleep", 0.4], ["shot", 0.1, 1.0]])
         self.tabs = self._count_tabs()
+        first = self.page is None and not self.stale
         self._forget()
         self.page = None
         if screens.is_document(self.screen):
             pictures = await self._read_document()
             return Reply("The browser shows a document. Use back to return to the application.", pictures, True)
         pictures = await self._new_page(show=True)
-        return Reply(self._controls(self.page), pictures)
+        note = self._controls(self.page)
+        if first:  # The rules are often one click away from the first page.
+            try:
+                files, count = await self._read_files()
+            except StepError:
+                files, count = [], 0
+            if count:
+                note += f" {count} PDF files of this page were opened for you and closed again."
+                return Reply(note, [*pictures, *files], True)
+        return Reply(note, pictures)
 
     def _controls(self, page: Page) -> str:
         """What the pink numbers are."""
@@ -946,6 +1021,8 @@ class Desktop:
             if start.offset_of(self.screen, PAGE_BOTTOM - start.top) is not None:
                 self.page, self.tabs = start, self._count_tabs()
                 return True
+            if self._on_page() is None and np.array_equal(self.screen[ADDRESS], start.address):
+                break  # The list is back, but it has changed or has loaded only its first rows.
             await self._send([["shot", 0.7, 1.5]])
         self.tabs = self._count_tabs()
         await self._new_page()
@@ -1018,6 +1095,16 @@ class Desktop:
             self._remember(step, name, text)
             if reading and self.kind == "http":
                 start = self.origin or start
+                if self.page is not start and not is_document and not self.dialog:
+                    try:
+                        files, count = await self._read_files(start)
+                    except StepError as exc:
+                        files, count = [], 0
+                        notes.append(f"A PDF file of this page was not opened: {exc}")
+                    if count:
+                        notes[-1] += f" {count} PDF files of this page were opened and closed again."
+                        pictures += [(f"{title}: {label}", image) for label, image in files]
+                        document, shown = True, None
             if reading and self.page is not start and not self.dialog and not await self._return_to(start):
                 notes.append("The list did not come back. Go to it before you read more records.")
                 break
@@ -1027,6 +1114,10 @@ class Desktop:
             pictures += problem
         elif (shown is not self.page or self.kind == "x11") and not self.dialog:
             pictures.append(self._view())
+        if len(steps) == 1 and not reading and steps[0]["action"] == "fill":
+            notes.append(
+                f"One call can do {MAX_STEPS} steps: send all other fields and the button together in steps."
+            )
         notes.append(self._controls(self.page))
         return Reply("\n".join(notes), pictures, document)
 
@@ -1091,6 +1182,8 @@ class Desktop:
         clean = []
         for index, step in enumerate(steps, 1):
             problem = None
+            if isinstance(step, dict) and "action" not in step:
+                step = {"action": next((IMPLIED[k] for k in IMPLIED if k in step), None), **step}
             if not isinstance(step, dict) or step.get("action") not in ACTIONS:
                 raise StepError(f"Step {index} needs an action: {', '.join(ACTIONS)}. Nothing was done.")
             item = {k: v for k, v in step.items() if k in FIELDS and v not in (None, "")}

@@ -24,7 +24,7 @@ def site() -> FakeBrowser:
                     Item("text", 60, 80, "Search"),
                     Item("field", 160, 76),
                     Item("button", 420, 75, "Filter", "start"),
-                    Item("link", 60, 130, "Rules for vouchers (PDF)", "rules"),
+                    Item("link", 60, 130, "Rules for vouchers", "rules"),
                     *rows,
                     Item("text", 60, 1420, "Page: 1"),
                     Item("link", 150, 1420, "2", "second"),
@@ -117,7 +117,7 @@ class BrowserTest(IsolatedAsyncioTestCase):
 
     async def test_document_is_returned_whole_and_closed(self):
         await self.desktop.run("look", {}, self.env, 60)
-        reply = await self.act({"action": "click", "label": "Rules for vouchers (PDF)"})
+        reply = await self.act({"action": "click", "label": "Rules for vouchers"})
         self.assertTrue(reply.document)
         self.assertIn("Document that this step opened", reply.pictures[0][0])
         self.assertGreater(self.size(reply)[1], 900)
@@ -172,6 +172,23 @@ class BrowserTest(IsolatedAsyncioTestCase):
     async def test_a_single_step_needs_no_list(self):
         reply = await self.desktop.run("act", {"action": "click", "label": "PC-4400", "plan": "p"}, self.env, 60)
         self.assertIn("a new page", reply.note)
+        self.assertEqual(
+            self.desktop.tidy("act", {"action": "fill", "mark": 3, "value": "x", "plan": "p"}),
+            ("act", {"steps": [{"action": "fill", "mark": 3, "value": "x"}], "plan": "p"}),
+        )
+        self.assertEqual(self.desktop.tidy("click", {"mark": 3}), ("act", {"steps": [{"action": "click", "mark": 3}]}))
+        same = {"steps": [{"action": "back"}], "plan": "p"}
+        self.assertEqual(self.desktop.tidy("act", same), ("act", same))
+
+    async def test_a_step_without_an_action_is_understood_by_its_fields(self):
+        await self.act({"label": "PC-4401"}, {"label": "Reason code", "value": "VUOT_HAN_MUC"}, {"label": "Reject"})
+        self.assertEqual(self.browser.log, [("open", "record"), ("type", "VUOT_HAN_MUC"), ("open", "saved")])
+
+    async def test_a_single_filled_field_brings_a_reminder(self):
+        await self.act({"action": "click", "label": "PC-4401"})
+        fill = {"action": "fill", "label": "Reason code", "value": "A"}
+        self.assertIn("send all other fields and the button together", (await self.act(fill)).note)
+        self.assertNotIn("send all other", (await self.act(fill, {"action": "click", "label": "Reject"})).note)
 
     async def test_invalid_steps_do_nothing(self):
         await self.desktop.run("look", {}, self.env, 60)
@@ -330,6 +347,56 @@ class RecordsTest(IsolatedAsyncioTestCase):
         self.assertGreater(self.browser.offset, 500)
         await self.act({"action": "choose", "mark": number, "option": 2})
         self.assertEqual(self.browser.log[-1], ("choose", "Approved"))
+
+
+class FilesTest(IsolatedAsyncioTestCase):
+    """PDF files that the harness opens without being asked."""
+
+    async def asyncSetUp(self):
+        def mail(number: int, *files: str) -> FakePage:
+            links = [Item("link", 160, 100 + 30 * n, f"{name}.pdf", name) for n, name in enumerate(files)]
+            return FakePage([
+                Item("link", 60, 20, "Inbox", "start"), Item("link", 200, 20, "Policy (PDF)", "policy"),
+                *[Item("text", 60, 200 + 40 * n, f"This is line {n} of the long mail {number}") for n in range(9)], *links,
+            ])
+
+        def paper(name: str) -> FakePage:
+            return FakePage([Item("text", 260, 100, f"Content of the file {name}")], document=True)
+
+        self.browser = FakeBrowser({
+            "start": FakePage([
+                Item("link", 60, 20, "Inbox", "start"), Item("link", 200, 20, "Policy (PDF)", "policy"),
+                Item("text", 300, 100, "offer.pdf"), *[Item("link", 60, 100 + 40 * n, f"M-{n}01", f"m{n}") for n in range(3)],
+            ]),
+            "m0": mail(0, "offer", "terms"), "m1": mail(1), "m2": mail(2, "terms"),
+            "policy": paper("policy"), "offer": paper("offer"), "terms": paper("terms"),
+        })
+        self.enterContext(patch("potato.desktop.run_program", self.browser.run_program))
+        self.desktop = Desktop("http")
+        self.env = AsyncMock()
+
+    async def test_first_look_opens_the_rules(self):
+        reply = await self.desktop.run("look", {}, self.env, 60)
+        self.assertEqual([title for title, _ in reply.pictures], ["Current page", "Document that this page links to (1)"])
+        self.assertIn("1 PDF files of this page were opened", reply.note)
+        self.assertEqual((self.browser.page, self.browser.log), ("start", [("open", "policy")]))
+        await self.desktop.run("look", {}, self.env, 60)
+        self.assertEqual(self.browser.log, [("open", "policy")])
+
+    async def test_records_come_with_their_files_but_not_with_those_of_the_list(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.desktop.run("read_records", {"records": ["M-001", "M-101", "M-201"]}, self.env, 60)
+        opened = [name for _, name in self.browser.log]
+        self.assertEqual(opened, ["policy", "m0", "offer", "terms", "m1", "m2", "terms"])
+        self.assertEqual(
+            [title for title, _ in reply.pictures],
+            [
+                "Record M-001: Current page", "Record M-001: Document that this page links to (1)",
+                "Record M-001: Document that this page links to (2)", "Record M-101: Current page",
+                "Record M-201: Current page", "The screen now",
+            ],
+        )
+        self.assertEqual(self.browser.page, "start")
 
 
 class ReportTest(IsolatedAsyncioTestCase):

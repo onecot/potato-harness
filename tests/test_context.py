@@ -6,7 +6,7 @@ import struct
 from copy import deepcopy
 from unittest import TestCase
 
-from potato.context import RECENT_PAIRS, request_messages
+from potato.context import RECENT_PAIRS, joined_notes, request_messages
 
 
 def picture(name: str, height: int = 2400) -> dict:
@@ -316,15 +316,27 @@ class ContextTest(TestCase):
         messages = request_messages(self.history, 10, desktop=True)
         self.assertEqual(messages[1]["content"], [text("Read the files."), REMOVED])
 
-    def test_desktop_log_stands_beside_the_latest_notes_only(self):
-        self.add_call({"plan": "PC-1 approved"}, [text("saved")], "act")
-        self.add_call({"plan": "PC-2 is next"}, [text("list")], "act")
-        messages = request_messages(self.history, 10, planning=True, desktop=True, pressed='1) PC-1: click "Approve"')
+    def test_desktop_notes_and_log_stand_beside_the_latest_result_only(self):
+        self.add_call({"plan": "Rule 1: up to 5.000.000\n- PC-1: 4.000.000 without stamp"}, [text("page")], "act")
+        self.add_call({}, [text("saved")], "act")
+        self.add_call({"plan": "- PC-1: 4.000.000 without stamp, rejected\n- PC-2: 1.000.000"}, [text("list")], "act")
+        messages = request_messages(self.history, 10, planning=True, desktop=True, pressed='1) PC-1: click "Reject"')
         note = messages[-1]["content"][-1]["text"]
-        self.assertIn("Your notes so far: PC-2 is next", note)
-        self.assertIn('1) PC-1: click "Approve"', note)
-        self.assertNotIn("PC-1 approved", str(messages))
-        self.assertEqual(messages[3]["content"], [text("saved")])
+        lines = ["Rule 1: up to 5.000.000", "- PC-1: 4.000.000 without stamp, rejected", "- PC-2: 1.000.000"]
+        self.assertIn("All your notes so far:\n" + "\n".join(lines) + "\nLog of the harness", note)
+        self.assertIn('1) PC-1: click "Reject"', note)
+        self.assertEqual([m["content"] for m in messages[3:7:2]], [[text("page")], [text("saved")]])
+        self.assertNotIn("without stamp", str(messages[:-1]))
+
+    def test_notes_add_facts_and_replace_only_repeated_lines(self):
+        self.assertEqual(
+            joined_notes(("KH-1: limit 150, rank silver\nKH-2: limit 200, rank silver", "KH-1: approved")),
+            ("KH-1: limit 150, rank silver", "KH-2: limit 200, rank silver", "KH-1: approved"),
+        )
+        self.assertEqual(joined_notes(("- KH-1: limit 150", "KH-1: limit 150, debt 20")), ("KH-1: limit 150, debt 20",))
+        many = joined_notes(tuple(f"Record {n}: {'fact ' * 60}{n}" for n in range(80)))
+        self.assertLessEqual(sum(map(len, many)), 12_000)
+        self.assertTrue(many[0].startswith("Record 0:") and many[-1].startswith("Record 79:"))
 
     def test_planning_replays_only_latest_plan_and_keeps_original_history(self):
         self.add_call({"command": "ls", "plan": "first plan"})

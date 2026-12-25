@@ -344,6 +344,8 @@ class Page:
     clicked: list = field(default_factory=list)  # Targets that keep a selection or focus frame.
     complete: bool = True
     parent: "Page | None" = None  # The page before this one in the browser's history.
+    address: np.ndarray | None = None  # The browser's address bar.
+    names_files: bool = False  # Names a PDF file in plain text, such as the attachment of a record.
 
     def view(self, screen: np.ndarray, height: int) -> np.ndarray:
         return screen[self.top : self.top + height, self.left : self.left + self.picture.shape[1]]

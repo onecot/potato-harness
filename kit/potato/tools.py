@@ -188,9 +188,11 @@ PLAN = "Short checklist before this action: verified, pending, conditions."
 # Older pictures leave the request, so the facts read from them have to be written down.
 DESKTOP_PLAN_LIMIT = 3000
 DESKTOP_PLAN = (
-    "Your notes, complete each time, because older pictures disappear: the conditions of the rules "
-    "with limits, codes and priority, and the rules of calculation; all records in scope; for each "
-    "record the facts read, the decision and whether its saved status was seen."
+    "New lines for your notes, because older pictures disappear. The harness keeps all earlier notes, so "
+    "never repeat them. One line per rule or record, beginning with its name and a colon: each condition "
+    "of the rules with limits, code and priority, and the rules of calculation; all records in scope; for "
+    "each record the facts read, the decision and whether its saved status was seen. Leave plan out when "
+    "nothing is new."
 )
 
 
@@ -250,7 +252,8 @@ def tool_definitions(
                 "minLength": 1,
                 "maxLength": DESKTOP_PLAN_LIMIT if desktop else PLAN_LIMIT,
             }
-            params.setdefault("required", []).append("plan")
+            if not desktop:
+                params.setdefault("required", []).append("plan")
     return tools
 
 
@@ -280,8 +283,10 @@ def parse_call(
     args = json.loads(call.function.arguments)
     if not isinstance(args, dict):
         raise TypeError("Expected an object of tool arguments")
-    if desktop and name == "finish":
-        args.pop("plan", None)
+    if desktop:
+        name, args = desktop.tidy(name, args)
+        if name == "finish":
+            args.pop("plan", None)
     tool_call = ToolCall(tool_call_id=call.id, function_name=name, arguments=args)
     if desktop and desktop.accepts(name):
         # Desktop.run checks the arguments and the live screen, and returns recoverable errors.

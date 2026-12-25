@@ -271,7 +271,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         await self.agent.run(WEB_DESKTOP, self.env, self.context)
         note = self.create.await_args.kwargs["messages"][-1]["content"][-1]["text"]
         self.assertIn('1) PC-4401: click "Approve"', note)
-        self.assertIn("Your notes so far: PC-4401 approved", note)
+        self.assertIn("All your notes so far:\nPC-4401 fits the rules\nPC-4401 approved\n", note)
 
     async def test_finish_gate_blocks_missing_outputs_and_caps_retries(self):
         self.agent.options = Potato.parse_options({"post_write_verify": False})

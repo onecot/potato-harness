@@ -5,6 +5,7 @@ import json
 import re
 import struct
 from copy import deepcopy
+from functools import lru_cache
 
 from .outputs import checkpoint_note, output_note, post_write_note
 from .verify import MAX_RULE_CHARS, rule_documents
@@ -21,6 +22,7 @@ MAX_REQUEST_IMAGES = 12
 PICTURE_TOKENS = 10_000
 DOCUMENT_TOKENS = 5_000  # The part for documents such as the rules, which are opened early.
 DOCUMENT_LABEL = "Document that"
+MAX_NOTES = 12_000  # Characters of all desktop notes together.
 _IMAGE_LABEL = re.compile(r"\[image: (.*?)(?: page (\d+))?\]")
 
 
@@ -69,6 +71,31 @@ def without_old_pictures(message: dict, index: int, kept: set[tuple[int, int]]) 
         for j, part in enumerate(message["content"])
     ]
     return {**message, "content": parts}
+
+
+def _subject(line: str) -> str:
+    """What a line of notes is about: the words before its first colon."""
+    return re.sub(r"[\W_]+", " ", line.split(":", 1)[0][:80]).strip().lower()
+
+
+@lru_cache(maxsize=256)
+def joined_notes(plans: tuple[str, ...]) -> tuple[str, ...]:
+    """The lines of all notes so far. A line that repeats most of an earlier one takes its place."""
+    if not plans:
+        return ()
+    lines = list(joined_notes(plans[:-1]))
+    for line in filter(None, map(str.strip, plans[-1].splitlines())):
+        words = set(re.findall(r"\w+", line.lower()))
+        for index, old in enumerate(lines):
+            before = set(re.findall(r"\w+", old.lower()))
+            if _subject(old) == _subject(line) and len(before & words) >= 0.6 * len(before):
+                lines[index] = line
+                break
+        else:
+            lines.append(line)
+    while sum(map(len, lines)) > MAX_NOTES and len(lines) > 1:
+        del lines[len(lines) // 3]  # The rules at the beginning and the latest facts matter most.
+    return tuple(lines)
 
 
 def _text_size(message: dict) -> int:
@@ -241,6 +268,7 @@ def request_messages(
     # PDF instructions can still matter when the model writes the final files.
     documents_left = 2
     latest_plan = None
+    plans: list[str] = []
     seen_image = False
     images_sent = 0
     pictures = kept_pictures(history) if desktop else None
@@ -258,6 +286,8 @@ def request_messages(
                 plan = args.pop("plan")
                 if latest_plan is None:
                     latest_plan = plan
+                if isinstance(plan, str):
+                    plans.append(plan)
                 messages[i] = deepcopy(message)
                 messages[i]["tool_calls"][0]["function"]["arguments"] = json.dumps(
                     args, ensure_ascii=False
@@ -347,10 +377,10 @@ def request_messages(
                 )
             else:
                 note = (
-                    "answer.json is not written yet. Call save_report as soon as the results are verified."
+                    "answer.json is not written yet. Call save_report as soon as all decisions are clear."
                 )
                 if turns_left <= 3:
-                    note += " Few calls are left: save the verified results now."
+                    note += " Few calls are left: call save_report now with what you know."
         elif turns_left <= 4:
             note = "Few calls are left. Save the results, check them on the screen, then finish."
     elif post_write_check is not None:
@@ -369,13 +399,17 @@ def request_messages(
             else "Update plan from this result. Check pending items before finish. "
         )
         if desktop:
-            checklist = f"Your notes so far: {latest_plan}\n" if latest_plan else ""
+            notes = "\n".join(joined_notes(tuple(reversed(plans))))
+            checklist = f"All your notes so far:\n{notes}\n" if notes else ""
             if pressed:
                 checklist += (
                     f"Log of the harness, every button you pressed so far:\n{pressed}\n"
                     "Do not change these records again unless the screen shows that a change was not saved.\n"
                 )
-            guidance = "Give these notes again in plan, corrected and completed from this result. "
+            guidance = (
+                "Write in plan only what this result adds or corrects. These notes stay. "
+                if notes else "Write your notes in plan. "
+            )
         note = (checklist + guidance + note).strip()
     if python_names:
         available = ", ".join(python_names)
