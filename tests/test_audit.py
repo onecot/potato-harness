@@ -1,0 +1,291 @@
+"""The pre-change review: case file, gate, model calls, typed-literal hint and web_get schema."""
+
+import json
+import shlex
+import tempfile
+from pathlib import Path
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
+
+from harbor.environments.base import ExecResult
+from harbor.models.agent.context import AgentContext
+from harbor.models.trajectories import Observation, ObservationResult, Step, ToolCall, Trajectory
+from potato.agent import Potato
+from potato.audit import (
+    AUDIT_MODEL,
+    FALLBACK_MODEL,
+    AuditGate,
+    Auditor,
+    build_case,
+    parse_findings,
+)
+from potato.tools import parse_call, tool_definitions
+from potato.typed_hint import typed_hint, typed_literals
+from test_agent import reply, tool
+
+SITE = "http://shop.local:8080"
+TASK = f"Approve on {SITE} using /app/.session. Save `/app/output/answer.json`."
+WRONG = {"item": "7", "mine": "no", "given": "yes", "verdict": "wrong", "check": "redo " + "x" * 900}
+
+
+def verdict(*items):
+    return json.dumps({"clauses": [], "items": list(items)})
+
+
+def answer(content, response_id="audit-1"):
+    response = reply(response_id=response_id)
+    response.choices[0].message.content = content
+    response.choices[0].message.tool_calls = None
+    response.choices[0].finish_reason = "stop"
+    return response
+
+
+def call(name, **arguments):
+    return ToolCall(tool_call_id="c", function_name=name, arguments=arguments)
+
+
+def step(number, name, result, **arguments):
+    return Step(
+        step_id=number,
+        source="agent",
+        message="",
+        tool_calls=[call(name, **arguments)],
+        observation=Observation(results=[ObservationResult(source_call_id="c", content=result)]),
+    )
+
+
+class CaseTest(TestCase):
+    def test_sections_limits_and_skipped_steps(self):
+        rule = "/app/files/rules.pdf"
+        steps = [
+            step(1, "read_pdf", "rule text again", path=rule),
+            step(2, "run_python", json.dumps({"stdout": "S" + "o" * 9000 + "E", "usage": "u",
+                 "hint": "h", "rule_review": "r"}), code="C" + "x" * 9000 + "D", plan="secret plan"),
+        ]
+        case = build_case("Do it", {rule: "Late items move."}, steps, None,
+                          call("web_submit", url=SITE, fields={"id": 1}))
+        names = [line for line in case.splitlines() if line.startswith("# ")]
+        self.assertEqual(
+            names,
+            ["# TASK", "# TASK DOCUMENTS", "# WORK LOG", "# PLANNED ANSWER", "# NEXT ACTION"],
+        )
+        self.assertIn("Late items move.", case)
+        self.assertIn("[2] run_python\nCx", case)
+        self.assertNotIn("[1]", case)
+        for text in ("secret plan", '"usage"', '"hint"', "rule_review"):
+            self.assertNotIn(text, case)
+        self.assertLess(len(case), 7500)
+        self.assertIn('xD\n-> {"stdout": "So', case)
+        self.assertIn('oE"}', case)
+
+    def test_newest_steps_win_and_final_output_lists_binary_files(self):
+        steps = [step(i, "run_shell", "r" * 3000, command=f"cmd{i} " + "y" * 3000)
+                 for i in range(1, 31)]
+        outputs = [{"path": "/app/output/a.txt", "size": 2, "text": "ok"},
+                   {"path": "/app/output/b.xlsx", "size": 99}]
+        case = build_case("T", {}, steps, outputs, call("finish"))
+        log = case.split("# WORK LOG\n")[1].split("\n\n# FINAL OUTPUT")[0]
+        self.assertLessEqual(len(log), 60_000)
+        self.assertIn("[30] run_shell", log)
+        self.assertNotIn("[1] run_shell", log)
+        self.assertLess(log.index("[29] "), log.index("[30] "))
+        self.assertIn("[/app/output/b.xlsx] 99 bytes", case)
+
+    def test_parse_findings(self):
+        items = [{"item": str(i), "verdict": "unsure"} for i in range(10)]
+        self.assertEqual(len(parse_findings("```json\n" + verdict(*items) + "\n```")), 8)
+        self.assertEqual(parse_findings(verdict({"verdict": "ok"})), [])
+        self.assertEqual(len(parse_findings(verdict(WRONG))[0]["check"]), 400)
+        for bad in ("no json", "{}", '{"items": [1]}'):
+            with self.assertRaises((ValueError, KeyError, TypeError)):
+                parse_findings(bad)
+
+
+class AuditorTest(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.client = AsyncMock()
+        self.create = self.client.chat.completions.create
+
+    def auditor(self, left):
+        return Auditor(self.client, left, clock=lambda: 0)
+
+    async def test_pro_then_flash_on_bad_json_or_error(self):
+        auditor = self.auditor(600)
+        self.create.side_effect = [answer("oops", "a"), answer(verdict(WRONG), "b")]
+        self.assertEqual(len(await auditor.review("case")), 1)
+        pro, flash = [c.kwargs for c in self.create.await_args_list]
+        self.assertEqual(
+            (pro["model"], pro["reasoning_effort"], pro["max_tokens"], pro["timeout"]),
+            (AUDIT_MODEL, "medium", 16384, 140),
+        )
+        self.assertEqual((flash["model"], flash["timeout"]), (FALLBACK_MODEL, 45))
+        self.assertIn("extra_body", flash)
+        records = auditor.take_records()
+        self.assertEqual([r["response"].id for r in records], ["a", "b"])
+        self.assertTrue(records[0]["error"])
+        self.create.side_effect = [TimeoutError(), RuntimeError()]
+        self.assertIsNone(await auditor.review("case"))
+        self.assertEqual(auditor.take_records(), [])
+
+    async def test_time_limits(self):
+        for left, models in ((219, [FALLBACK_MODEL]), (220, [AUDIT_MODEL]), (99, [])):
+            self.create.reset_mock()
+            self.create.return_value = answer(verdict())
+            result = await self.auditor(left).review("case")
+            self.assertEqual([c.kwargs["model"] for c in self.create.await_args_list], models)
+            self.assertEqual(result, [] if models else None)
+
+    async def test_gate_skips_when_time_or_turns_run_out(self):
+        for left, turns in ((99, 20), (600, 3)):
+            gate = AuditGate("t", AsyncMock(), self.auditor(left), ["/app/output/a.json"])
+            extra = {}
+            self.assertIsNone(await gate.check(
+                call("finish"), steps=[], documents={}, turns_left=turns, extra=extra))
+            self.assertEqual(extra["audit"], {"status": "skipped"})
+        self.create.assert_not_awaited()
+
+
+class TypedHintTest(TestCase):
+    def test_counts_distinct_hand_typed_literals(self):
+        code = (
+            "a = ['2026-03-01', '12/03/2026', '08:30-09:30', 'PC-2100', 'SP576752', 250000]\n"
+            "b = 'DH-43711 and DH-43711, total 1.500.000'\n"
+        )
+        self.assertEqual(len(typed_literals(code, "")), 8)
+        ignored = (
+            "u = 'http://a.local/o/DH-11111'\np = '/app/files/2026-01-01/x.csv'\n"
+            "f = f'{base}/orders/DH-22222'\nq = 'files/PC-3333.pdf'\n"
+            "n = 1234; s = 'UTF-8 SHA256'; t = 'PC-2100'\n"
+        )
+        self.assertEqual(typed_literals(ignored, "Check PC-2100."), [])
+        self.assertEqual(typed_literals("def (", ""), [])
+        self.assertIn("contains 8 dates", typed_hint(code, ""))
+        self.assertEqual(typed_hint("x = ['PC-2100', 'PC-2101']", ""), "")
+
+
+class WebGetSchemaTest(TestCase):
+    def test_urls_only_with_web_python(self):
+        def schema(**options):
+            tools = tool_definitions(False, web=True, **options)
+            return next(t for t in tools if t["function"]["name"] == "web_get")
+
+        for batch in (False, True):
+            on = schema(web_batch=batch, web_python=True)["function"]["parameters"]
+            self.assertEqual((list(on["properties"]), on["required"]), (["urls"], ["urls"]))
+            self.assertEqual(on["properties"]["urls"]["maxItems"], 25)
+            self.assertEqual(schema(web_batch=batch), schema(web_batch=batch, web_python=False))
+        for args in ({"url": SITE}, {"urls": [SITE]}):
+            response = reply(tool(json.dumps(args), "web_get"))
+            parse_call(response, web=True, web_batch=False, web_python=True)
+
+
+class GateRunTest(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.agent = Potato(
+            logs_dir=Path(tmp.name), model_name="openai/test-model",
+            base_url="https://example.invalid/v1", model_api_key_name="TEST_KEY",
+            extra_env={"TEST_KEY": "not-a-real-key"},
+        )
+        self.agent.options = Potato.parse_options(
+            {"audit": True, "verify": False, "post_write_verify": False,
+             "progress_checkpoints": False, "web_python": True}
+        )
+        self.env = AsyncMock()
+        self.env.exec.side_effect = self.exec
+        self.written = False
+        self.commands = []
+        self.context = AgentContext()
+        client = self.enterContext(patch("potato.agent.AsyncOpenAI"))
+        self.create = client.return_value.__aenter__.return_value.chat.completions.create
+
+    async def exec(self, command, timeout_sec):
+        args = shlex.split(command)
+        self.commands.append(args)
+        if "files, budget" in command:
+            files = [{"path": "/app/output/answer.json", "size": 2, "text": "{}"}]
+            return ExecResult(return_code=0, stdout=json.dumps(files if self.written else []))
+        if "--submit" in args:
+            return ExecResult(return_code=0, stdout='{"http_status": 200}')
+        if "--posts" in args:
+            return ExecResult(return_code=0, stdout='{"offset": 0, "posts": []}')
+        self.written = True
+        return ExecResult(return_code=0, stdout=json.dumps([0, "", "", []]))
+
+    async def run_agent(self, *responses):
+        self.create.side_effect = list(responses)
+        await self.agent.run(TASK, self.env, self.context)
+        data = (self.agent.logs_dir / "trajectory.json").read_text()
+        return Trajectory.model_validate_json(data)
+
+    def submits(self):
+        return sum("--submit" in args for args in self.commands)
+
+    def statuses(self, trace):
+        return [s.extra["audit"]["status"] for s in trace.steps
+                if isinstance((s.extra or {}).get("audit"), dict)]
+
+    async def test_held_before_plan_and_findings_then_sent_once(self):
+        def submit(n):
+            args = {"url": SITE + "/a", "fields": {"id": 7}}
+            return reply(tool(json.dumps({**args, "plan": "p"}), "web_submit", f"s{n}"))
+
+        python = reply(tool('{"code":"save()","plan":"p"}', "run_python", "py"))
+        trace = await self.run_agent(
+            submit(1), python, submit(2), answer(verdict(WRONG), "audit-9"), submit(3),
+            reply(tool("{}", "finish", "end")),
+        )
+        self.assertEqual(self.submits(), 1)
+        self.assertEqual(self.statuses(trace), ["plan_requested", "findings"])
+        results = [s.observation.results[0].content for s in trace.steps if s.observation]
+        self.assertIn("save the planned answer to /app/output/answer.json", results[0])
+        self.assertIn("Not sent yet.", results[2])
+        self.assertIn('"item": "7"', results[2])
+        record = next(s for s in trace.steps if (s.extra or {}).get("audit") is True)
+        self.assertEqual((record.extra["response_id"], record.model_name), ("audit-9", AUDIT_MODEL))
+        self.assertEqual(self.context.n_input_tokens,
+                         sum(s.metrics.prompt_tokens for s in trace.steps if s.metrics))
+
+    async def test_web_post_cell_held_and_no_findings_runs_in_same_turn(self):
+        self.written = True
+        cell = reply(tool('{"code":"web_post(u, f)","plan":"p"}', "run_python", "py"))
+        trace = await self.run_agent(cell, answer(verdict()), reply(tool("{}", "finish", "end")))
+        self.assertEqual(self.statuses(trace), ["ok"])
+        self.assertEqual(sum("web_post(u, f)" in args for args in self.commands), 1)
+        self.assertEqual(self.create.await_count, 3)
+
+    async def test_finish_is_reviewed_when_nothing_was_sent(self):
+        self.written = True
+        trace = await self.run_agent(
+            reply(tool("{}", "finish", "a")), answer(verdict(WRONG)),
+            reply(tool("{}", "finish", "b")),
+        )
+        self.assertIn("Not finished yet.", trace.steps[2].observation.results[0].content)
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+        self.assertIn("# FINAL OUTPUT", self.create.await_args_list[1].kwargs["messages"][1]["content"])
+
+    async def test_clean_finish_records_the_review(self):
+        self.written = True
+        trace = await self.run_agent(reply(tool("{}", "finish", "a")), answer(verdict(), "ok-1"))
+        self.assertEqual(self.statuses(trace), ["ok"])
+        self.assertEqual(trace.steps[-1].extra["response_id"], "ok-1")
+        self.assertTrue(trace.agent.extra["audit"])
+
+    async def test_typed_hint_twice_and_merged(self):
+        self.agent.options = Potato.parse_options({"typed_hint": True, "extended": True, "verify": False})
+        code = "from html.parser import HTMLParser\nx=['PC-1001','PC-1002','PC-1003','PC-1004','PC-1005','PC-1006']"
+        cells = [reply(tool(json.dumps({"code": code, "plan": "p"}), "run_python", f"p{i}"))
+                 for i in range(3)]
+        trace = await self.run_agent(*cells, reply(tool("{}", "finish", "end")))
+        hints = [json.loads(s.observation.results[0].content).get("hint", "")
+                 for s in trace.steps if s.tool_calls and s.observation]
+        self.assertEqual(["typed by hand" in h for h in hints], [True, True, False])
+        self.assertIn("web_get already parses", hints[0])
+
+    async def test_options_off_add_nothing(self):
+        self.agent.options = Potato.parse_options({"verify": False})
+        trace = await self.run_agent(reply(tool("{}", "finish")))
+        self.assertNotIn("audit", trace.agent.extra)
+        self.assertNotIn("typed_hint", trace.agent.extra)
+        self.assertEqual(self.create.await_count, 1)

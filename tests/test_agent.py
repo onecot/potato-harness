@@ -605,7 +605,8 @@ class PotatoTest(IsolatedAsyncioTestCase):
             command = shlex.split(self.env.exec.await_args_list[0].args[0])
             runs.append((trace, self.create.await_args.kwargs["tools"], command))
         (off, off_tools, off_command), (on, on_tools, on_command) = runs
-        self.assertEqual(off_tools, on_tools)
+        others = [[t for t in tools if t["function"]["name"] != "web_get"] for tools in (off_tools, on_tools)]
+        self.assertEqual(others[0], others[1])
         self.assertNotIn("web_python", off.agent.extra)
         self.assertTrue(on.agent.extra["web_python"])
         self.assertEqual(

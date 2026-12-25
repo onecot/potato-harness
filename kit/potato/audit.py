@@ -1,0 +1,302 @@
+"""One independent review of the decisions, before the first change that cannot be undone."""
+
+import asyncio
+import json
+import re
+import shlex
+from time import monotonic as _monotonic
+
+AUDIT_MODEL = "vnptai-hackathon-2026/v-pro"
+FALLBACK_MODEL = "vnptai-hackathon-2026/v-flash"
+AUDIT_MAX_TOKENS = 16384
+AUDIT_TIMEOUT = 140
+AUDIT_MIN_TIMEOUT = 130  # V Pro needs about this long to answer.
+AUDIT_RESERVE = 90  # Left for the agent to act on the findings.
+FALLBACK_TIMEOUT = 45
+FALLBACK_MIN_LEFT = 100
+AUDIT_MIN_TURNS = 4
+CODE_CHARS = 3500
+RESULT_CHARS = 3000
+LOG_CHARS = 60_000
+OUTPUT_FILE_CHARS = 5000
+ITEM_CHARS = 400
+MAX_ITEMS = 8
+
+AUDIT_PROMPT = """You check finished office work done by someone else. Use only the case file. Do not trust its conclusions or its own checks.
+
+Part 1, clauses. Read the task documents sentence by sentence and table row by table row. Write one entry for every clause that decides what is counted, excluded, moved, dated, compared, ranked, chosen, rounded, allowed or refused, and a separate entry for each branch of it ("if", "otherwise", "after", "except").
+- quote: the words that matter.
+- effect: which records it adds, removes, moves or ranks for this task, also from the other side. Example: "a late item goes to the next period" removes it from its own period and adds late items of earlier periods to this one.
+- used: the code line, filter or decision in the work log that carries out this effect, or "missing".
+- status: ok, missing, misused (used for an item it does not cover, or with another condition), or irrelevant.
+
+Part 2, items. Go through every item of the final answer and every requested action. Decide each one again yourself from the clauses and the logged facts, before you look at the given answer. For a refused or unplaced item, check that the refusal condition is really true and that no allowed option was left. When items compete for the same resource or a goal must be the best possible, try other combinations. For an action, check that the log shows it was saved.
+- verdict: ok, wrong (quoted text and logged facts prove it) or unsure (a needed fact is not in the log).
+- check: when not ok, one concrete instruction with the clause, the records and what to redo.
+
+Reply with JSON only: {"clauses":[{"quote":"","effect":"","used":"","status":""}],"items":[{"item":"","mine":"","given":"","verdict":"","check":""}]}
+"""
+
+PLAN_REQUEST = (
+    "Not sent. First decide every item of the task and save the planned answer to {path}, and "
+    "print the rule and the source facts behind each decision. It is checked once before the "
+    "first change. Then send this again."
+)
+_FINDINGS = (
+    "{state} An independent review of your decisions found the points below. The reviewer can be "
+    "wrong. For each point read the rule and the source records again in code, decide, correct "
+    "the answer file if needed, then {action}. This review is shown once.\n{items}"
+)
+
+# Executed in the task container in isolated mode; reads the declared outputs only.
+_OUTPUTS_SCRIPT = """
+import json, pathlib, sys
+
+files, budget = [], 20000
+for declared in json.loads(sys.argv[1]):
+    root = pathlib.Path(declared)
+    found = sorted(root.rglob("*")) if declared.endswith("/") else [root]
+    for path in found:
+        if len(files) >= 20 or path.is_symlink() or not path.is_file():
+            continue
+        item = {"path": str(path), "size": path.stat().st_size}
+        if path.suffix.lower() in (".csv", ".html", ".json", ".md", ".tsv", ".txt", ".xml", ".yaml"):
+            limit = min(int(sys.argv[2]), budget)
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                text = handle.read(limit + 1)
+            if len(text) > limit:
+                text = text[:limit] + " [cut]"
+            item["text"] = text
+            budget -= min(len(text), limit)
+        files.append(item)
+print(json.dumps(files))
+"""
+
+
+async def read_outputs(environment, paths: list[str], timeout_sec: int) -> list[dict] | None:
+    """Existing output files, or None when they could not be read."""
+    if not paths:
+        return []
+    if timeout_sec < 1:
+        return None
+    command = shlex.join(
+        ["python3", "-I", "-c", _OUTPUTS_SCRIPT, json.dumps(paths), str(OUTPUT_FILE_CHARS)]
+    )
+    try:
+        result = await environment.exec(command, timeout_sec=timeout_sec)
+        files = json.loads(result.stdout or "")
+        if result.return_code == 0 and isinstance(files, list):
+            return files
+    except Exception:  # The review is optional. Never fail the turn for it.
+        pass
+    return None
+
+
+def _ends(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    half = (limit - 7) // 2
+    return text[:half] + "\n[...]\n" + text[-half:]
+
+
+def _call_text(call) -> str:
+    args = {key: value for key, value in call.arguments.items() if key != "plan"}
+    if call.function_name in ("run_python", "run_shell"):
+        text = str(args.get("code", args.get("command", "")))
+    else:
+        text = json.dumps(args, ensure_ascii=False)
+    return _ends(text, CODE_CHARS)
+
+
+def _result_text(content) -> str:
+    if not isinstance(content, str):
+        texts = [getattr(part, "text", None) for part in content or []]
+        content = "\n".join(text or "[image]" for text in texts)
+    if content.startswith("{"):
+        try:
+            result = json.loads(content)
+        except ValueError:
+            pass
+        else:
+            for key in ("usage", "hint", "rule_review"):
+                result.pop(key, None)
+            content = json.dumps(result, ensure_ascii=False)
+    return _ends(content, RESULT_CHARS)
+
+
+def _only_reads_rules(call, documents: dict[str, str]) -> bool:
+    if call.function_name not in ("read_pdf", "read_documents"):
+        return False
+    paths = call.arguments.get("paths") or [call.arguments.get("path")]
+    return all(path in documents for path in paths)
+
+
+def _work_log(steps, documents: dict[str, str]) -> str:
+    entries, number = [], 0
+    for step in steps:
+        if not step.tool_calls or not step.observation:
+            continue
+        number += 1
+        call = step.tool_calls[0]
+        if _only_reads_rules(call, documents):
+            continue
+        result = _result_text(step.observation.results[0].content)
+        entries.append(f"[{number}] {call.function_name}\n{_call_text(call)}\n-> {result}")
+    kept, size = [], 0
+    for entry in reversed(entries):
+        size += len(entry) + 2
+        if size > LOG_CHARS:
+            break
+        kept.append(entry)
+    return "\n\n".join(reversed(kept))
+
+
+def build_case(instruction: str, documents: dict[str, str], steps, outputs, held) -> str:
+    """Everything the reviewer sees. outputs comes from read_outputs."""
+    rules = "\n\n".join(f"[{path}]\n{text.strip()}" for path, text in documents.items())
+    if outputs is None:
+        answer = "(could not be read)"
+    else:
+        answer = "\n\n".join(
+            f"[{item['path']}]\n{item['text']}"
+            if "text" in item
+            else f"[{item['path']}] {item['size']} bytes"
+            for item in outputs
+        )
+    title = "FINAL OUTPUT" if held.function_name == "finish" else "PLANNED ANSWER"
+    sections = (
+        ("TASK", instruction),
+        ("TASK DOCUMENTS", rules),
+        ("WORK LOG", _work_log(steps, documents)),
+        (title, answer),
+        ("NEXT ACTION", f"{held.function_name}\n{_call_text(held)}"),
+    )
+    return "\n\n".join(f"# {name}\n{body or '(none)'}" for name, body in sections)
+
+
+def parse_findings(content: str) -> list[dict]:
+    """Items judged wrong or unsure. Raises on an unusable answer."""
+    text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", content.strip())
+    items = json.loads(text)["items"]
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ValueError("Missing items")
+    return [
+        {key: str(value)[:ITEM_CHARS] for key, value in item.items()}
+        for item in items
+        if str(item.get("verdict", "")).strip().lower() in ("wrong", "unsure")
+    ][:MAX_ITEMS]
+
+
+class Auditor:
+    """Ask V Pro once, then V Flash if that fails and time allows."""
+
+    def __init__(self, client, deadline: float, *, clock=_monotonic):
+        self.client = client
+        self.deadline = deadline
+        self.clock = clock
+        self.model: str | None = None
+        self.records: list[dict] = []
+
+    def take_records(self) -> list[dict]:
+        records, self.records = self.records, []
+        return records
+
+    async def review(self, case: str) -> list[dict] | None:
+        timeout = min(AUDIT_TIMEOUT, self.deadline - self.clock() - AUDIT_RESERVE)
+        if timeout >= AUDIT_MIN_TIMEOUT:
+            findings = await self._ask(AUDIT_MODEL, case, timeout, reasoning_effort="medium")
+            if findings is not None:
+                return findings
+        if self.deadline - self.clock() < FALLBACK_MIN_LEFT:
+            return None
+        return await self._ask(
+            FALLBACK_MODEL,
+            case,
+            FALLBACK_TIMEOUT,
+            extra_body={"chat_template_kwargs": {"enable_thinking": True}},
+        )
+
+    async def _ask(self, model: str, case: str, timeout: float, **thinking) -> list[dict] | None:
+        self.model = model
+        response, findings, error = None, None, None
+        try:
+            response = await asyncio.wait_for(
+                self.client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": AUDIT_PROMPT},
+                        {"role": "user", "content": case},
+                    ],
+                    max_tokens=AUDIT_MAX_TOKENS,
+                    stream=False,
+                    timeout=timeout,
+                    **thinking,
+                ),
+                timeout,
+            )
+            findings = parse_findings(response.choices[0].message.content)
+        except Exception as exc:  # noqa: BLE001 - the review is optional
+            error = type(exc).__name__
+        if response is not None:
+            self.records.append({"response": response, "model": model, "error": error})
+        return findings
+
+
+class AuditGate:
+    """Holds the first state change, or finish, until the decisions were reviewed once."""
+
+    def __init__(self, instruction: str, environment, auditor: Auditor, paths: list[str]):
+        self.instruction = instruction
+        self.environment = environment
+        self.auditor = auditor
+        self.paths = paths
+        self.plan_requested = False
+        self.done = False
+
+    async def check(self, call, *, steps, documents, turns_left: int, extra: dict) -> str | None:
+        """Feedback to send instead of running the call, or None to run it now."""
+        if self.done:
+            return None
+        auditor = self.auditor
+        started = auditor.clock()
+        left = auditor.deadline - started
+        if left < FALLBACK_MIN_LEFT or turns_left < AUDIT_MIN_TURNS:
+            self.done = True
+            extra["audit"] = {"status": "skipped"}
+            return None
+        outputs = await read_outputs(self.environment, self.paths, int(min(5, left)))
+        finishing = call.function_name == "finish"
+        if not finishing and self.paths and outputs == [] and not self.plan_requested:
+            self.plan_requested = True
+            extra["audit"] = {"status": "plan_requested"}
+            return PLAN_REQUEST.format(path=", ".join(self.paths))
+        self.done = True
+        try:
+            case = build_case(self.instruction, documents, steps, outputs, call)
+            findings = await auditor.review(case)
+        except Exception:  # noqa: BLE001 - never lose the trial to the review
+            findings = None
+        status = "no_answer" if findings is None else "findings" if findings else "ok"
+        extra["audit"] = {
+            "status": status,
+            "items": findings or [],
+            "model": auditor.model,
+            "seconds": round(auditor.clock() - started, 1),
+        }
+        if not findings:
+            return None
+        return _FINDINGS.format(
+            state="Not finished yet." if finishing else "Not sent yet.",
+            action="call finish again" if finishing else "send the change again",
+            items="\n".join(f"- {json.dumps(item, ensure_ascii=False)}" for item in findings),
+        )
+
+
+def is_state_change(call, *, web_post: bool) -> bool:
+    if call.function_name == "web_submit":
+        return call.arguments.get("method", "POST") == "POST"
+    return (
+        web_post
+        and call.function_name == "run_python"
+        and "web_post(" in call.arguments.get("code", "")
+    )

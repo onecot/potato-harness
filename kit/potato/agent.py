@@ -24,6 +24,7 @@ from openai import APITimeoutError, AsyncOpenAI, BadRequestError, RateLimitError
 from openai.types.chat import ChatCompletion
 from pydantic import Field
 
+from .audit import AuditGate, Auditor, is_state_change
 from .context import request_messages
 from .desktop import desktop_for
 from .documents import DocumentReader
@@ -54,6 +55,7 @@ from .verify import (
     verify_browser_report,
     verify_files,
 )
+from .typed_hint import typed_hint
 from .vision import VISION_MODEL, DocumentVision, rate_limit_delay
 from .web import (
     compact_posts,
@@ -230,6 +232,8 @@ class PotatoOptions(AgentOptions):
     desktop: bool = True
     desktop_vision: Literal["off", "feedback", "targets"] = "targets"
     vision_facts: bool = False
+    typed_hint: bool = False
+    audit: bool = False
     documents: bool = False
 
     def select_model(self, default: str) -> str:
@@ -324,6 +328,33 @@ def record_vision_step(
         )
     trajectory.steps.append(step)
     return step
+
+
+def record_audit_step(trajectory: Trajectory, record: dict, context: AgentContext) -> None:
+    response = record["response"]
+    choice = response.choices[0] if response.choices else None
+    extra = {"audit": True}
+    if getattr(response, "id", None):
+        extra["response_id"] = response.id
+    if choice and choice.finish_reason:
+        extra["finish_reason"] = choice.finish_reason
+    if record["error"]:
+        extra["error_type"] = record["error"]
+    step = Step(
+        step_id=len(trajectory.steps) + 1,
+        source="agent",
+        llm_call_count=1,
+        model_name=record["model"],
+        message=(choice.message.content if choice else "") or "",
+        extra=extra,
+    )
+    if usage := response.usage:
+        context.n_input_tokens = (context.n_input_tokens or 0) + usage.prompt_tokens
+        context.n_output_tokens = (context.n_output_tokens or 0) + usage.completion_tokens
+        step.metrics = Metrics(
+            prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens
+        )
+    trajectory.steps.append(step)
 
 
 def remaining_timeout(deadline: float, limit: int = 60) -> int:
@@ -632,6 +663,7 @@ class Potato(BaseAgent):
             output_paths=copy_paths,
             web_forms=self.options.web_submit,
             documents=documents,
+            web_python=web_python,
         )
         if planning:
             prompt += DELIVERY_PLAN_PROMPT if self.options.delivery_planning else PLAN_PROMPT
@@ -684,6 +716,8 @@ class Potato(BaseAgent):
                         else {}
                     ),
                     **({"web_python": True} if web_python else {}),
+                    **({"typed_hint": True} if self.options.typed_hint else {}),
+                    **({"audit": True} if self.options.audit and desktop is None else {}),
                     **(
                         {
                             "desktop": desktop.backend.name,
@@ -708,6 +742,7 @@ class Potato(BaseAgent):
         rules: dict[str, str] = {}
         rules_reviewed = False
         html_hinted = False
+        typed_hints = 0
         pending_checkpoint = False
         checkpoint_statuses: list[dict[str, str]] | None = None
         checkpoint_issues: list[str] | None = None
@@ -727,6 +762,10 @@ class Potato(BaseAgent):
                     else None
                 )
                 reader = DocumentReader(client, deadline, clock=monotonic) if documents else None
+                gate = None
+                if self.options.audit and desktop is None:
+                    auditor = Auditor(client, deadline, clock=monotonic)
+                    gate = AuditGate(instruction, environment, auditor, output_paths(instruction))
                 for turn in range(max_turns):
                     turns_left = max_turns - turn
                     if extended:
@@ -814,6 +853,7 @@ class Potato(BaseAgent):
                             output_paths=copy_paths,
                             web_forms=self.options.web_submit,
                             documents=documents,
+                            web_python=web_python,
                         )
                     except ToolArgumentsError as exc:
                         advertised = next(
@@ -857,7 +897,19 @@ class Potato(BaseAgent):
                         and paths
                         and call.function_name in ("run_python", "run_shell", "copy_files")
                     )
-                    if (report_only or check_form) and not any(
+                    held = None
+                    if gate and is_state_change(call, web_post=web_post):
+                        held = await gate.check(
+                            call, steps=trajectory.steps, documents=rules,
+                            turns_left=turns_left, extra=step.extra,
+                        )
+                    if held:
+                        post_write_action = False
+                        feedback = held
+                        observation = ObservationResult(
+                            source_call_id=call.tool_call_id, content=feedback
+                        )
+                    elif (report_only or check_form) and not any(
                         spec["function"]["name"] == call.function_name for spec in available
                     ):
                         feedback = (
@@ -893,8 +945,19 @@ class Potato(BaseAgent):
                             observation = ObservationResult(
                                 source_call_id=call.tool_call_id, content=feedback
                             )
+                        elif gate and (
+                            held := await gate.check(
+                                call, steps=trajectory.steps, documents=rules,
+                                turns_left=turns_left, extra=step.extra,
+                            )
+                        ):
+                            feedback = held
+                            observation = ObservationResult(
+                                source_call_id=call.tool_call_id, content=feedback
+                            )
                         elif (
-                            self.options.rule_check and rules and not rules_reviewed and turns_left > 2
+                            self.options.rule_check and not gate
+                            and rules and not rules_reviewed and turns_left > 2
                         ):
                             rules_reviewed = True
                             step.extra["rule_review"] = sorted(rules)
@@ -903,6 +966,8 @@ class Potato(BaseAgent):
                                 source_call_id=call.tool_call_id, content=feedback
                             )
                         else:
+                            for record in gate.auditor.take_records() if gate else ():
+                                record_audit_step(trajectory, record, context)
                             missing_report = browser and desktop.report_status == ""
                             trajectory.extra = {
                                 "stop_reason": "missing_report" if missing_report else "finish"
@@ -938,7 +1003,7 @@ class Potato(BaseAgent):
                             reader=reader,
                             output_limit=EXTENDED_OUTPUT_CHARS if extended else OUTPUT_CHARS,
                         )
-                        if self.options.rule_check and call.function_name in ("read_pdf", "read_documents"):
+                        if (self.options.rule_check or gate) and call.function_name in ("read_pdf", "read_documents"):
                             remember_rules(rules, call.arguments, feedback)
                         if call.function_name == "web_submit" and origins:
                             track_confirmations(unconfirmed, call.arguments, json.loads(feedback))
@@ -1004,8 +1069,13 @@ class Potato(BaseAgent):
                             if hint := html_parsing_hint(call.arguments["code"]):
                                 html_hinted = True
                                 notes["hint"] = hint
+                        if self.options.typed_hint and typed_hints < 2 and call.function_name == "run_python":
+                            hint = typed_hint(call.arguments["code"], instruction)
+                            if hint and feedback.startswith("{"):
+                                typed_hints += 1
+                                notes["hint"] = " ".join(filter(None, (notes.get("hint"), hint)))
                         if (
-                            self.options.rule_check and rules and not rules_reviewed
+                            self.options.rule_check and not gate and rules and not rules_reviewed
                             and step.extra.get("post_write_verify", {}).get("status") == "changed"
                             and not post_action_structural_issues
                         ):
@@ -1023,6 +1093,8 @@ class Potato(BaseAgent):
                         for record in source.take_records() if source else ():
                             record_vision_step(trajectory, record, context)
                             self._save(trajectory)
+                    for record in gate.auditor.take_records() if gate else ():
+                        record_audit_step(trajectory, record, context)
                     if desktop:
                         if (
                             desktop.visual

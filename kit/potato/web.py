@@ -70,6 +70,33 @@ WEB_GET_BATCH = {
     },
 }
 
+# With web_python on: one array covers one page and many.
+WEB_GET_URLS = {
+    "type": "function",
+    "function": {
+        "name": "web_get",
+        "description": (
+            "GET absolute URLs on sites named in the task, using the session cookie. One URL "
+            "returns its links, forms, table samples, text and data_path (complete page data as "
+            "JSON), or file_path for an attachment. Several URLs return their page texts and "
+            "save the complete data to result_path."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "urls": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 4096},
+                    "minItems": 1,
+                    "maxItems": MAX_BATCH_URLS,
+                },
+            },
+            "required": ["urls"],
+            "additionalProperties": False,
+        },
+    },
+}
+
 WEB_SUBMIT = {
     "type": "function",
     "function": {

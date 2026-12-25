@@ -21,7 +21,14 @@ from openai.types.chat import ChatCompletion
 from .desktop import ACTIONS, Desktop
 from .documents import MAX_PATHS, READ_DOCUMENTS, DocumentReader
 from .python_session import PythonSession
-from .web import WEB_GET, WEB_GET_BATCH, WEB_SUBMIT, web_get, web_submit
+from .web import (
+    WEB_GET,
+    WEB_GET_BATCH,
+    WEB_GET_URLS,
+    WEB_SUBMIT,
+    web_get,
+    web_submit,
+)
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024  # Also the total for all images of one call.
 MAX_BATCH_IMAGES = 6
@@ -186,6 +193,7 @@ def tool_definitions(
     output_paths: list[str] | None = None,
     web_forms: bool = True,
     documents: bool = False,
+    web_python: bool = False,
 ) -> list[dict]:
     """Request a checklist alongside the action without spending a separate turn."""
     copy_enabled = file_copy and bool(output_paths) and desktop is None
@@ -199,7 +207,8 @@ def tool_definitions(
         tools = [*desktop.definitions(), *local, FINISH]
     elif web:
         forms = [WEB_SUBMIT] if web_forms else []
-        tools = [*TOOLS[:-1], WEB_GET_BATCH if web_batch else WEB_GET, *forms, FINISH]
+        get = WEB_GET_BATCH if web_batch else WEB_GET
+        tools = [*TOOLS[:-1], WEB_GET_URLS if web_python else get, *forms, FINISH]
     tools = deepcopy(tools)
     read_pdf_tool = next(
         (tool for tool in tools if tool["function"]["name"] == "read_pdf"), None
@@ -245,7 +254,7 @@ def parse_call(
     response: ChatCompletion, *, planning: bool = False, desktop: Desktop | None = None,
     web: bool = False, web_batch: bool = True, pdf_render: bool = True,
     file_copy: bool = False, output_paths: list[str] | None = None,
-    web_forms: bool = True, documents: bool = False,
+    web_forms: bool = True, documents: bool = False, web_python: bool = False,
 ) -> ToolCall:
     """Validate the actual response before dispatching a tool."""
     choice = response.choices[0]
@@ -282,7 +291,7 @@ def parse_call(
     if name in ("run_shell", "run_python", "view_image", "read_pdf", "copy_files") or (
         name == "web_get" and web and desktop is None
     ):
-        if name == "web_get" and web_batch:
+        if name == "web_get" and (web_batch or web_python):
             sources = {"url", "urls", "file"}
             allowed = sources | {"plan"} if planning else sources
             if set(args) - allowed or len(sources & args.keys()) != 1:
@@ -974,13 +983,16 @@ async def execute_tool(
         document = command.lstrip().startswith("pdftotext ") and result.return_code == 0
         feedback = execution_feedback(result, document=document, limit=output_limit)
     elif call.function_name == "web_get" and web_origins and desktop is None:
+        target = call.arguments.get("urls", call.arguments.get("url"))
+        if web_python and isinstance(target, list) and len(target) == 1:
+            target = target[0]  # One page keeps the richer single-page result.
         payload = await web_get(
-            call.arguments.get("urls", call.arguments.get("url")),
+            target,
             web_origins,
             environment,
             timeout_sec,
             file=call.arguments.get("file"),
-            web_batch=web_batch,
+            web_batch=web_batch or web_python,
             web_python=web_python,
         )
         feedback = json.dumps(payload, ensure_ascii=False)
