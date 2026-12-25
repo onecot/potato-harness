@@ -87,7 +87,7 @@ class ContextTest(TestCase):
         before = deepcopy(self.history)
         messages = request_messages(self.history, 10)
         self.assertEqual(messages[7]["content"][:-1], self.history[7]["content"])  # Note appended.
-        self.assertIn("/app/b.pdf pages 1, 2, 3, 4", messages[5]["content"])
+        self.assertEqual(messages[5], self.history[5])  # 6 + 4 images fit under the cap of 12.
         self.assertIn("/app/a.pdf pages 1, 2, 3, 4", messages[3]["content"])
         self.assertEqual(self.history, before)
 

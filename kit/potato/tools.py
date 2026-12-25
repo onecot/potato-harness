@@ -19,6 +19,7 @@ from harbor.models.trajectories import (
 from openai.types.chat import ChatCompletion
 
 from .desktop import ACTIONS, Desktop
+from .documents import MAX_PATHS, READ_DOCUMENTS, DocumentReader
 from .python_session import PythonSession
 from .web import WEB_GET, WEB_GET_BATCH, WEB_SUBMIT, web_get, web_submit
 
@@ -184,10 +185,12 @@ def tool_definitions(
     file_copy: bool = False,
     output_paths: list[str] | None = None,
     web_forms: bool = True,
+    documents: bool = False,
 ) -> list[dict]:
     """Request a checklist alongside the action without spending a separate turn."""
     copy_enabled = file_copy and bool(output_paths) and desktop is None
-    if not planning and not desktop and not web and pdf_render and not copy_enabled:
+    documents = documents and desktop is None
+    if not planning and not desktop and not web and pdf_render and not copy_enabled and not documents:
         return TOOLS
     tools = TOOLS
     if desktop:
@@ -209,6 +212,9 @@ def tool_definitions(
         )
         for key in ("page", "pages"):
             read_pdf_tool["function"]["parameters"]["properties"].pop(key, None)
+    if documents:
+        after = next(i for i, t in enumerate(tools) if t["function"]["name"] == "read_pdf")
+        tools.insert(after + 1, deepcopy(READ_DOCUMENTS))
     if copy_enabled:
         tools.insert(-1, deepcopy(COPY_FILES))
     if not planning:
@@ -239,7 +245,7 @@ def parse_call(
     response: ChatCompletion, *, planning: bool = False, desktop: Desktop | None = None,
     web: bool = False, web_batch: bool = True, pdf_render: bool = True,
     file_copy: bool = False, output_paths: list[str] | None = None,
-    web_forms: bool = True,
+    web_forms: bool = True, documents: bool = False,
 ) -> ToolCall:
     """Validate the actual response before dispatching a tool."""
     choice = response.choices[0]
@@ -333,6 +339,17 @@ def parse_call(
                     raise ToolArgumentsError(tool_call)
             elif not isinstance(value, str) or not value.strip() or "\x00" in value:
                 raise ToolArgumentsError(tool_call)
+    elif name == "read_documents" and documents and desktop is None:
+        allowed = {"paths"} | ({"plan"} if planning else set())
+        paths = args.get("paths")
+        if (
+            set(args) - allowed
+            or not isinstance(paths, list) or not 1 <= len(paths) <= MAX_PATHS
+            or not all(
+                isinstance(p, str) and p.startswith("/") and "\x00" not in p for p in paths
+            )
+        ):
+            raise ToolArgumentsError(tool_call)
     elif name == "web_submit" and web and web_forms and desktop is None:
         allowed = {"url", "fields", "method"} | ({"plan"} if planning else set())
         url, fields = args.get("url"), args.get("fields")
@@ -913,6 +930,7 @@ async def execute_tool(
     declared_outputs: list[str] | None = None,
     declared_inputs: list[str] | None = None,
     vision=None,
+    reader: DocumentReader | None = None,
     output_limit: int = OUTPUT_CHARS,
 ) -> tuple[str | list[dict], ObservationResult]:
     """Return the API payload and its matching ATIF observation."""
@@ -973,6 +991,9 @@ async def execute_tool(
             timeout_sec,
             method=call.arguments.get("method", "POST"),
         )
+        feedback = json.dumps(payload, ensure_ascii=False)
+    elif call.function_name == "read_documents" and reader is not None and desktop is None:
+        payload = await reader.read(call.arguments["paths"], environment)
         feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "read_pdf":
         payload = await read_pdf(

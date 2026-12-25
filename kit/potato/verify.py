@@ -14,6 +14,9 @@ MAX_RULE_CHARS = 8000
 
 def remember_rules(rules: dict[str, str], arguments: dict, feedback: object) -> None:
     """Keep the text of short PDFs supplied with the task. They usually hold its rules."""
+    if "paths" in arguments:
+        _remember_documents(rules, feedback)
+        return
     path = arguments.get("path", "")
     if not path.startswith("/app/files/") or arguments.get("offset") or not isinstance(feedback, str):
         return
@@ -21,8 +24,33 @@ def remember_rules(rules: dict[str, str], arguments: dict, feedback: object) -> 
     text = result.get("stdout", "")
     if result.get("source") != "pdftotext" or "next_offset" in result or not text.strip():
         return
+    _keep_rule(rules, path, text)
+
+
+def _keep_rule(rules: dict[str, str], path: str, text: str) -> None:
     if path in rules or sum(map(len, rules.values())) + len(text) <= MAX_RULE_CHARS:
         rules[path] = text
+
+
+def _remember_documents(rules: dict[str, str], feedback: object) -> None:
+    """Same for read_documents: complete PDF/DOCX files directly in the task folder."""
+    if not isinstance(feedback, str):
+        return
+    result = json.loads(feedback)
+    if result.get("source") != "read_documents":
+        return
+    incomplete = {item.get("path") for item in result.get("errors", [])}
+    for item in result.get("files", []):
+        path, text = item["path"], item["text"]
+        if (
+            path.startswith("/app/files/")
+            and "/" not in path.removeprefix("/app/files/")
+            and item["kind"] in ("pdf", "scan", "docx")
+            and not item.get("shortened")
+            and path not in incomplete
+            and text.strip()
+        ):
+            _keep_rule(rules, path, text)
 
 
 def rule_review(rules: dict[str, str]) -> str:

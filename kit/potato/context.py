@@ -13,7 +13,7 @@ OLD_TEXT_LIMIT = 500
 # leaves room in a 64K-token context for the prompt, tools, images and 8,192 output tokens.
 EXTENDED_HISTORY_CHARS = 20_000
 OLD_CODE_LIMIT = 1200
-MAX_REQUEST_IMAGES = 8
+MAX_REQUEST_IMAGES = 12
 _IMAGE_LABEL = re.compile(r"\[image: (.*?)(?: page (\d+))?\]")
 
 
@@ -265,6 +265,17 @@ def request_messages(
             result = json.loads(content)
             if result.get("source") == "pdftotext" and documents_left:
                 documents_left -= 1
+            elif i < recent_start and result.get("source") == "read_documents":
+                summary = {
+                    key: result[key]
+                    for key in ("source", "result_path", "count", "usage")
+                    if key in result
+                }
+                summary["files"] = [
+                    {key: item[key] for key in ("path", "kind", "pages")}
+                    for item in result.get("files", [])
+                ]
+                messages[i] = {**message, "content": json.dumps(summary, ensure_ascii=False)}
             elif i < recent_start and result.get("source") == "vision_facts":
                 messages[i] = {
                     **message,
