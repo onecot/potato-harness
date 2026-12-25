@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import test_agent
+from fake_browser import FakeBrowser, FakePage, Item
 from harbor.environments.base import ExecResult
 from potato.agent import SYSTEM_PROMPT, Potato
 from potato.context import RECENT_PAIRS, request_messages
@@ -271,7 +272,7 @@ class AgentPrefetchTest(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = test_agent.PotatoTest.asyncSetUp
     read_trace = test_agent.PotatoTest.read_trace
 
-    async def test_order_records_and_option_off_or_desktop(self):
+    async def test_order_records_and_option_off_or_browser(self):
         app = self.agent.logs_dir / "app"
         (app / "files").mkdir(parents=True)
         (app / "files" / "scan.png").write_bytes(PNG)
@@ -302,14 +303,18 @@ class AgentPrefetchTest(unittest.IsolatedAsyncioTestCase):
         shutil.rmtree(Path(
             trace.steps[2].message.split("full texts are in ")[1].split(" (JSON")[0]).parent)
 
-        for options, task in (({}, "Inspect"), ({"prefetch": True}, "Use DISPLAY=:99")):
+        page = FakeBrowser({"start": FakePage([Item("text", 60, 60, "Vouchers")])})
+        self.enterContext(patch("potato.desktop.run_program", page.run_program))
+        browser = "Open http://gui.local:8000 with /app/.gui_token"
+        for options, task in (({}, "Inspect"), ({"prefetch": True}, browser)):
             self.env.exec.reset_mock()
             self.create.side_effect = [reply(tool("{}", "finish"))]
             self.agent.options = Potato.parse_options({"verify": False, **options})
             await self.agent.run(task, self.env, self.context)
             trace = self.read_trace()
-            self.assertEqual([s.source for s in trace.steps], ["system", "user", "agent"])
-            self.assertNotIn("below the task", trace.steps[0].message)
+            first_look = ["user"] if task == browser else []
+            self.assertEqual([s.source for s in trace.steps], ["system", "user", *first_look, "agent"])
+            self.assertNotIn("listed and read below the task", trace.steps[0].message)
             self.assertNotIn("prefetch", trace.agent.extra)
             self.env.exec.assert_not_awaited()
         self.assertIn("In one call list inputs", SYSTEM_PROMPT)

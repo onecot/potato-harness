@@ -1,195 +1,97 @@
-"""One native-pixel desktop session per task. All I/O stays in the task container."""
+"""One desktop session per task: read whole pages, act on numbered or named controls.
 
-import base64
+The model never sees or sends pixel coordinates. It clicks a visible text or a pink number, and one
+call can run several steps. All input and capture happens inside the task container.
+"""
+
+import asyncio
 import json
 import re
 import shlex
-import struct
-import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import monotonic
-from typing import TYPE_CHECKING
 
+import numpy as np
 from harbor.environments.base import BaseEnvironment
 
-from .desktop_http import HTTP_KEYS, MAX_SCREEN_BYTES, HttpDesktop
+from . import screens, targets
+from .desktop_io import run_program
+from .screens import PAGE_BOTTOM, PAGE_TOP, Page, Scrollbar
+from .targets import Target
 
-if TYPE_CHECKING:
-    from .visual import VisualFeedback
+NOTCH = 120  # Pixels per wheel notch in Chromium.
+STEP_NOTCHES = 4
+MAX_NOTCHES = 10  # The HTTP desktop rejects larger wheel turns.
+MAX_PAGE_SCREENS = 9
+MAX_STEPS = 20
+MAX_PICTURES = 9  # Per call. Later steps wait for the next call.
+PART_ROWS = 1300  # Longer pages are sent in parts of this height.
+SEARCH_BAR = (810, 76, 400, 66)  # Where Chromium shows it: x, y, width, height.
+CALL_SECONDS = 95  # Stop a list of steps before the tool call times out.
+CALL_TIMEOUT = 120
+PROGRAM_TIMEOUT = 45
+PDF_BAR = 56  # Height of the PDF viewer's toolbar.
+REST = (1244, 600)  # The mouse pointer rarely hides text here.
+ACTIONS = ("click", "fill", "choose", "key", "scroll", "back", "look")
+FIELDS = ("action", "mark", "label", "value", "option", "key", "direction", "amount")
+UNCHANGED = "the screen did not change."
+CHANGED = "the page changed in one place."
+DIALOG = (
+    "the browser shows a message and waits for the answer. key Enter = its blue button, "
+    "key Escape = Cancel."
+)
 
+# Names the model may use -> xdotool key names and HTTP desktop keys.
 KEYS = {
-    "Enter": "Return",
-    "Tab": "Tab",
-    "Backspace": "BackSpace",
-    "Delete": "Delete",
-    "Escape": "Escape",
-    "Space": "space",
-    "Up": "Up",
-    "Down": "Down",
-    "Left": "Left",
-    "Right": "Right",
-    "Home": "Home",
-    "End": "End",
-    "PageUp": "Prior",
-    "PageDown": "Next",
-    "Ctrl+A": "ctrl+a",
-    "Ctrl+S": "ctrl+s",
-    "Ctrl+/": "ctrl+slash",
-    "Shift+Tab": "shift+Tab",
-}
-POINT = {
-    "frame_id": {"type": "integer", "minimum": 1},
-    "x": {"type": "integer", "minimum": 0},
-    "y": {"type": "integer", "minimum": 0},
-}
-# Not part of the Base64 alphabet. Emitted only after the service acknowledges an action.
-HTTP_ACK = "action-ok:"
-ACTIONS = {
-    "screenshot": ("Capture the screen. No input needed. Returns an image and frame_id.", {}),
-    "click": (
-        "Left click in the latest screenshot. Use integer pixels from its top left.",
-        POINT,
-    ),
-    "type_text": (
-        "Type one line of literal text into the focused field. Check accents afterwards.",
-        {"text": {"type": "string", "minLength": 1, "maxLength": 1000}},
-    ),
-    "press_key": (
-        "Press one supported key or shortcut.",
-        {"key": {"type": "string", "enum": list(KEYS)}},
-    ),
-    "scroll": (
-        "Scroll at a point inside the target panel on the latest screenshot, in wheel steps.",
-        {
-            **POINT,
-            "direction": {"type": "string", "enum": ["up", "down"]},
-            "steps": {"type": "integer", "minimum": 1, "maximum": 10},
-        },
-    ),
+    "Enter": ("Return", ["Enter"]),
+    "Tab": ("Tab", ["Tab"]),
+    "Shift+Tab": ("shift+Tab", ["shift", "Tab"]),
+    "Escape": ("Escape", ["Escape"]),
+    "Space": ("space", ["space"]),
+    "Up": ("Up", ["Up"]),
+    "Down": ("Down", ["Down"]),
+    "Left": ("Left", ["Left"]),
+    "Right": ("Right", ["Right"]),
+    "Home": ("Home", ["Home"]),
+    "End": ("End", ["End"]),
+    "PageUp": ("Prior", ["Page_Up"]),
+    "PageDown": ("Next", ["Page_Down"]),
+    "Backspace": ("BackSpace", ["BackSpace"]),
+    "Delete": ("Delete", ["Delete"]),
+    "Ctrl+A": ("ctrl+a", ["ctrl", "a"]),
+    "Ctrl+S": ("ctrl+s", ["ctrl", "s"]),
 }
 
+LOOK = (
+    "Read the screen again. Returns the whole current page or window with pink numbers beside "
+    "its controls. Not needed after the other tools, which return the new pictures themselves."
+)
+READ_HTTP = (
+    "Open several records of the page that is on the screen, one after the other, and return the "
+    "whole page or document of each. Comes back to this page after each record. Changes nothing. "
+    "Use it to read all records in scope in one call."
+)
+READ_X11 = (
+    "Select several rows of the list in the window, one after the other, and return the whole "
+    "document or form that the window shows for each. Changes nothing. Use it to read all rows in "
+    "one call."
+)
+ACT_HTTP = (
+    f"Do 1-{MAX_STEPS} steps in the browser, in order, then see the result. A new page is returned whole, "
+    "from top to bottom. A document (PDF or image) that a step opens is returned whole and closed "
+    "again. Steps: click a link, button, tab or menu by its exact visible text (label) or by its "
+    "pink number (mark); fill an input field, by mark or by the label beside it, with value; "
+    "choose from a drop-down list (mark, option = number of the option; leave option out to see "
+    "the numbered options); key; scroll; back = previous page."
+)
+ACT_X11 = (
+    f"Do 1-{MAX_STEPS} steps in the program, in order, then see the result. Steps: click a button, tab or "
+    "list row by its pink number (mark); fill an input field (mark, value); choose from a "
+    "drop-down list (mark, option = number of the option; leave option out to see the numbered "
+    "options); key; scroll a list (mark, direction). When a step shows another document, the "
+    "whole document is returned, including its hidden parts."
+)
 
-@dataclass(frozen=True)
-class Frame:
-    frame_id: int
-    width: int
-    height: int
-
-    def caption(self) -> str:
-        return f"frame_id={self.frame_id}, {self.width}x{self.height} pixels, origin top left."
-
-
-def decode_screen(encoded: str) -> tuple[bytes, int, int]:
-    if len(encoded) > 4 * ((MAX_SCREEN_BYTES + 2) // 3):
-        raise ValueError("Oversize screenshot")
-    data = base64.b64decode(encoded, validate=True)
-    if (
-        not 45 <= len(data) <= MAX_SCREEN_BYTES
-        or not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
-        or not data.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
-    ):
-        raise ValueError("Expected a complete PNG screenshot")
-    width, height = struct.unpack_from(">II", data, 16)
-    if not (1 <= width <= 8192 and 1 <= height <= 8192 and width * height <= 16_777_216):
-        raise ValueError("Invalid screen size")
-    return data, width, height
-
-
-class X11:
-    name = "x11"
-    actions = tuple(ACTIONS)
-
-    def command(self, name: str, args: dict) -> str:
-        if name == "screenshot":
-            return (
-                "DISPLAY=:99 import -window root -depth 8 png:- "
-                f"| head -c {MAX_SCREEN_BYTES + 1} | base64 -w 0"
-            )
-        if name == "click":
-            cmd = ["mousemove", str(args["x"]), str(args["y"]), "click", "1"]
-        elif name == "type_text":
-            cmd = ["type", "--clearmodifiers", "--delay", "20", "--", args["text"]]
-        elif name == "press_key":
-            cmd = ["key", "--clearmodifiers", KEYS[args["key"]]]
-        elif name == "scroll":
-            button = "4" if args["direction"] == "up" else "5"
-            cmd = [
-                "mousemove",
-                str(args["x"]),
-                str(args["y"]),
-                "click",
-                "--repeat",
-                str(args["steps"]),
-                "--delay",
-                "100",
-                button,
-            ]
-        else:
-            raise ValueError("Unsupported X11 action")
-        return "DISPLAY=:99 LC_ALL=C.UTF-8 " + shlex.join(["xdotool", *cmd])
-
-
-def argument_error(
-    name: str, args: dict, frame: Frame | None, fields: dict, *, multiline: bool
-) -> str | None:
-    """Reject invalid or stale actions before any command reaches a desktop."""
-    if args.keys() != fields.keys():
-        return f"Expected arguments: {', '.join(fields) or 'none'}."
-    for key, field in fields.items():
-        value = args[key]
-        if field["type"] == "integer":
-            if type(value) is not int or not field["minimum"] <= value <= field.get(
-                "maximum", 2**31 - 1
-            ):
-                return f"Invalid integer for {key}."
-        elif not isinstance(value, str) or ("enum" in field and value not in field["enum"]):
-            return f"Unsupported {key}."
-    if name == "type_text":
-        text = args["text"]
-        if not text or any(not c.isprintable() and not (multiline and c == "\n") for c in text):
-            return "Use printable text. Use press_key for special keys."
-        if len(text) > fields["text"]["maxLength"]:
-            return f"Expected at most {fields['text']['maxLength']} characters."
-    if name != "screenshot" and frame is None:
-        return "Call screenshot first."
-    if name in ("click", "scroll"):
-        if args["frame_id"] != frame.frame_id:
-            return f"Stale frame. Latest frame_id is {frame.frame_id}."
-        if args["x"] >= frame.width or args["y"] >= frame.height:
-            return "Coordinates outside the latest screenshot."
-    return None
-
-
-def desktop_for(instruction: str) -> "Desktop | None":
-    x11 = bool(re.search(r"\bDISPLAY=:99(?![\d.])", instruction))
-    http = (
-        bool(re.search(r"http://gui\.local:8000(?=[/\s`),]|$)", instruction))
-        and "/app/.gui_token" in instruction
-    )
-    if http and x11:
-        raise ValueError("Ambiguous desktop instructions")
-    if http:
-        return Desktop(HttpDesktop(), report="/app/output/answer.json" in instruction)
-    return Desktop(X11()) if x11 else None
-
-
-def definition(name: str, description: str, fields: dict) -> dict:
-    return {
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": fields,
-                "required": list(fields),
-                "additionalProperties": False,
-            },
-        },
-    }
-
-
-# HTTP tasks use this fixed destination instead of giving the model shell access to the token.
 _SAVE_REPORT = """
 import json, os, pathlib, sys, tempfile
 target = pathlib.Path('/app/output/answer.json')
@@ -202,207 +104,1263 @@ if json.loads(target.read_bytes()) != json.loads(sys.argv[1]):
 """
 
 
+@dataclass
+class Reply:
+    """Text and pictures for the model."""
+
+    note: str
+    pictures: list[tuple[str, bytes]] = field(default_factory=list)
+    document: bool = False  # Contains a document that should stay visible.
+
+
+class StepError(Exception):
+    """A step that was not carried out. The message tells the model why, pictures help to correct it."""
+
+    def __init__(self, message: str, pictures: list[tuple[str, bytes]] | None = None):
+        super().__init__(message)
+        self.pictures = pictures or []
+
+
+class Unsure(Exception):
+    """The connection failed, so an action may or may not have reached the application."""
+
+
+def desktop_for(instruction: str) -> "Desktop | None":
+    x11 = bool(re.search(r"\bDISPLAY=:99(?![\d.])", instruction))
+    http = (
+        bool(re.search(r"http://gui\.local:8000(?=[/\s`),]|$)", instruction))
+        and "/app/.gui_token" in instruction
+    )
+    if http and x11:
+        raise ValueError("Ambiguous desktop instructions")
+    if http:
+        return Desktop("http", report="/app/output/answer.json" in instruction)
+    return Desktop("x11") if x11 else None
+
+
+def definition(name: str, description: str, properties: dict, required: list[str]) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
 class Desktop:
-    def __init__(self, backend: X11 | HttpDesktop, *, report: bool = False):
-        self.backend = backend
-        self.specs = ACTIONS.copy()
-        if backend.name == "http":
-            self.specs["press_key"] = (
-                (
-                    "Alt+Left goes back in the same tab. Only use Ctrl+W to close a new "
-                    "document tab if you can see the original app tab. Verify focus after Tab."
-                ),
-                {"key": {"type": "string", "enum": list(HTTP_KEYS)}},
-            )
-            self.specs["type_text"] = (
-                "Type literal text into the focused field. Newlines allowed for multiline fields.",
-                {"text": {"type": "string", "minLength": 1, "maxLength": 2000}},
-            )
-        self.frame: Frame | None = None
-        self.sequence = 0
-        self.actions = backend.actions + (("save_report",) if report else ())
+    def __init__(self, kind: str, *, report: bool = False):
+        self.kind = kind
+        self.tools = ("look", "read_records", "act") + (("save_report",) if report else ())
         # None means no report requested. An empty string means no verified write yet.
         self.report_status: str | None = "" if report else None
-        self.may_have_opened_tab = False
-        self.last_error: tuple[str, str] | None = None
-        self.error_count = 0
-        self.visual: VisualFeedback | None = None
+        self.screen: np.ndarray | None = None  # The latest screenshot.
+        self.page: Page | None = None  # What is on the screen now.
+        self.known: list[Page] = []  # Pages seen since the last possible change of data.
+        self.stale: list[Page] = []  # Pages seen before it. Their data may have changed.
+        self.numbers: dict[int, tuple[Page, Target]] = {}
+        self.last_number = 0
+        self.pointers: list[tuple[int, int]] = []
+        self.plus: np.ndarray | None = None  # The "new tab" sign, which tells the number of tabs.
+        self.tabs = 1
+        self.sent: list[tuple[np.ndarray, Target]] = []  # Buttons that led to another page.
+        self.restored: Page | None = None  # The page that browser Back showed.
+        self.dialog: screens.Box | None = None  # A message box of the browser.
+        self.panels: dict[tuple, tuple[int, int, int, int]] = {}  # Moving part of Tk documents.
+        self.choices: dict[int, np.ndarray] = {}  # What each option number showed when it was chosen.
+        self.opened = ""  # The link or row that led to the current page.
+        self.entered: list[str] = []  # Fields filled in since then.
+        self.log: list[str] = []  # Buttons pressed so far, each with the fields filled in before.
+        self.pressed = False  # The last step pressed a button.
+        self.error: tuple[str, int] = ("", 0)
+        self.environment: BaseEnvironment | None = None
+        self.deadline = 0.0
 
-    def enable_feedback(self, *, targets: bool) -> bool:
-        try:
-            from .visual import VisualFeedback
-        except ImportError as exc:
-            if exc.name not in ("cv2", "numpy"):
-                raise
-            warnings.warn(
-                "Visual feedback disabled. Install requirements-gui.txt in the agent environment.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-            return False
-
-        self.visual = VisualFeedback(targets)
-        if targets and "click" in self.actions:
-            self.specs["click_target"] = (
-                (
-                    "Click the center of a numbered control on the latest image. Prefer this "
-                    "over guessing pixel coordinates. IDs change on every screenshot."
-                ),
-                {"frame_id": POINT["frame_id"], "target_id": {"type": "integer", "minimum": 1}},
-            )
-            self.actions = (*self.actions, "click_target")
-        return True
-
-    def invalidate(self):
-        self.frame = None
-        if self.visual:
-            self.visual.reset()
-
-    def caption(self) -> str:
-        caption = self.frame.caption()
-        if self.report_status is not None and self.visual and self.visual.unseen_form:
-            caption += (
-                " Biểu mẫu mới còn phần khuất bên dưới. Hãy cuộn xuống xem đủ "
-                "chứng từ trước khi bấm nút."
-            )
-        return f"{caption} {self.visual.note}".strip() if self.visual else caption
-
-    def observe(self, name: str, feedback: str | list[dict]) -> int:
-        """Screen actions return an image on success and plain text on failure."""
-        if name not in self.specs or not isinstance(feedback, str):
-            self.last_error = None
-            self.error_count = 0
-        else:
-            error = (name, feedback)
-            self.error_count = self.error_count + 1 if error == self.last_error else 1
-            self.last_error = error
-        return self.error_count
+    # What the model sees
 
     def definitions(self) -> list[dict]:
-        tools = [definition(name, *self.specs[name]) for name in self.actions if name in self.specs]
-        if "save_report" in self.actions:
+        browser = self.kind == "http"
+        step = {
+            "action": {
+                "type": "string",
+                "enum": ["click", "fill", "choose", "key", "scroll", *(["back"] if browser else [])],
+            },
+            "mark": {"type": "integer", "description": "Pink number of the control in the latest pictures."},
+            "label": {
+                "type": "string",
+                "description": "Exact visible text to click, or the text beside the field to fill.",
+            },
+            "value": {"type": "string", "description": "fill: the new content."},
+            "option": {"type": "integer", "description": "choose: number of the option in its list."},
+            "key": {"type": "string", "enum": list(KEYS)},
+            "direction": {"type": "string", "enum": ["up", "down"]},
+            "amount": {"type": "integer", "description": "scroll: wheel notches, 1-10."},
+        }
+        if not browser:
+            del step["label"]
+        steps = {
+            "type": "array",
+            "items": {"type": "object", "properties": step, "required": ["action"]},
+            "description": f"1-{MAX_STEPS} steps.",
+        }
+        records = {
+            "type": "array",
+            "items": {"type": "string"} if browser else {"type": "integer"},
+            "description": (
+                "Exact visible text of the link of each record, such as its ID, or its pink number."
+                if browser else "Pink numbers of the rows."
+            ),
+        }
+        tools = [
+            definition("look", LOOK, {}, []),
+            definition("read_records", READ_HTTP if browser else READ_X11, {"records": records}, ["records"]),
+            definition("act", ACT_HTTP if browser else ACT_X11, {"steps": steps}, ["steps"]),
+        ]
+        if "save_report" in self.tools:
+            report = {"report": {"type": "object", "description": "The complete JSON report."}}
             tools.append(
-                definition(
-                    "save_report",
-                    "Write and read back the requested /app/output/answer.json.",
-                    {"report": {"type": "object", "description": "The complete JSON report."}},
-                )
+                definition("save_report", "Write /app/output/answer.json and read it back.", report, ["report"])
             )
         return tools
 
+    @property
+    def local_files(self) -> bool:
+        """False if the token file next to the task must stay out of reach of shell and Python."""
+        return self.kind == "x11"
+
+    def accepts(self, name: str) -> bool:
+        return name in self.tools or name in ACTIONS
+
     async def run(
         self, name: str, args: dict, environment: BaseEnvironment, timeout_sec: int
-    ) -> str | bytes:
-        if name not in self.actions:
-            return "Unsupported desktop action. No command sent."
+    ) -> str | Reply:
+        if name in ACTIONS and name not in self.tools:  # Some models call a step as if it were a tool.
+            name, args = "act", {"steps": [{"action": name, **args}]}
+        if name not in self.tools:
+            return "Unsupported desktop action. Nothing was done."
+        self.environment = environment
+        self.deadline = monotonic() + timeout_sec
         if name == "save_report":
-            if args.keys() != {"report"} or not isinstance(args["report"], dict):
-                return "Expected one report object."
-            try:
-                payload = json.dumps(args["report"], ensure_ascii=False, allow_nan=False)
-                if len(payload.encode()) > 65536:
-                    return "Report exceeds 64 KiB."
-                command = shlex.join(["python3", "-I", "-c", _SAVE_REPORT, payload])
-                result = await environment.exec(command, timeout_sec=timeout_sec)
-            except (ValueError, TimeoutError, RuntimeError):
-                return "Report could not be confirmed."
-            if result.return_code:
-                return "Report write failed."
-            self.report_status = payload
-            return "Report saved and read back."
-
-        # V Swift sometimes echoes output fields as inputs. Capture is always
-        # full-screen and never passes any model-supplied arguments to the backend.
-        if name == "screenshot":
-            args = {}
-        if error := argument_error(
-            name, args, self.frame, self.specs[name][1], multiline=self.backend.name == "http"
-        ):
-            return error
-        if name == "click_target":
-            if args["frame_id"] != self.frame.frame_id:
-                return f"Stale frame. Latest frame_id is {self.frame.frame_id}."
-            if not self.visual or args["target_id"] > len(self.visual.targets):
-                return "No such target on the latest screen. Check IDs or use pixel click."
-            x, y = self.visual.targets[args["target_id"] - 1].center
-            args = {"frame_id": self.frame.frame_id, "x": int(x), "y": int(y)}
-            name = "click"
-            if error := argument_error(name, args, self.frame, POINT, multiline=False):
-                return error
-        if name == "click" and self.visual and self.visual.replay_risk(args["x"], args["y"]):
-            return (
-                "Possible duplicate submission after browser Back. No click sent. "
-                "Use the list link to check saved state. Do not submit this form again."
-            )
-        if self.report_status is not None and self.visual and self.visual.unseen_form:
-            hits_button = name == "click" and any(
-                t.kind == "button"
-                and t.x <= args["x"] < t.x + t.w
-                and t.y <= args["y"] < t.y + t.h
-                for t in self.visual.targets
-            )
-            if hits_button or (name == "press_key" and args["key"] == "Enter"):
-                return "No input sent. Scroll down to inspect the rest of the form before submitting."
-        if name == "press_key" and args["key"] == "Ctrl+W":
-            # A click or Enter can open a new tab. Only the model can verify
-            # the original tab is visible. Never repeat a close on lost ACK.
-            if not self.may_have_opened_tab:
-                return "No new tab action since start or last close. Ctrl+W not sent."
-            self.may_have_opened_tab = False
+            return await self._save_report(args, timeout_sec)
         try:
-            capture = self.backend.command("screenshot", {})
-            if name == "screenshot":
-                command = capture
+            if name == "look":
+                reply = await self._look()
+            elif name == "read_records":
+                reply = await self._act(self._record_steps(args.get("records")), reading=True)
             else:
-                # Native pixels are sent unchanged. Frame IDs are local, never wire fields.
-                action = self.backend.command(
-                    name, {k: v for k, v in args.items() if k != "frame_id"}
-                )
-                ack = f"printf '{HTTP_ACK}' && " if self.backend.name == "http" else ""
-                # A browser click can launch a PDF viewer. Capturing the blank
-                # loading pane makes the next scroll skip the document entirely.
-                delay = 1.5 if self.backend.name == "http" and name == "click" else 0.3
-                command = f"{action} >/dev/null && {ack}sleep {delay} && {capture}"
-        except (KeyError, ValueError):
-            return "Unsupported conversion. No command sent."
+                reply = await self._act(args.get("steps"))
+        except (Unsure, StepError) as exc:
+            note, pictures = self._failed(str(exc)), getattr(exc, "pictures", None)
+            return Reply(f"{note}\n{self._controls(self.page)}", pictures) if pictures else note
+        self.error = ("", 0)
+        return reply
 
-        # A failed response cannot tell us whether the action was already applied.
-        self.frame = None
-        acknowledged = False
-        deadline = monotonic() + timeout_sec
+    def _failed(self, message: str) -> str:
+        """Repeated errors get a hint, never an end of the trial."""
+        last, count = self.error
+        self.error = (message, count + 1 if message == last else 1)
+        if self.error[1] >= 2:
+            message += " The same error again: call look, read the new numbers, then use another way."
+        return message
+
+    async def _save_report(self, args: dict, timeout_sec: int) -> str:
+        report = args.get("report")
+        if not isinstance(report, dict):
+            return "Expected one report object."
         try:
-            result = await environment.exec(command, timeout_sec=timeout_sec)
-            output = (result.stdout or "").strip()
-            if self.backend.name == "http" and name != "screenshot" and output.startswith(HTTP_ACK):
-                acknowledged = True
-                output = output.removeprefix(HTTP_ACK)
-            if result.return_code:
-                raise ValueError("Desktop command failed")
-            image, width, height = decode_screen(output)
-            if self.visual and self.backend.name == "http" and name == "click":
-                # A loading pane is not evidence. Retry a read, never the action.
-                for _ in range(2):
-                    remaining = int(deadline - monotonic())
-                    if remaining < 2 or not self.visual.looks_empty(image):
-                        break
-                    result = await environment.exec(f"sleep 1 && {capture}", timeout_sec=remaining)
-                    if result.return_code:
-                        break
-                    image, width, height = decode_screen((result.stdout or "").strip())
+            payload = json.dumps(report, ensure_ascii=False, allow_nan=False)
+            if len(payload.encode()) > 65536:
+                return "Report exceeds 64 KiB."
+            command = shlex.join(["python3", "-I", "-c", _SAVE_REPORT, payload])
+            result = await self.environment.exec(command, timeout_sec=timeout_sec)
         except (ValueError, TimeoutError, RuntimeError):
-            self.invalidate()
-            if name == "screenshot":
-                return "Screenshot unavailable. Check the desktop before continuing."
-            if acknowledged:
-                return (
-                    "Desktop accepted the action but capture failed. Do not resend. "
-                    "Take a screenshot and verify the application state."
+            return "Report could not be confirmed."
+        if result.return_code:
+            return "Report write failed."
+        self.report_status = payload
+        return "Report saved and read back."
+
+    # Screen programs
+
+    def _left(self) -> int:
+        return max(1, min(PROGRAM_TIMEOUT, int(self.deadline - monotonic())))
+
+    async def _send(self, ops: list[list]) -> list[np.ndarray]:
+        result = await run_program(self.kind, ops, self.environment, self._left())
+        images = [screens.decode(data) for data in result.images]
+        if images:
+            self.screen = images[-1]
+        if not result.ok:
+            self.screen = None
+            raise Unsure(
+                "The screen did not answer, so the last action may or may not have been applied. "
+                "Call look and check the state before you repeat anything."
+            )
+        return images
+
+    def _click_op(self, x: int, y: int, times: int = 1) -> list:
+        self.pointers = [*self.pointers[-1:], (x, y)]
+        if self.kind == "http":
+            return ["act", {"type": "click", "x": x, "y": y}]
+        repeat = ["--repeat", str(times), "--delay", "60"] if times > 1 else []
+        return ["act", ["mousemove", str(x), str(y), "click", *repeat, "1"]]
+
+    def _key_op(self, name: str) -> list:
+        x11, http = KEYS[name]
+        if self.kind == "http":
+            return ["act", {"type": "key", "keys": http}]
+        return ["act", ["key", "--clearmodifiers", x11]]
+
+    def _type_op(self, text: str) -> list:
+        if self.kind == "http":
+            return ["act", {"type": "type", "text": text}]
+        return ["act", ["type", "--clearmodifiers", "--delay", "20", "--", text]]
+
+    def _wheel_ops(self, notches: int, x: int, y: int) -> list[list]:
+        """Positive turns down."""
+        self.pointers = [*self.pointers[-1:], (x, y)]
+        ops, left = [], abs(notches)
+        sign = 1 if notches > 0 else -1
+        while left:
+            part = min(MAX_NOTCHES, left)
+            if self.kind == "http":
+                ops.append(["act", {"type": "scroll", "x": x, "y": y, "dy": sign * part}])
+            else:
+                button = "5" if sign > 0 else "4"
+                ops.append(["act", ["mousemove", str(x), str(y), "click", "--repeat", str(part), "--delay", "40", button]])
+            left -= part
+        return ops
+
+    # Browser pages
+
+    def _top(self) -> int:
+        return PAGE_TOP + (PDF_BAR if screens.is_document(self.screen) == "pdf" else 0)
+
+    def _count_tabs(self) -> int:
+        strip = self.screen[6:34]
+        if self.plus is None:
+            self.plus = strip[:, 280:305].copy()
+            return 1
+        wide = np.lib.stride_tricks.sliding_window_view(strip.astype(np.int16), 25, axis=1)
+        distance = np.abs(wide - self.plus.transpose(0, 2, 1)[:, None, :, :]).mean(axis=(0, 2, 3))
+        best = int(distance[200:].argmin()) + 200
+        return self.tabs if distance[best] > 6 else 1 + max(0, round((best - 280) / 238))
+
+    async def _read_page(self) -> Page:
+        """Scroll through the current page and join its screens."""
+        top = self._top()
+        height = PAGE_BOTTOM - top
+        page = None
+        for _ in range(3):
+            # One notch more also moves the mouse pointer away from the text.
+            bar = screens.browser_scrollbar(self.screen)
+            up = 1 + (round(bar.offset(height) / NOTCH) + 1 if bar and bar.before else 0)
+            across = bar.center - 28 if bar else REST[0]
+            await self._send([*self._wheel_ops(-up, across, 600), ["shot", 0.05, 0.8]])
+            bar = screens.browser_scrollbar(self.screen)
+            shots = [self.screen]
+            hidden = bar.content(height) - height if bar and bar.after else 0
+            if hidden > 0:
+                count = min(MAX_PAGE_SCREENS - 1, -(-hidden // (STEP_NOTCHES * NOTCH)))
+                step = [*self._wheel_ops(STEP_NOTCHES, across, 600), ["shot", 0.05, 0.6]]
+                shots += await self._send(step * count)
+            right = bar.center - 8 if bar and bar.center > 1200 else self.screen.shape[1]
+            page = screens.join_down(
+                shots, STEP_NOTCHES * NOTCH, top=top, bottom=PAGE_BOTTOM, right=right, pointer=(across, 600)
+            )
+            last = screens.browser_scrollbar(self.screen)
+            grown = last and bar and last.content(height) > bar.content(height) * 1.04 + 40
+            joined = page.complete
+            page.complete = joined and len(page.picture) >= height + hidden - 60
+            if joined and not grown:
+                break
+            # Lists that load more rows while scrolling also move their columns. Read them again.
+        return page
+
+    def _number(self, page: Page, offset: int = 0, rows: int | None = None) -> None:
+        """Number the controls of a page. A control keeps its number while it stays in place."""
+        rows = rows or len(page.picture)
+        found = [
+            Target(t.kind, t.x, t.y + offset, t.w, t.h)
+            for t in targets.find(page.picture[offset : offset + rows], self.kind)
+        ]
+        page.links = [t for t in page.links if not offset <= t.center[1] < offset + rows]
+        page.links += [t for t in found if t.kind == "link"]
+        for target in [t for t in found if t.kind != "link"][: targets.MAX_TARGETS]:
+            old = next(
+                (
+                    n for n, t in page.targets.items()
+                    if abs(t.center[0] - target.center[0]) <= 6 and abs(t.center[1] - target.center[1]) <= 6
+                ),
+                None,
+            )
+            if old is None:
+                self.last_number += 1
+                old = self.last_number
+            elif page.targets[old].kind in ("field", "select"):
+                # A long value makes an input look like a button.
+                target = Target(page.targets[old].kind, target.x, target.y, target.w, target.h)
+            page.targets[old] = target
+            self.numbers[old] = page, target
+
+    def _refresh(self, offset: int) -> None:
+        """Take over a small change of the current page."""
+        page, height = self.page, PAGE_BOTTOM - self.page.top
+        before = page.picture.copy()
+        page.paste(self.screen, height, offset)
+        for number, t in list(page.targets.items()):
+            if offset <= t.y and t.y + t.h <= offset + height:
+                area = slice(t.y, t.y + t.h), slice(t.x, t.x + t.w)
+                if screens.similar(before[area], page.picture[area]) < 0.5 and t.kind == "button":
+                    del page.targets[number], self.numbers[number]
+        self._number(page, offset, height)
+
+    def _pictures(self, page: Page, title: str) -> list[tuple[str, bytes]]:
+        """The whole page with its numbers, in parts of a readable size."""
+        drawn = targets.draw(page.picture, page.targets)
+        parts, start = [], 0
+        while start < len(drawn):
+            end = start + PART_ROWS
+            if len(drawn) - end < PART_ROWS // 5:
+                end = len(drawn)
+            if end < len(drawn):
+                # Cut between two lines of text.
+                spread = np.ptp(page.picture[start + PART_ROWS // 2 : end].astype(np.int16), axis=1).max(axis=1)
+                blank = np.flatnonzero(spread < 24)
+                if len(blank):
+                    end = start + PART_ROWS // 2 + int(blank[-1])
+            parts.append(drawn[start:end])
+            start = end
+        return [
+            (title if len(parts) == 1 else f"{title}, part {i}/{len(parts)} from top to bottom", screens.encode(p))
+            for i, p in enumerate(parts, 1)
+        ]
+
+    async def _new_page(self, show: bool = False) -> list[tuple[str, bytes]]:
+        """Read the page on the screen. No pictures if the model has already seen it as it is now."""
+        for page in self.known:
+            offset = page.offset_of(self.screen, PAGE_BOTTOM - page.top)
+            if offset is not None and self._unchanged(page, offset):
+                self.page = page
+                return []
+        self.page = await self._read_page()
+        same = next((old for old in reversed(self.stale + self.known) if self._same_page(old, self.page)), None)
+        if same:
+            self.page = same
+        else:
+            self._number(self.page)
+        self.known = [*(page for page in self.known[-15:] if page is not self.page), self.page]
+        return self._pictures(self.page, "Current page") if show or not same else []
+
+    def _forget(self) -> None:
+        """Data may change now, so every page has to be read again."""
+        self.stale = [*self.stale, *self.known][-16:]
+        self.known.clear()
+
+    @staticmethod
+    def _same_page(old: Page, new: Page) -> bool:
+        if old.picture.shape != new.picture.shape or old.complete != new.complete:
+            return False
+        mask = screens.differs(old.picture, new.picture)
+        mask = screens.without_pointer(mask, [*old.pointers, *new.pointers])
+        for t in (*old.links, *new.links):  # A visited link has another color.
+            mask[max(0, t.y - 3) : t.y + t.h + 3, max(0, t.x - 3) : t.x + t.w + 3] = False
+        return not screens.without_specks(mask).any()
+
+    def _unchanged(self, page: Page, offset: int) -> bool:
+        view = page.view(self.screen, PAGE_BOTTOM - page.top)
+        first, last = page.columns or (0, page.picture.shape[1])
+        old, new = page.picture[offset : offset + len(view), first:last], view[:, first:last]
+        if len(old) != len(new):
+            return False
+        # Compare shapes, because a visited link only changes its color.
+        places = [(x - first, y - page.top) for x, y in self._pointer_places()]
+        places += [(x - first, y - offset) for x, y in page.pointers]
+        mask = screens.without_pointer(screens.ink(old) != screens.ink(new), places)
+        mask[: page.fixed if offset else 0] = False
+        for t in page.clicked:
+            top, left = max(0, t.y - offset - 8), max(0, t.x - first - 14)
+            mask[top : max(0, t.y - offset + t.h + 8), left : max(0, t.x - first + t.w + 14)] = False
+        return int(mask.sum()) < 60
+
+    def _pointer_places(self) -> list[tuple[int, int]]:
+        return [(640, 360), *self.pointers]  # The arrow starts in the middle of the screen.
+
+    async def _read_document(self) -> list[tuple[str, bytes]]:
+        """A PDF or an image that Chromium shows instead of the application."""
+        kind = screens.is_document(self.screen)
+        for _ in range(8):  # The viewer draws its frame before the document.
+            area = self.screen[self._top() + 20 : PAGE_BOTTOM - 20, 320:1240]
+            if screens.busy(area):
+                break
+            await self._send([["sleep", 0.4], ["shot", 0.1, 0.8]])
+        if kind == "image":
+            # Chromium shrinks a large image to the window. One click shows its real size.
+            await self._send([self._click_op(632, 380), ["shot", 0.2, 1.0]])
+        page = await self._read_page()
+        picture = screens.trim_document(page.picture)
+        note = "" if page.complete else " (only the first part; scroll does not reach further)"
+        sheet = Page(picture)
+        return self._pictures(sheet, "Document that this step opened" + note)
+
+    async def _leave_document(self, opened_tab: bool) -> None:
+        if opened_tab:
+            leave = {"type": "key", "keys": ["ctrl", "w"]}
+        else:
+            leave = {"type": "key", "keys": ["alt", "Left"]}
+        await self._send([["act", leave], ["shot", 0.3, 2.0]])
+        self.tabs = self._count_tabs()
+
+    async def _browser_result(self) -> tuple[str, list[tuple[str, bytes]], bool]:
+        """Compare the screen with the current page. (text, pictures, whether they show a document)"""
+        self.dialog = screens.dialog(self.screen)
+        if self.dialog:
+            x, y, w, h = self.dialog
+            return DIALOG, [("The browser's message", screens.encode(self.screen[y : y + h, x : x + w]))], False
+        tabs = self._count_tabs()
+        opened = tabs > self.tabs
+        self.tabs = tabs
+        if screens.is_document(self.screen):
+            pictures = await self._read_document()
+            await self._leave_document(opened)
+            if screens.is_document(self.screen):
+                raise StepError("The document could not be closed. Call look.")
+            if self._on_page() is None:
+                pictures += await self._new_page()
+                return "opened a document, now closed. The application page has changed.", pictures, True
+            return "opened a document, now closed. The page before it is on the screen again.", pictures, True
+        offset = self._on_page()
+        if offset is not None:
+            changed = self._changed_rows(offset)
+            if not changed:
+                return UNCHANGED, [], False
+            if changed < 0.4 * (PAGE_BOTTOM - PAGE_TOP):
+                self._refresh(offset)
+                return CHANGED, [], False
+        pictures = await self._new_page()
+        if not pictures:
+            return "back on a page you have already seen. Its numbers are valid again.", [], False
+        return "a new page.", pictures, False
+
+    def _changed_rows(self, offset: int) -> int:
+        """How many rows of the screen differ from the picture of the current page."""
+        page = self.page
+        view = page.view(self.screen, PAGE_BOTTOM - page.top)
+        first, last = page.columns if page.columns and offset else (0, page.picture.shape[1])
+        old = page.picture[offset : offset + len(view), first:last]
+        mask = screens.differs(old, view[: len(old), first:last])
+        mask[: page.fixed if offset else 0] = False
+        places = [(x - first - page.left, y - page.top) for x, y in self._pointer_places()]
+        # The picture holds the pointer where it was when that part was read.
+        places += [(x - first, y - offset) for x, y in page.pointers]
+        mask = screens.without_specks(screens.without_pointer(mask, places))
+        return int(mask.any(axis=1).sum())
+
+    def _on_page(self, screen: np.ndarray | None = None) -> int | None:
+        """Offset of the screen on the current page, None if it shows another page."""
+        if self.page is None:
+            return None
+        return self.page.offset_of(self.screen if screen is None else screen, PAGE_BOTTOM - self.page.top)
+
+    async def _show(self, page: Page, target: Target) -> tuple[int, int]:
+        """Scroll until this control is visible. Returns its center on the screen."""
+        height = PAGE_BOTTOM - page.top
+        for _ in range(3):
+            offset = page.offset_of(self.screen, height)
+            if offset is None:
+                raise StepError("The page has changed. Use the numbers of the latest pictures.")
+            x, y = target.center
+            row = y - offset
+            hidden = page.fixed if offset else 0
+            if 4 + hidden <= row - target.h // 2 and row + min(target.h, 60) // 2 <= height - 4:
+                part = slice(max(0, target.y), target.y + target.h), slice(max(0, target.x), target.x + target.w)
+                view = page.view(self.screen, height)
+                seen = view[max(0, target.y - offset) : target.y + target.h - offset, part[1]]
+                if screens.similar(page.picture[part], seen) >= 0.35:
+                    return x + page.left, row + page.top
+            # Go up to one notch further than the middle, so that the first and last rows are reached, too.
+            turn = (max(0, y - height // 2) - offset) / NOTCH
+            notches = int(np.floor(turn) if turn < 0 else np.ceil(turn))
+            if not notches:
+                break
+            await self._send([*self._wheel_ops(notches, *REST), ["shot", 0.05, 0.8]])
+        raise StepError("This control is covered or no longer there. Call look and use the new numbers.")
+
+    async def _find(self, text: str, label: bool = False) -> tuple[Page | None, list[Target]]:
+        """Locate visible text with the browser's own search. The match is highlighted exactly.
+
+        Returns the places to try, the best one first. With label, the text belongs to a field, so all
+        places are returned. The search bar stays open, so the next program has to begin with Escape.
+        """
+        await self._search(text)
+        page = self.page
+        if page and screens.highlights(self.screen)[0] is None and len(page.picture) > 2 * (PAGE_BOTTOM - PAGE_TOP):
+            # The rest of a long list may load only when it is scrolled to.
+            await self._close_search()
+            await self._read_page()
+            await self._search(text)
+        if len(text.strip()) <= 2 and page is not None:
+            short = await self._short_link(page)
+            if short:
+                return page, [short]
+            await self._send([self._key_op("Enter"), ["shot", 0.3, 0.6]])
+        page, found = await self._matches(page, label)
+        if not found:
+            await self._close_search()
+            raise StepError(
+                f'No text "{text}" on this page. Read it again, letter by letter and digit by digit: some may be '
+                "wrong or swapped. Or use a pink number: the links have numbers now, too.",
+                self._with_links(),
+            )
+        if label:
+            return page, [match for _, match in sorted(found, key=lambda f: -(f[0] % 2))]
+        best = max(score for score, _ in found)
+        choices = [match for score, match in found if score == best]
+        if best in (0, 2) and len(choices) > 1:
+            await self._close_search()
+            raise StepError(
+                f'The text "{text}" is only a part of {len(choices)} different texts here. '
+                "Use the whole text of the link or button, or its pink number.",
+                self._with_links(),
+            )
+        if best >= 2:
+            return page, choices[:1]
+        # Plain text: a heading and a menu item can have the same words.
+        return page, choices + [match for score, match in found if score < best]
+
+    async def _search(self, text: str) -> None:
+        open_search = {"type": "key", "keys": ["ctrl", "f"]}
+        await self._send([["act", open_search], ["act", {"type": "type", "text": text}], ["shot", 0.2, 1.0]])
+        if screens.highlights(self.screen)[0] is None:
+            await self._send([["shot", 0.6, 1.0]])
+
+    async def _matches(self, page: Page | None, label: bool) -> tuple[Page | None, list[tuple[int, Target]]]:
+        """Walk through the matches of the open search.
+
+        Points: 2 if the match is on a link or button, 1 if it is the whole text there.
+        """
+        found: list[tuple[int, Target]] = []
+        seen, images = [], [self.screen]
+        for _ in range(4):
+            for image in images:
+                current, others = screens.highlights(image)
+                if current is None:
+                    return page, found
+                offset = self._on_page(self._without_search(image, [current, *others])) if page else None
+                if (offset, current) in seen:
+                    return page, found
+                seen.append((offset, current))
+                if offset is None:
+                    page, offset = None, 0
+                for box in (current, *others):
+                    match = Target("text", box[0], box[1] - PAGE_TOP + offset, box[2], box[3])
+                    if any(m.center == match.center for _, m in found):
+                        continue
+                    x, y = match.center
+                    clickable = page and any(
+                        t.contains(x, y) for t in (*page.links, *page.targets.values()) if t.kind in ("link", "button")
+                    )
+                    found.append((2 * bool(clickable) + screens.stands_alone(image, box), match))
+                if not label and any(score == 3 for score, _ in found):
+                    return page, found
+                if label and page and any(self._field_beside(page, match) for _, match in found):
+                    return page, found
+            if not screens.browser_scrollbar(self.screen):
+                break  # Every match was on this one screen.
+            images = await self._send([self._key_op("Enter"), ["shot", 0.3, 0.6]] * 4)
+        return page, found
+
+    def _without_search(self, screen: np.ndarray, matches: list) -> np.ndarray:
+        """A page that fits on the screen, as it was before the search painted on it."""
+        page = self.page
+        if len(page.picture) > PAGE_BOTTOM - page.top:
+            return screen
+        clean = screen.copy()
+        for x, y, w, h in [*matches, SEARCH_BAR]:
+            area = slice(max(page.top, y - 2), y + h + 2), slice(max(page.left, x - 2), x + w + 2)
+            old = page.picture[area[0].start - page.top : area[0].stop - page.top, area[1].start - page.left : area[1].stop - page.left]
+            clean[area[0].start : area[0].start + old.shape[0], area[1].start : area[1].start + old.shape[1]] = old
+        return clean
+
+    def _with_links(self) -> list[tuple[str, bytes]]:
+        """The current page with a number at every link, for a text that the search does not find."""
+        page = self.page
+        if page is None or not page.links:
+            return []
+        numbered = {t.center for t in page.targets.values()}
+        for link in page.links[: targets.MAX_TARGETS]:
+            if link.center not in numbered:
+                self.last_number += 1
+                page.targets[self.last_number] = link
+                self.numbers[self.last_number] = page, link
+        return self._pictures(page, "Current page with numbered links")
+
+    async def _close_search(self) -> None:
+        """Close the search bar without a match. Otherwise Chromium gives the focus to a link with the
+        match and shows its address over the lower left corner of the page."""
+        no_match = {"type": "type", "text": "\u00a4\u00a4"}
+        await self._send([["act", no_match], self._key_op("Escape"), ["shot", 0.1, 0.5]])
+
+    async def _short_link(self, page: Page) -> Target | None:
+        """The link or button that holds only the searched text, such as a page number.
+
+        A list contains such a short text everywhere. Links of this size stand at one end of the page,
+        and there the position of the page is known although the search has colored every row.
+        """
+        height = PAGE_BOTTOM - page.top
+        small = [t for t in (*page.links, *page.targets.values()) if t.kind in ("link", "button") and t.w <= 48]
+        for offset, turn in ((max(0, len(page.picture) - height), 1), (0, -1)):
+            near = [t for t in small if offset <= t.y and t.y + t.h <= offset + height]
+            if not near or not page.complete:
+                continue
+            notches = turn * (len(page.picture) // NOTCH + 1)
+            await self._send([*self._wheel_ops(notches, *REST), ["shot", 0.1, 0.8]])
+            current, others = screens.highlights(self.screen)
+            for x, y, w, h in filter(None, (current, *others)):
+                for target in near:
+                    across, down = target.center
+                    if abs(x + w / 2 - across - page.left) <= 3 and abs(y + h / 2 - page.top + offset - down) <= 7:
+                        return target
+        return None
+
+    def _field_beside(self, page: Page, label: Target) -> Target | None:
+        """The input to the right of a label, otherwise the one right below it."""
+        inputs = [t for t in page.targets.values() if t.kind in ("field", "select")]
+        x, y = label.center
+        right = [t for t in inputs if t.y - 4 <= y <= t.y + max(t.h, 24) + 4 and t.x + t.w > x]
+        if right:
+            return min(right, key=lambda t: abs(t.x - x))
+        below = [t for t in inputs if 0 < t.y - y <= 60 and t.x - 20 <= x <= t.x + t.w]
+        return min(below, key=lambda t: t.y - y, default=None)
+
+    # Tk windows
+
+    def _window(self) -> tuple[int, int, int, int]:
+        """The used part of the screen, with a thin black border that closes the outlines."""
+        height, width = self.screen.shape[:2]
+        x, y, w, h = screens.bounds(self.screen.max(axis=2) > 12) or (0, 0, width, height)
+        left, top = max(0, x - 3), max(0, y - 3)
+        return left, top, min(width, x + w + 3) - left, min(height, y + h + 3) - top
+
+    def _tk_panels(self) -> list[tuple[tuple, Scrollbar | None, Scrollbar | None]]:
+        """Scrolled areas with hidden parts: (key, vertical bar, horizontal bar)."""
+        bars = screens.tk_scrollbars(self.screen)
+        across = [b for b in bars if b.axis == "x"]
+        panels = []
+        for bar in (b for b in bars if b.axis == "y"):
+            beside = next((b for b in across if abs(b.end - bar.center) < 30 and abs(bar.end - b.center) < 30), None)
+            if beside:
+                across.remove(beside)
+            panels.append(((bar.center // 6, beside.center // 6 if beside else 0), bar, beside))
+        return panels + [((0, bar.center // 6), None, bar) for bar in across]
+
+    async def _read_panel(self, key: tuple, down: Scrollbar | None, across: Scrollbar | None) -> np.ndarray | None:
+        """Page through one Tk document by clicking beside the scrollbar's thumb."""
+
+        def pages(bar: Scrollbar | None) -> int:
+            share = (bar.thumb[1] - bar.thumb[0]) / (bar.end - bar.start) if bar else 1
+            return min(5, int(np.ceil((1 / share - 1) / 0.9 - 0.02))) if bar else 0
+
+        rows, columns = pages(down), pages(across)
+        if (rows + 1) * (columns + 1) > 9:
+            rows = max(1, 9 // (columns + 1) - 1)
+        shot = ["shot", 0.12, 0.4]
+        forth = lambda bar: self._click_op(*((bar.center, bar.end - 3) if bar.axis == "y" else (bar.end - 3, bar.center)))
+        home = lambda bar, n: self._click_op(
+            *((bar.center, bar.start + 3) if bar.axis == "y" else (bar.start + 3, bar.center)), times=n
+        )
+        ops = [home(bar, 6) for bar in (down, across) if bar and bar.before] + [shot]
+        for column in range(columns + 1):
+            if column:
+                ops += [forth(across), shot]
+            for _ in range(rows):
+                ops += [forth(down), shot]
+            if rows:
+                ops.append(home(down, rows + 1))
+        if columns:
+            ops.append(home(across, columns + 1))
+        ops.append(shot)
+        shots = await self._send(ops)
+        tiles = [shots[c * (rows + 1) : (c + 1) * (rows + 1)] for c in range(columns + 1)]
+        joined = screens.join_tiles(tiles, down, across)
+        if joined is None:
+            return None
+        picture, box = joined
+        self.panels[key] = box
+        return picture
+
+    async def _tk_documents(self, before: np.ndarray | None) -> list[tuple[str, bytes]]:
+        """Whole documents in panels that changed and are partly hidden."""
+        pictures = []
+        for key, down, across in self._tk_panels():
+            known = self.panels.get(key)
+            if before is not None and known:
+                x, y, w, h = known
+                if not screens.differs(before[y : y + h, x : x + w], self.screen[y : y + h, x : x + w]).any():
+                    continue
+            picture = await self._read_panel(key, down, across)
+            if picture is not None:
+                pictures.append(("The whole document of this panel, hidden parts included", screens.encode(picture)))
+        return pictures
+
+    async def _tk_result(self, before: np.ndarray, last: bool) -> tuple[str, list[tuple[str, bytes]], bool]:
+        mask = screens.differs(before, self.screen)
+        box = screens.bounds(mask)
+        if box is None:
+            return "the screen did not change.", [], False
+        documents = await self._tk_documents(before)
+        self._see_window()
+        x, y, w, h = box
+        if not documents and not last and w * h > 0.06 * mask.size:
+            crop = self.screen[max(0, y - 6) : y + h + 6, max(0, x - 6) : x + w + 6]
+            documents = [("What changed after this step", screens.encode(crop))]
+        return "the window changed.", documents, bool(documents)
+
+    def _see_window(self) -> None:
+        """Number the controls of the current window and keep earlier numbers."""
+        x, y, w, h = self._window()
+        area = self.screen[y : y + h, x : x + w].copy()
+        before = area
+        if self.page is None or self.page.picture.shape != area.shape or (self.page.left, self.page.top) != (x, y):
+            self.page = Page(area, top=y, left=x)
+        else:
+            before, self.page.picture = self.page.picture, area
+        page = self.page
+        gone = dict(page.targets)
+        page.targets = {}
+        fresh = targets.find(area, "x11")
+        for target in fresh:
+            old = next(
+                (n for n, t in gone.items() if t.kind == target.kind and abs(t.x - target.x) <= 6
+                 and abs(t.center[1] - target.center[1]) <= 5 and abs(t.w - target.w) <= 40),
+                None,
+            )
+            if old is None:
+                self.last_number += 1
+                old = self.last_number
+            else:
+                del gone[old]
+            page.targets[old] = target
+            self.numbers[old] = page, target
+        for number, t in gone.items():
+            # The cursor or a selection inside can hide a control from the search.
+            if t.kind in ("field", "select") and screens.same_frame(before, area, t.x, t.y, t.w, t.h):
+                page.targets[number] = t
+            else:
+                self.numbers.pop(number, None)
+
+    # Tools
+
+    async def _look(self) -> Reply:
+        if self.kind == "x11":
+            for _ in range(12):  # The program needs a moment to appear on a new display.
+                await self._send([["shot", 0.1, 1.0]])
+                if self.screen.max() > 12 and screens.busy(self.screen):
+                    break
+                await asyncio.sleep(0.4)
+            documents = await self._tk_documents(None)
+            self._see_window()
+            return Reply(self._controls(self.page), [*self._pictures(self.page, "Current window"), *documents], bool(documents))
+        await self._send([["shot", 0.1, 3.0]])
+        for _ in range(10):  # The first page may still be loading.
+            if screens.busy(self.screen[PAGE_TOP:PAGE_BOTTOM]):
+                break
+            await self._send([["sleep", 0.4], ["shot", 0.1, 1.0]])
+        self.tabs = self._count_tabs()
+        self._forget()
+        self.page = None
+        if screens.is_document(self.screen):
+            pictures = await self._read_document()
+            return Reply("The browser shows a document. Use back to return to the application.", pictures, True)
+        pictures = await self._new_page(show=True)
+        return Reply(self._controls(self.page), pictures)
+
+    def _controls(self, page: Page) -> str:
+        """What the pink numbers are."""
+        kinds: dict[str, list[int]] = {}
+        for number, target in page.targets.items():
+            kinds.setdefault(target.kind, []).append(number)
+        names = {
+            "field": "input fields", "select": "drop-down lists", "button": "buttons", "link": "links", "row": "list rows",
+        }
+        text = "; ".join(f"{names[k]}: {_ranges(kinds[k])}" for k in names if k in kinds)
+        note = f"Pink numbers - {text}." if text else "No numbered controls."
+        if self.kind == "http" and "link" not in kinds:
+            note += " Click links by their text."
+        if not page.complete:
+            note += " The page is longer than shown: scroll down for the rest."
+        return note
+
+    async def _return_to(self, start: Page) -> bool:
+        """Go back from a record to the list. A long list that loads its rows late need not be read again."""
+        keys = ["ctrl", "w"] if self.tabs > 1 else ["alt", "Left"]
+        await self._send([["act", {"type": "key", "keys": keys}], ["shot", 0.3, 2.5]])
+        for _ in range(3):
+            if start.offset_of(self.screen, PAGE_BOTTOM - start.top) is not None:
+                self.page, self.tabs = start, self._count_tabs()
+                return True
+            await self._send([["shot", 0.7, 1.5]])
+        self.tabs = self._count_tabs()
+        await self._new_page()
+        return self.page is start
+
+    def _record_steps(self, records) -> list[dict]:
+        """The clicks that open these records."""
+        if isinstance(records, str) and records.lstrip().startswith("["):
+            try:
+                records = json.loads(records)
+            except ValueError:
+                pass
+        if isinstance(records, str | int):
+            records = [records]
+        if not isinstance(records, list) or not records or any(isinstance(r, bool) for r in records):
+            raise StepError("records must be a list of link texts or pink numbers. Nothing was done.")
+        steps = []
+        for record in records:
+            text = str(record).strip()
+            numbered = text.isdigit() and int(text) in self.numbers
+            steps.append({"action": "click", **({"mark": int(text)} if numbered else {"label": text})})
+        return steps
+
+    async def _act(self, steps, reading: bool = False) -> str | Reply:
+        """Carry out steps. reading: open records and come back to the list after each one."""
+        steps = self._checked(steps)
+        notes, pictures = [], []
+        document = False
+        if self.screen is None:
+            first = await self._look()
+            pictures, document = first.pictures, first.document
+        elif self.kind == "x11":
+            # Code that ran since the last call may have changed the window.
+            before = self.screen
+            await self._send([["shot", 0.1, 0.5]])
+            if screens.differs(before, self.screen).any():
+                pictures = await self._tk_documents(before)
+                document = bool(pictures)
+                self._see_window()
+        started = monotonic()
+        start, opened = self.page, self.opened
+        problem = []
+        shown = None  # The page whose full pictures are the last ones.
+        for index, step in enumerate(steps, 1):
+            name = self._step_name(step)
+            title = f"Step {index}"
+            if reading:
+                title = f"Record {step['label']}" if "label" in step else f"Record at number {step['mark']}"
+            if len(pictures) >= MAX_PICTURES or monotonic() - started > CALL_SECONDS or self._left() < 12:
+                notes.append(f"Steps {index}-{len(steps)} were not done: too much for one call. Send them again.")
+                break
+            self.pressed = False
+            try:
+                text, new, is_document = await self._step(step, index == len(steps), reading)
+            except (StepError, Unsure) as exc:
+                if index == 1 and not pictures and (len(steps) == 1 or not reading):
+                    raise
+                rest = f" Steps {index + 1}-{len(steps)} were not done." if index < len(steps) and not reading else ""
+                notes.append(f"{index}. {name}: NOT DONE. {exc}{rest}")
+                if isinstance(exc, Unsure):
+                    return Reply("\n".join(notes), pictures, document)
+                problem = exc.pictures
+                if reading:
+                    continue
+                break
+            notes.append(f"{index}. {name}: {text}")
+            pictures += [(f"{title}: {label}", image) for label, image in new]
+            document = document or is_document
+            shown = self.page if new and not is_document else None
+            self._remember(step, name, text)
+            if reading and self.page is not start and not self.dialog and not await self._return_to(start):
+                notes.append("The list did not come back. Go to it before you read more records.")
+                break
+        if reading:
+            self.opened = opened
+        if problem:
+            pictures += problem
+        elif (shown is not self.page or self.kind == "x11") and not self.dialog:
+            pictures.append(self._view())
+        notes.append(self._controls(self.page))
+        return Reply("\n".join(notes), pictures, document)
+
+    def _remember(self, step: dict, name: str, result: str) -> None:
+        """Keep a log of what was entered and pressed for which record."""
+        action = step["action"]
+        if action == "fill" or action == "choose" and "option" in step:
+            self.entered.append(name)
+        elif self.pressed or action == "key" and step["key"] in ("Enter", "Ctrl+S"):
+            if result != UNCHANGED:
+                self.log.append(f"{self.opened or 'first page'}: {', '.join([*self.entered, name])}")
+                self.entered = []
+        elif action in ("click", "back") and result not in (UNCHANGED, CHANGED):
+            self.opened = step.get("label") or (f"number {step['mark']}" if "mark" in step else "")
+            self.entered = []
+
+    def done(self) -> str:
+        """Every button pressed so far, so that the model does not lose track of its changes."""
+        return "\n".join(f"{number}) {entry}" for number, entry in list(enumerate(self.log, 1))[-30:])
+
+    def _view(self) -> tuple[str, bytes]:
+        """The screen as it is now, with numbers."""
+        page = self.page
+        if self.kind == "x11":
+            return "The window now", screens.encode(targets.draw(page.picture, page.targets))
+        height = PAGE_BOTTOM - page.top
+        offset = self._on_page()
+        if offset is None:
+            return "The screen now", screens.encode(self.screen[PAGE_TOP:PAGE_BOTTOM])
+        visible = {
+            n: Target(t.kind, t.x, t.y - offset, t.w, t.h) for n, t in page.targets.items()
+            if offset <= t.y and t.y + min(t.h, 40) <= offset + height
+        }
+        view = page.view(self.screen, height)
+        return "The screen now", screens.encode(targets.draw(view, visible))
+
+    @staticmethod
+    def _step_name(step: dict) -> str:
+        what = f' "{step["label"]}"' if "label" in step else f" {step['mark']}" if "mark" in step else ""
+        if step["action"] == "key":
+            what = f" {step['key']}"
+        if step["action"] == "scroll":
+            what += f" {step['direction']}"
+        if step["action"] == "choose" and "option" in step:
+            what += f" option {step['option']}"
+        if step["action"] == "fill":
+            value = step["value"]
+            what += f' = "{value if len(value) <= 60 else value[:57] + "..."}"'
+        return step["action"] + what
+
+    def _checked(self, steps) -> list[dict]:
+        """Accept small deviations of the format. Reject anything ambiguous before acting."""
+        if isinstance(steps, str):
+            try:
+                steps = json.loads(steps)
+            except ValueError:
+                pass
+        if isinstance(steps, dict):
+            steps = [steps]
+        if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
+            raise StepError(f"steps must be a list of 1-{MAX_STEPS} steps. Nothing was done.")
+        clean = []
+        for index, step in enumerate(steps, 1):
+            problem = None
+            if not isinstance(step, dict) or step.get("action") not in ACTIONS:
+                raise StepError(f"Step {index} needs an action: {', '.join(ACTIONS)}. Nothing was done.")
+            item = {k: v for k, v in step.items() if k in FIELDS and v not in (None, "")}
+            for name in ("mark", "option"):
+                if isinstance(item.get(name), str) and item[name].strip().isdigit():
+                    item[name] = int(item[name])
+            action = item["action"]
+            if "mark" in item:
+                item.pop("label", None)
+            if action in ("click", "fill", "choose"):
+                if type(item.get("mark")) is not int and not isinstance(item.get("label"), str):
+                    problem = "needs mark or label"
+                elif "label" in item and self.kind == "x11":
+                    problem = "needs mark, the pink number: this program has no text search"
+                elif "mark" in item and item["mark"] not in self.numbers and index == 1:
+                    problem = f"uses number {item['mark']}, which is not on the latest pictures"
+            if action == "fill":
+                value = step.get("value", step.get("text"))
+                if not isinstance(value, str | int | float) or isinstance(value, bool):
+                    problem = "needs value, the text to enter"
+                else:
+                    value = str(value)
+                    if len(value) > 4000 or any(not c.isprintable() and c != "\n" for c in value):
+                        problem = "has a value with special characters or more than 4000 characters"
+                    item["value"] = value
+            if action == "choose" and type(item.get("option", 1)) is not int:
+                problem = "needs option, the number of the option. Leave it out to see the options"
+            if action == "key" and item.get("key") not in KEYS:
+                problem = f"needs key, one of: {', '.join(KEYS)}"
+            if action == "scroll":
+                if item.get("direction") not in ("up", "down"):
+                    problem = "needs direction up or down"
+                amount = item.get("amount", 5)
+                item["amount"] = min(MAX_NOTCHES, max(1, int(amount))) if str(amount).isdigit() else 5
+            if action == "back" and self.kind == "x11":
+                problem = "is not available in this program"
+            if problem:
+                raise StepError(f"Step {index} ({action}) {problem}. Nothing was done.")
+            clean.append(item)
+        return clean
+
+    async def _step(self, step: dict, last: bool, reading: bool = False) -> tuple[str, list[tuple[str, bytes]], bool]:
+        if step["action"] == "look":
+            reply = await self._look()
+            return "read again.", reply.pictures, reply.document
+        if self.kind == "x11":
+            return await self._tk_step(step, last, reading)
+        action = step["action"]
+        if self.dialog and step.get("key") not in ("Enter", "Escape"):
+            raise StepError(f"First answer the browser's message: {DIALOG}")
+        if action == "back":
+            keys = ["ctrl", "w"] if self.tabs > 1 else ["alt", "Left"]
+            await self._send([["act", {"type": "key", "keys": keys}], ["shot", 0.3, 2.5]])
+            result = await self._browser_result()
+            self.restored = self.page
+            return result
+        if action == "key":
+            if step["key"] in ("Enter", "Ctrl+S"):
+                self._forget()
+            await self._send([self._key_op(step["key"]), ["shot", 0.25, 2.5]])
+            if step["key"] in ("Enter", "Ctrl+S", "Space") or self.dialog:
+                return await self._settled()
+            return await self._browser_result()
+        if action == "scroll":
+            before = self.screen
+            notches = step["amount"] if step["direction"] == "down" else -step["amount"]
+            x, y = await self._show(*self._target(step["mark"])) if "mark" in step else REST
+            await self._send([*self._wheel_ops(notches, x, y), ["shot", 0.05, 0.8]])
+            return self._scrolled(before)
+        if "mark" in step:
+            page, target = self._target(step["mark"])
+            others, searching = [], False
+        else:
+            page, (target, *others) = await self._find(step["label"], label=action in ("fill", "choose"))
+            searching = True
+        if action in ("fill", "choose") or target.kind == "select":
+            return await self._fill(page, [target, *others], step, searching, last)
+        button = None
+        if page is not None:
+            button = target if target.kind == "button" else next(
+                (t for t in page.targets.values() if t.kind == "button" and t.contains(*target.center)), None
+            )
+        if button and reading:
+            if searching:
+                await self._close_search()
+            raise StepError("This is a button, not a record. read_records only opens links and rows.")
+        if button:
+            self.pressed = True
+            self._forget()
+            if self._already_pressed(page, button):
+                if searching:
+                    await self._send([self._key_op("Escape"), ["shot", 0.1, 0.5]])
+                raise StepError(
+                    "You already pressed this button on this same page, so the change may be saved. "
+                    "Open the list and check the status first. If it is not saved, send this step again."
                 )
-            return "Outcome unknown. Take a new screenshot and check state before retrying."
-        self.sequence += 1
-        if name == "click" or (name == "press_key" and args["key"] == "Enter"):
-            self.may_have_opened_tab = True
-        self.frame = Frame(self.sequence, width, height)
-        if self.visual:
-            return self.visual.update(image, name, args)
-        return image
+        old = page.picture.copy() if button else None
+        result = UNCHANGED, [], False
+        for place in [target, *others[:2]]:
+            x, y, ops = await self._reach(page, place, searching)
+            if page is not None:
+                page.clicked = [*page.clicked[-3:], place]
+            await self._send([*ops, self._click_op(x, y), ["shot", 0.25, 3.0]])
+            result = await self._settled()
+            if result[0] != UNCHANGED:
+                break
+            searching = False
+        if button and (self.page is not page or button not in page.targets.values()):
+            self.sent = [*self.sent[-7:], (old, button)]
+        return result
+
+    async def _settled(self) -> tuple[str, list[tuple[str, bytes]], bool]:
+        """The result of a step. Pages that load their data late get a second look."""
+        result = await self._browser_result()
+        if result[0] in (UNCHANGED, CHANGED):
+            await self._send([["shot", 0.7, 1.5]])
+            later = await self._browser_result()
+            if later[0] != UNCHANGED:
+                return later
+        return result
+
+    async def _reach(self, page: Page | None, target: Target, searching: bool) -> tuple[int, int, list[list]]:
+        """Screen position of a target and the steps that must come before the click."""
+        if not searching:
+            return *await self._show(page, target), []
+        offset = self._on_page() if page is not None else 0
+        x, y = target.center
+        # Below this, Chromium's note with the address of a link can cover the text.
+        lowest = PAGE_BOTTOM - PAGE_TOP - (4 if x > 660 else 40)
+        if offset is not None and 4 <= y - offset <= lowest:
+            return x, y - offset + PAGE_TOP, [self._key_op("Escape")]
+        await self._close_search()
+        if page is None:
+            raise StepError("This text is outside the visible part. Scroll to it first.")
+        return *await self._show(page, target), []
+
+    def _target(self, number: int) -> tuple[Page, Target]:
+        if number not in self.numbers:
+            raise StepError(f"There is no number {number} on the latest pictures.")
+        page, target = self.numbers[number]
+        if page is not self.page:
+            raise StepError(
+                f"Number {number} is on an older picture, not on the page that is open now. "
+                "Use a number of the latest picture."
+            )
+        return page, target
+
+    def _already_pressed(self, page: Page, button: Target) -> bool:
+        """Browser Back can restore a form that was already sent. Refuse the first press there."""
+        if page is not self.restored:
+            return False
+        for picture, old in self.sent:
+            if (
+                picture.shape == page.picture.shape
+                and abs(old.x - button.x) + abs(old.y - button.y) <= 6
+                and float(np.mean(screens.differs(picture, page.picture).any(axis=1))) < 0.05
+            ):
+                self.restored = None
+                return True
+        return False
+
+    def _scrolled(self, before: np.ndarray) -> tuple[str, list[tuple[str, bytes]], bool]:
+        if np.array_equal(before[PAGE_TOP:PAGE_BOTTOM], self.screen[PAGE_TOP:PAGE_BOTTOM]):
+            return "nothing more to scroll.", [], False
+        offset = self._on_page()
+        if offset is None:
+            # Beyond the part that was joined, or an inner list.
+            self.page = Page(self.screen[PAGE_TOP:PAGE_BOTTOM].copy(), top=PAGE_TOP)
+            offset = 0
+        self._refresh(offset)
+        return "scrolled.", [], False
+
+    async def _fill(
+        self, page: Page | None, places: list[Target], step: dict, searching: bool, last: bool
+    ) -> tuple[str, list[tuple[str, bytes]], bool]:
+        value = step.get("value", "")
+        field = places[0] if not searching else None
+        if searching and page is not None:
+            beside = {f.center: f for f in filter(None, (self._field_beside(page, place) for place in places))}
+            if len(beside) > 1:
+                await self._close_search()
+                raise StepError("Several fields have this label. Use the pink number of the field.")
+            field = next(iter(beside.values()), None)
+        if field is not None and (step["action"] != "fill" or field.kind == "select"):
+            x, y, ops = await self._reach(page, field, searching)
+            box = Target(field.kind, field.x, y - field.h // 2, field.w, field.h)
+            shown = await self._choose(box, step.get("option"), ops)
+            return shown or await (self._settled() if last else self._browser_result())
+        if step["action"] == "choose":
+            await self._send([self._key_op("Escape"), ["shot", 0.1, 0.5]])
+            raise StepError("There is no drop-down list beside this text. Use the pink number of the list.")
+        if field is None:
+            # The search leaves the cursor at the label. Tab goes to the next control.
+            ops = [self._key_op("Escape"), self._key_op("Tab"), self._key_op("Ctrl+A"), self._type_op(value)]
+        else:
+            x, y, ops = await self._reach(page, field, searching)
+            ops += [self._click_op(x, y), self._key_op("Ctrl+A")]
+            ops.append(self._type_op(value) if value else self._key_op("Delete"))
+        await self._send([*ops, ["shot", 0.2, 0.8]])
+        text, pictures, document = await self._browser_result()
+        if text == UNCHANGED:
+            return "typed, but nothing changed. Check the value in the picture.", [], False
+        if text == CHANGED:
+            return "filled. Check the value in the picture.", [], False
+        return text, pictures, document
+
+    async def _choose(self, box: Target, option: int | None, ops: list[list]) -> tuple | None:
+        """Open a drop-down list and click an option. Without one, show the options and close it.
+
+        box is the control on the screen. Returns a result only for the second case.
+        """
+        rows = [] if ops else targets.options(self.screen, box, self.kind)  # It may already be open.
+        if not rows:
+            await self._send([*ops, self._click_op(box.x + box.w - 9, box.center[1]), ["shot", 0.2, 1.0]])
+            rows = targets.options(self.screen, box, self.kind)
+        moved = 0
+        if option is not None and 1 <= option <= len(rows):
+            texts = [self.screen[r.y : r.y + r.h, r.x : r.x + r.w].copy() for r in rows]
+            moved = self._moved_option(option, texts)
+            if not moved:
+                self.choices[option] = texts[option - 1]
+                await self._send([self._click_op(*rows[option - 1].center), ["shot", 0.25, 2.0]])
+                return None
+        opened = self.screen
+        await self._send([self._key_op("Escape"), ["shot", 0.2, 0.8]])
+        if not rows:
+            raise StepError("This control did not open a list. Use fill for an input field.")
+        left, top = min(r.x for r in rows), rows[0].y
+        area = opened[top : rows[-1].y + rows[-1].h, left : max(r.x + r.w for r in rows)]
+        area = np.pad(area, ((2, 2), (2, 34), (0, 0)), constant_values=255)
+        numbered = {i: Target("row", 2, r.y - top + 2, area.shape[1] - 2, r.h) for i, r in enumerate(rows, 1)}
+        picture = [("Options of this list", screens.encode(targets.draw(area, numbered)))]
+        if moved:
+            raise StepError(
+                f"Option {option} is another text here than the last time: that text is option {moved} in this list. "
+                "The options can depend on the state of the record. Nothing was chosen.", picture
+            )
+        if option is not None:
+            raise StepError(f"There is no option {option}. The list has {len(rows)} options. Nothing was chosen.", picture)
+        return (
+            f"the list has {len(rows)} options, numbered in the picture. Nothing is chosen yet. Use choose "
+            "with the number of the option.", picture, False,
+        )
+
+    def _moved_option(self, option: int, texts: list[np.ndarray]) -> int:
+        """The number that the text of an earlier choice has now, 0 if it kept its number or is not here."""
+        known = self.choices.pop(option, None)
+        if known is None:
+            return 0
+
+        def alike(text: np.ndarray) -> float:
+            h, w = min(known.shape[0], text.shape[0]), min(known.shape[1], text.shape[1])
+            return screens.similar(known[:h, :w], text[:h, :w])
+
+        scores = [alike(text) for text in texts]
+        best = int(np.argmax(scores))
+        return best + 1 if best != option - 1 and scores[best] > max(0.75, scores[option - 1] + 0.15) else 0
+
+    async def _tk_step(
+        self, step: dict, last: bool, reading: bool = False
+    ) -> tuple[str, list[tuple[str, bytes]], bool]:
+        action, before = step["action"], self.screen
+        shot = ["shot", 0.2, 1.0]
+        if action == "key":
+            await self._send([self._key_op(step["key"]), shot])
+            return await self._tk_result(before, last)
+        if "mark" in step:
+            page, target = self._target(step["mark"])
+            now = self.screen[
+                page.top + target.y : page.top + target.y + target.h,
+                page.left + target.x : page.left + target.x + target.w,
+            ]
+            old = page.picture[target.y : target.y + target.h, target.x : target.x + target.w]
+            if screens.similar(old, now) < 0.35:
+                raise StepError(f"Number {step['mark']} is covered or no longer there. Use the latest picture.")
+            x, y = target.center[0] + page.left, target.center[1] + page.top
+        else:
+            _, _, w, h = self._window()
+            x, y, target = w // 2, h // 2, None
+        if action == "scroll":
+            notches = step["amount"] if step["direction"] == "down" else -step["amount"]
+            await self._send([*self._wheel_ops(notches, x, y), shot])
+            return await self._tk_result(before, last)
+        if reading and target.kind != "row":
+            raise StepError("This is not a row of a list. read_records only selects rows.")
+        self.pressed = target.kind == "button"
+        if action == "choose" or target.kind == "select":
+            box = Target(target.kind, target.x + page.left, target.y + page.top, target.w, target.h)
+            return await self._choose(box, step.get("option"), []) or await self._tk_result(before, last)
+        ops = [self._click_op(x, y)]
+        if action == "fill" and target.kind == "field":
+            if "\n" in step["value"]:
+                raise StepError("This field takes one line of text.")
+            # Ctrl+/ selects the whole text of a Tk input.
+            ops.append(["act", ["key", "--clearmodifiers", "ctrl+slash"]])
+            ops.append(self._type_op(step["value"]) if step["value"] else self._key_op("Delete"))
+        await self._send([*ops, shot])
+        text, pictures, document = await self._tk_result(before, last)
+        if action == "fill":
+            return "filled. Check the value in the picture.", pictures, document
+        if "did not change" in text:
+            await self._send([["sleep", 0.5], shot])
+            return await self._tk_result(before, last)
+        return text, pictures, document
+
+
+def _ranges(numbers: list[int]) -> str:
+    parts, numbers = [], sorted(numbers)
+    start = last = numbers[0]
+    for number in [*numbers[1:], None]:
+        if number is not None and number == last + 1:
+            last = number
+            continue
+        parts.append(str(start) if start == last else f"{start}-{last}")
+        start = last = number
+    return ", ".join(parts)

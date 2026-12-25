@@ -1,10 +1,26 @@
 """Request history must stay paired even when old tool outputs are compacted."""
 
+import base64
 import json
+import struct
 from copy import deepcopy
 from unittest import TestCase
 
 from potato.context import RECENT_PAIRS, request_messages
+
+
+def picture(name: str, height: int = 2400) -> dict:
+    """An image part. Only the size in its header matters: 1280 x 2400 pixels are 3,001 tokens."""
+    head = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + struct.pack(">II", 1280, height)
+    data = base64.b64encode(head + name.encode()).decode()
+    return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}
+
+
+def text(content: str) -> dict:
+    return {"type": "text", "text": content}
+
+
+REMOVED = text("[older picture removed; use your notes]")
 
 
 class ContextTest(TestCase):
@@ -25,9 +41,9 @@ class ContextTest(TestCase):
 
     def test_report_reminder_is_scoped_to_http_and_does_not_accumulate(self):
         for _ in range(8):
-            self.add_call({}, [{"type": "text", "text": "screen"}], "screenshot")
+            self.add_call({}, [{"type": "text", "text": "screen"}], "look")
         before = deepcopy(self.history)
-        options = {"desktop": True, "browser": True}
+        options = {"desktop": True}
         pending = request_messages(self.history, 12, report_status="", **options)
         self.assertIn("save_report", pending[-1]["content"][-1]["text"])
         saved = request_messages(self.history, 3, report_status='{"items":[7]}', **options)
@@ -265,69 +281,50 @@ class ContextTest(TestCase):
             ]
         )
 
-    def test_browser_keeps_only_last_two_form_results_alongside_latest_views(self):
-        for n in range(7):
-            self.add_call({}, [{"type": "image_url", "image_url": {"url": str(n)}}], "click")
+    def test_desktop_keeps_the_newest_pictures_that_fit(self):
+        for n in range(6):
+            self.add_call({}, [text(f"page {n}"), picture(str(n))], "act")
         before = deepcopy(self.history)
-        messages = request_messages(
-            self.history, 6, desktop=True, browser=True, report_status="", form_views=(3, 5, 9)
-        )
+        messages = request_messages(self.history, 10, desktop=True)
         self.assertEqual(self.history, before)
-        self.assertEqual(
-            [i for i, msg in enumerate(messages) if isinstance(msg.get("content"), list)],
-            [5, 9, 13, 15],
-        )
+        sent = [m["content"] for m in messages if isinstance(m.get("content"), list)]
+        self.assertEqual(sent[:3], [[text(f"page {n}"), REMOVED] for n in range(3)])
+        self.assertEqual(sent[3:], [[text(f"page {n}"), picture(str(n))] for n in range(3, 6)])
 
-    def test_browser_keeps_latest_pair_and_last_closed_document(self):
-        def image(name):
-            return [{"type": "image_url", "image_url": {"url": name}}]
+    def test_desktop_keeps_documents_that_were_opened_early(self):
+        rules = [text("Step 1: Document that this step opened"), picture("rules", 1600)]
+        self.add_call({}, rules, "act")
+        for n in range(6):
+            self.add_call({}, [picture(str(n))], "act")
+        messages = request_messages(self.history, 10, desktop=True)
+        sent = [m["content"] for m in messages if isinstance(m.get("content"), list)]
+        self.assertEqual(sent, [rules, *[[REMOVED]] * 4, [picture("4")], [picture("5")]])
 
-        self.add_call({}, image("old"), "screenshot")
-        self.add_call({"key": "Ctrl+W"}, image("list"), "press_key")
-        self.add_call({}, image("rules"), "screenshot")
-        self.add_call({"key": "Ctrl+W"}, image("back"), "press_key")
-        for n in range(8):
-            self.add_call({}, image(str(n)), "screenshot")
-        before = deepcopy(self.history)
-        messages = request_messages(self.history, 10, desktop=True, browser=True)
-        self.assertEqual(self.history, before)
-        self.assertEqual(
-            [m["content"] for m in messages if isinstance(m.get("content"), list)],
-            [image("rules"), image("6"), image("7")],
-        )
+    def test_desktop_keeps_all_pictures_of_the_latest_result(self):
+        latest = [picture(str(n)) for n in range(5)]
+        self.add_call({}, [picture("old")], "act")
+        self.add_call({}, latest, "read_records")
+        messages = request_messages(self.history, 10, desktop=True)
+        self.assertEqual([messages[3]["content"], messages[5]["content"]], [[REMOVED], latest])
 
-    def test_failed_close_does_not_replace_reference_or_drop_latest_image(self):
-        def image(name):
-            return [{"type": "image_url", "image_url": {"url": name}}]
+    def test_desktop_drops_the_first_look_from_the_task_when_there_is_no_room(self):
+        self.history[1]["content"] = [text("Read the files."), picture("first")]
+        self.add_call({}, [picture("0")], "act")
+        self.assertEqual(request_messages(self.history, 10, desktop=True)[1], self.history[1])
+        for n in range(3):
+            self.add_call({}, [picture(str(n))], "act")
+        messages = request_messages(self.history, 10, desktop=True)
+        self.assertEqual(messages[1]["content"], [text("Read the files."), REMOVED])
 
-        self.add_call({}, image("rules"), "screenshot")
-        self.add_call({"key": "Ctrl+W"}, image("list"), "press_key")
-        self.add_call({"key": "Ctrl+W"}, "Outcome unknown", "press_key")
-        self.add_call({}, image("record"), "screenshot")
-        self.add_call({}, image("attachment"), "screenshot")
-        self.add_call({}, "stale", "click_target")
-        messages = request_messages(self.history, 10, desktop=True, browser=True)
-        self.assertEqual(
-            [m["content"] for m in messages if isinstance(m.get("content"), list)],
-            [image("rules"), image("record"), image("attachment")],
-        )
-
-    def test_browser_retains_both_ends_of_a_scrolled_reference(self):
-        def image(name):
-            return [{"type": "image_url", "image_url": {"url": name}}]
-
-        self.add_call({}, image("before"), "screenshot")
-        self.add_call({}, image("top"), "click_target")
-        self.add_call({}, image("middle"), "scroll")
-        self.add_call({}, image("bottom"), "scroll")
-        self.add_call({"key": "Ctrl+W"}, image("list"), "press_key")
-        self.add_call({}, image("record"), "click_target")
-        self.add_call({}, image("details"), "scroll")
-        messages = request_messages(self.history, 10, desktop=True, browser=True)
-        self.assertEqual(
-            [m["content"] for m in messages if isinstance(m.get("content"), list)],
-            [image("top"), image("bottom"), image("record"), image("details")],
-        )
+    def test_desktop_log_stands_beside_the_latest_notes_only(self):
+        self.add_call({"plan": "PC-1 approved"}, [text("saved")], "act")
+        self.add_call({"plan": "PC-2 is next"}, [text("list")], "act")
+        messages = request_messages(self.history, 10, planning=True, desktop=True, pressed='1) PC-1: click "Approve"')
+        note = messages[-1]["content"][-1]["text"]
+        self.assertIn("Your notes so far: PC-2 is next", note)
+        self.assertIn('1) PC-1: click "Approve"', note)
+        self.assertNotIn("PC-1 approved", str(messages))
+        self.assertEqual(messages[3]["content"], [text("saved")])
 
     def test_planning_replays_only_latest_plan_and_keeps_original_history(self):
         self.add_call({"command": "ls", "plan": "first plan"})

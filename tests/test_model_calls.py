@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
+from openai import APITimeoutError
+from openai.types.chat import ChatCompletionChunk
 from potato import model_calls
 
 
@@ -71,3 +73,91 @@ class HedgeTest(IsolatedAsyncioTestCase):
     async def test_hedge_can_be_switched_off(self):
         client = self.client((0.12, "a"))
         self.assertEqual(await self.ask(client, hedge=False), ("a", 1))
+
+
+def piece(finish=None, usage=None, **delta) -> ChatCompletionChunk:
+    choices = [] if usage else [{"index": 0, "delta": delta, "finish_reason": finish}]
+    return ChatCompletionChunk.model_validate(
+        {"id": "r1", "object": "chat.completion.chunk", "created": 5, "model": "m", "choices": choices, "usage": usage}
+    )
+
+
+def call(index, arguments, **more) -> dict:
+    return {"index": index, "function": {"arguments": arguments, **({"name": more["name"]} if more else {})}, **(
+        {"id": more["id"], "type": "function"} if more else {}
+    )}
+
+
+class Pieces:
+    """An open answer of the gateway. Each entry is (seconds before it, piece)."""
+
+    def __init__(self, entries):
+        self.entries = entries
+        self.closed = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *error):
+        self.closed = True
+
+    async def __aiter__(self):
+        for seconds, entry in self.entries:
+            await asyncio.sleep(seconds)
+            yield entry
+
+
+class StreamTest(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.sent = []
+        limits = patch.dict(model_calls.SILENCE, {"v-flash": 0.2})
+        limits.start()
+        self.addCleanup(limits.stop)
+
+    async def ask(self, *answers):
+        async def create(**request):
+            self.sent.append(request)
+            return answers[len(self.sent) - 1]
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        return await model_calls.create(client, model="x/v-flash", timeout=5, stream=True, max_tokens=7)
+
+    async def test_the_pieces_become_one_normal_answer(self):
+        usage = {"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13}
+        answer, copies = await self.ask(Pieces([
+            (0, piece(role="assistant", reasoning_content="think ")),
+            (0, piece(reasoning_content="more")),
+            (0, piece(content="Xin ")),
+            (0, piece(content="chào")),
+            (0, piece(tool_calls=[call(0, "", id="c1", name="run_python")])),
+            (0, piece(tool_calls=[call(0, '{"code": "a')])),
+            (0, piece(tool_calls=[call(1, "{}", id="c2", name="look")])),
+            (0, piece(tool_calls=[call(0, '\\n"}')])),
+            (0, piece(finish="tool_calls")),
+            (0, piece(usage=usage)),
+        ]))
+        self.assertEqual(copies, 1)
+        self.assertEqual((answer.id, answer.usage.total_tokens), ("r1", 13))
+        message = answer.choices[0].message
+        self.assertEqual((message.content, message.reasoning_content), ("Xin chào", "think more"))
+        self.assertEqual(
+            [(c.id, c.function.name, c.function.arguments) for c in message.tool_calls],
+            [("c1", "run_python", '{"code": "a\\n"}'), ("c2", "look", "{}")],
+        )
+        self.assertEqual(answer.choices[0].finish_reason, "tool_calls")
+        self.assertEqual(self.sent[0]["stream_options"], {"include_usage": True})
+
+    async def test_a_long_answer_that_keeps_coming_is_not_sent_twice(self):
+        words = [(0.05, piece(content="a")) for _ in range(12)]
+        answer, copies = await self.ask(Pieces([*words, (0, piece(finish="stop"))]))
+        self.assertEqual((answer.choices[0].message.content, copies), ("a" * 12, 1))
+
+    async def test_silence_sends_another_copy(self):
+        silent = Pieces([(60, piece(content="late"))])
+        answer, copies = await self.ask(silent, Pieces([(0, piece(content="b")), (0, piece(finish="stop"))]))
+        self.assertEqual((answer.choices[0].message.content, copies), ("b", 2))
+        self.assertTrue(silent.closed)
+
+    async def test_an_answer_that_breaks_off_is_an_error(self):
+        with self.assertRaises(APITimeoutError):
+            await self.ask(Pieces([(0, piece(content="half"))]))

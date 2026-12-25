@@ -1,0 +1,511 @@
+"""Reads facts from screenshots: what moved, scrollbars, search highlights, joined pages.
+
+Only pixels are used. Nothing here decides whether a task is done.
+"""
+
+import struct
+import zlib
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+# The page area of the maximized Chromium window on the 1280x720 HTTP desktop.
+PAGE_TOP, PAGE_BOTTOM = 87, 691
+TOOLBAR = (60, 60, 60)  # Chromium's PDF viewer.
+DARK = (14, 14, 14)  # Chromium shows a single image on this background.
+MAX_FIXED = 120  # Largest bar that stays at the top while a page scrolls.
+_WEIGHTS = np.random.default_rng(0).integers(1, 1 << 30, (4096, 3), dtype=np.int64)
+
+Box = tuple[int, int, int, int]  # x, y, width, height
+
+
+def decode(data: bytes) -> np.ndarray:
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError("Not an image")
+    return image
+
+
+def encode(image: np.ndarray) -> bytes:
+    """A PNG with at most 256 colors: 2 to 3 times smaller, and letters keep their look."""
+    packed = image[:, :, 2].astype(np.uint32) << 16 | image[:, :, 1].astype(np.uint32) << 8 | image[:, :, 0]
+    colors, counts = np.unique(packed, return_counts=True)
+    table = colors
+    if len(colors) > 256:
+        # The most frequent colors stay exact. The soft edges of letters get the nearest color.
+        table = colors[np.argsort(-counts)[:224]]
+        steps = ((colors >> 16, 3, 16), (colors >> 8 & 255, 5, 8), (colors & 255, 2, 0))
+        rough = np.unique(
+            sum(np.rint(np.rint(c / 255 * (n - 1)) * 255 / (n - 1)).astype(np.uint32) << shift for c, n, shift in steps)
+        )
+        table = np.concatenate([table, rough[~np.isin(rough, table)]])
+
+    def channels(values: np.ndarray) -> np.ndarray:
+        return np.stack([values >> 16, values >> 8 & 255, values & 255], axis=1).astype(np.int32)
+
+    palette = channels(table)
+    nearest = [
+        ((part[:, None] - palette[None]) ** 2).sum(axis=2).argmin(axis=1)
+        for part in np.array_split(channels(colors), len(colors) // 2000 + 1)
+    ]
+    index = np.concatenate(nearest)[np.searchsorted(colors, packed)].astype(np.uint8)
+    rows = np.pad(index, ((0, 0), (1, 0)))  # Each row starts with its filter type, 0.
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    height, width = index.shape
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 3, 0, 0, 0))
+        + chunk(b"PLTE", palette.astype(np.uint8).tobytes())
+        + chunk(b"IDAT", zlib.compress(rows.tobytes(), 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def differs(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    return cv2.absdiff(before, after).max(axis=2) > 8
+
+
+def bounds(mask: np.ndarray) -> Box | None:
+    rows, columns = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+    if not len(rows):
+        return None
+    x, y = int(columns[0]), int(rows[0])
+    return x, y, int(columns[-1]) + 1 - x, int(rows[-1]) + 1 - y
+
+
+def without_pointer(mask: np.ndarray, points: list[tuple[int, int]]) -> np.ndarray:
+    """The arrow, hand or text cursor is part of the screenshot. Its places are not a change."""
+    mask = mask.copy()
+    for x, y in points:
+        mask[max(0, y - 12) : max(0, y + 26), max(0, x - 9) : max(0, x + 20)] = False
+    return mask
+
+
+def without_specks(mask: np.ndarray) -> np.ndarray:
+    """Drop single pixels, which change when the browser draws the same letters again."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    large = stats[:, cv2.CC_STAT_AREA] >= 8
+    large[0] = False
+    return large[labels] if count > 1 else mask
+
+
+def _signatures(area: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """One number per row, and which rows tell something: they differ from the row above."""
+    rows = (area.astype(np.int64) * _WEIGHTS[: area.shape[1]]).sum(axis=(1, 2))
+    telling = np.zeros(len(rows), bool)
+    telling[1:] = rows[1:] != rows[:-1]
+    return rows, telling
+
+
+def _match(old: np.ndarray, new: np.ndarray, telling: np.ndarray) -> tuple[int, int]:
+    """How well rows agree: equal telling rows minus different ones. 0 if they do not match.
+
+    A bar that stays at the top while the page scrolls may hide the first rows. Also returns
+    how many rows it hides.
+    """
+    equal = (old == new) & telling
+    if equal.sum() < 6:
+        return 0, 0
+    total = np.cumsum(np.where(equal, 1, np.where(telling, -1, 0)))
+    lowest = int(total[:MAX_FIXED].argmin())
+    if total[lowest] >= 0:
+        return max(0, int(total[-1])), 0
+    return max(0, int(total[-1] - total[lowest])), lowest + 1
+
+
+def moved_by(
+    before: np.ndarray, after: np.ndarray, expected: int, *, slack: int | None = None
+) -> tuple[int, int] | None:
+    """How many rows the content moved up, and how many rows at the top a fixed bar hides.
+
+    Both images show the same part of the screen. slack limits the search around the expected
+    distance. None if nothing matches.
+    """
+    old, _ = _signatures(before)
+    new, telling = _signatures(after)
+    size = len(old)
+    low, high = (1, size - 8) if slack is None else (expected - slack, expected + slack)
+    best, score = None, 0
+    for step in range(max(0, low), min(size - 8, high) + 1):
+        found, hidden = _match(old[step:], new[: size - step], telling[: size - step])
+        # Prefer the expected distance when several fit equally well.
+        if found > score or (found and found == score and abs(step - expected) < abs(best[0] - expected)):
+            best, score = (step, hidden), found
+    return best
+
+
+@dataclass(frozen=True)
+class Scrollbar:
+    """A scrollbar with hidden content. All positions are along its axis."""
+
+    axis: str  # "y" or "x"
+    center: int  # Position across the axis.
+    start: int
+    end: int  # The track between the arrows.
+    thumb: tuple[int, int]
+
+    @property
+    def before(self) -> bool:
+        return self.thumb[0] - self.start > 3
+
+    @property
+    def after(self) -> bool:
+        return self.end - self.thumb[1] > 3
+
+    def content(self, visible: int) -> int:
+        """Length of the whole content when this much of it is visible."""
+        return round(visible * (self.end - self.start) / max(1, self.thumb[1] - self.thumb[0]))
+
+    def offset(self, visible: int) -> int:
+        part = (self.thumb[0] - self.start) / max(1, self.end - self.start)
+        return round(part * self.content(visible))
+
+
+def _runs(line: np.ndarray) -> list[tuple[int, int]]:
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], line.astype(np.int8), [0]))))
+    return list(zip(edges[::2].tolist(), edges[1::2].tolist()))
+
+
+def browser_scrollbar(screen: np.ndarray) -> Scrollbar | None:
+    """The tallest scrollbar of a Chromium page: a gray thumb on a light track."""
+    page = screen[PAGE_TOP:PAGE_BOTTOM].astype(np.int16)
+    gray = page[:, :, 0]
+    flat = np.ptp(page, axis=2) <= 3
+    thumb = flat & (gray >= 100) & (gray <= 150)
+    found = []
+    for x in np.flatnonzero(thumb.sum(axis=0) >= 24):
+        if x < 8 or x + 5 >= page.shape[1]:
+            continue
+        for start, end in _runs(thumb[:, x]):
+            if end - start < 24:
+                continue
+            track = flat[:, x - 6 : x + 1] & (gray[:, x - 6 : x + 1] >= 235)
+            if track[start:end, 0].mean() < 0.9 or not thumb[start + 2 : end - 2, x - 2 : x + 3].all():
+                continue
+            # The light track continues to an arrow at each end.
+            top, bottom = start, end
+            while top > 0 and track[top - 1, 6]:
+                top -= 1
+            while bottom < len(page) and track[bottom, 6]:
+                bottom += 1
+            if bottom - top >= 60:
+                found.append((bottom - top, int(x), top + 7, bottom - 6, start, end))
+    if not found:
+        return None
+    _, x, top, bottom, start, end = max(found)
+    return Scrollbar("y", x, PAGE_TOP + top, PAGE_TOP + bottom, (PAGE_TOP + start, PAGE_TOP + end))
+
+
+def tk_scrollbars(screen: np.ndarray) -> list[Scrollbar]:
+    """Classic Tk scrollbars that can still move, found by the dark trough beside the thumb."""
+    trough = cv2.inRange(screen, (176, 176, 176), (182, 182, 182))
+    edge = cv2.inRange(screen, (124, 124, 124), (136, 136, 136)) > 0
+    found: dict[tuple[str, int], list[tuple[int, int, bool]]] = {}
+    ends: dict[tuple[str, int], list[tuple[int, int]]] = {}
+    count, _, stats, _ = cv2.connectedComponentsWithStats(trough, connectivity=4)
+    for x, y, w, h, area in stats[1:count].tolist():
+        if area < 0.9 * w * h:
+            continue
+        if 8 <= w <= 18 and h >= 4 and x > 0:
+            axis, center, low, high, line = "y", x + w // 2, y, y + h, edge[:, x - 1]
+        elif 8 <= h <= 18 and w >= 4 and y > 0:
+            axis, center, low, high, line = "x", y + h // 2, x, x + w, edge[y - 1]
+        else:
+            continue
+        # The dark outer edge runs along the whole bar, arrows included.
+        run = next((r for r in _runs(line) if r[0] <= low < r[1]), None)
+        if run is None or run[1] - run[0] < 60:
+            continue
+        key = axis, center // 4
+        after = run[1] - high <= 18
+        if not after and low - run[0] > 18:
+            continue
+        found.setdefault(key, []).append((low, high, after))
+        ends.setdefault(key, []).append((center, run[0], run[1]))
+    bars = []
+    for key, parts in found.items():
+        center, first, last = ends[key][0]
+        start, end = first + 12, last - 12
+        thumb = [start, end]
+        for low, high, after in parts:
+            if after:
+                end, thumb[1] = high, low
+            else:
+                start, thumb[0] = low, high
+        if thumb[1] - thumb[0] >= 6:
+            bars.append(Scrollbar(key[0], center, start, end, (thumb[0], thumb[1])))
+    return bars
+
+
+def ink(area: np.ndarray) -> np.ndarray:
+    """Pixels that stand out from the usual background of this area."""
+    gray = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    return np.abs(gray - int(np.median(gray))) > 30
+
+
+def similar(before: np.ndarray, after: np.ndarray) -> float:
+    """Overlap of the drawn shapes, from 0 to 1. Colors may change, as in a selected row."""
+    if before.shape != after.shape or not before.size:
+        return 0.0
+    old, new = ink(before), ink(after)
+    union = np.count_nonzero(old | new)
+    if not union:
+        return 1.0 if np.abs(before.astype(int) - after).mean() < 12 else 0.0
+    return np.count_nonzero(old & new) / union
+
+
+def same_frame(before: np.ndarray, after: np.ndarray, x: int, y: int, w: int, h: int) -> bool:
+    """Whether the outline of a control is still there, even if its content has changed."""
+    old, new = (image[y : y + h, x : x + w] for image in (before, after))
+    if old.shape != new.shape or min(old.shape[:2]) < 8:
+        return False
+    same = ~differs(old, new)
+    edge = np.concatenate([same[:2].ravel(), same[-2:].ravel(), same[2:-2, :2].ravel(), same[2:-2, -2:].ravel()])
+    return bool(edge.mean() >= 0.9)
+
+
+def dialog(screen: np.ndarray) -> Box | None:
+    """A message box of the browser itself. It darkens the whole window, the address bar too."""
+    if np.median(screen[50:76, 300:1000]) > 160:
+        return None
+    # The box is centered at the top. Its margins stay white from top to bottom.
+    margins = np.concatenate([screen[: PAGE_BOTTOM, 419:429], screen[: PAGE_BOTTOM, 851:861]], axis=1)
+    top, bottom = max(_runs((margins.min(axis=2) >= 250).all(axis=1)), key=lambda r: r[1] - r[0], default=(0, 0))
+    return (415, top, 450, bottom - top) if bottom - top >= 60 else None
+
+
+def highlights(screen: np.ndarray) -> tuple[Box | None, list[Box]]:
+    """Chromium's page search paints the current match orange and the other ones yellow."""
+    page = screen[PAGE_TOP:PAGE_BOTTOM]
+
+    def boxes(low, high) -> list[Box]:
+        mask = cv2.inRange(page, low, high)
+        mask[:, max(0, page.shape[1] - 16) :] = 0  # Ticks beside the scrollbar.
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 9), np.uint8))
+        count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        return [
+            (x, y + PAGE_TOP, w, h)
+            for x, y, w, h, area in stats[1:count].tolist()
+            if area > 60 and h >= 8
+        ]
+
+    current = boxes((40, 140, 245), (60, 160, 255))
+    others = boxes((0, 245, 245), (12, 255, 255))
+    # A match may be split over two lines. The larger part is the better place to click.
+    return max(current, key=lambda box: box[2] * box[3], default=None), others
+
+
+def stands_alone(screen: np.ndarray, box: Box) -> bool:
+    """No letters right before or after the match, so the search text is the whole label."""
+    x, y, w, h = box
+    reach = max(7, round(0.5 * h))
+    for side in (screen[y : y + h, max(0, x - reach) : max(0, x - 1)], screen[y : y + h, x + w + 1 : x + w + reach]):
+        if side.size and np.count_nonzero(ink(side)) > 2:
+            return False
+    return True
+
+
+def busy(area: np.ndarray) -> bool:
+    """Whether the area shows more than an empty page or a loading sign."""
+    gray = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY)
+    return cv2.countNonZero(cv2.Canny(gray, 50, 130)) > gray.size * 0.001
+
+
+def is_document(screen: np.ndarray) -> str | None:
+    """'pdf' or 'image' when Chromium shows a file instead of a page of the application."""
+    bar = screen[PAGE_TOP + 4 : PAGE_TOP + 8, 4:1200].reshape(-1, 3)
+    if np.abs(bar.astype(int) - TOOLBAR).max() <= 4:
+        return "pdf"
+    edges = np.concatenate(
+        [screen[PAGE_TOP + 1 : PAGE_BOTTOM - 1, 1].reshape(-1, 3), screen[PAGE_TOP + 1 : PAGE_BOTTOM - 1, 1250].reshape(-1, 3)]
+    )
+    return "image" if np.mean(np.abs(edges.astype(int) - DARK).max(axis=1) <= 4) > 0.9 else None
+
+
+@dataclass
+class Page:
+    """Everything one page or window showed, joined from several screens.
+
+    A point (x, y) of the screen is at (x - left, y - top + offset) of the picture.
+    """
+
+    picture: np.ndarray
+    top: int = 0
+    left: int = 0
+    columns: tuple[int, int] | None = None  # The part of the picture that scrolls.
+    fixed: int = 0  # Rows at the top of the view that do not scroll.
+    targets: dict = field(default_factory=dict)  # Number -> targets.Target
+    links: list = field(default_factory=list)  # targets.Target, not numbered
+    pointers: list = field(default_factory=list)  # Where the mouse pointer covers the picture.
+    clicked: list = field(default_factory=list)  # Targets that keep a selection or focus frame.
+    complete: bool = True
+
+    def view(self, screen: np.ndarray, height: int) -> np.ndarray:
+        return screen[self.top : self.top + height, self.left : self.left + self.picture.shape[1]]
+
+    def offset_of(self, screen: np.ndarray, height: int) -> int | None:
+        """Where this screen is on the page, or None if it shows something else."""
+        view = self.view(screen, height)[self.fixed :]
+        first, last = self.columns or (0, self.picture.shape[1])
+        old, _ = _signatures(self.picture[self.fixed :, first:last])
+        new, telling = _signatures(view[:, first:last])
+        shown = min(len(new), len(old))
+        best, score = None, 0
+        for offset in range(0, max(1, len(old) - shown + 1)):
+            found, _ = _match(old[offset : offset + shown], new[:shown], telling[:shown])
+            if found > score:
+                best, score = offset, found
+        return best
+
+    def paste(self, screen: np.ndarray, height: int, offset: int) -> None:
+        """Keep the picture up to date after a small change."""
+        view = self.view(screen, height)
+        first, last = self.columns if self.columns and offset else (0, self.picture.shape[1])
+        top, rows = self.fixed if offset else 0, min(len(view), len(self.picture) - offset)
+        self.picture[offset + top : offset + rows, first:last] = view[top:rows, first:last]
+
+
+def _with_repeated_columns(old: np.ndarray, new: np.ndarray, box: Box, step: int, pointer: tuple[int, int]) -> tuple[int, int]:
+    """First and last column of the part that scrolled.
+
+    A table column with the same text in every row looks unchanged after some distances. It belongs
+    to the scrolled part if its text is where scrolling would put it. A menu does not fit that.
+    """
+    x, y, w, h = box
+    if h - step < 20:
+        return x, x + w
+    before, after = old[y + step : y + h], new[y : y + h - step]
+    same = ~differs(before, after)
+    for top in (pointer[1] - y - step, pointer[1] - y):  # Where the pointer was erased.
+        same[max(0, top - 12) : max(0, top + 26), pointer[0] - 9 : pointer[0] + 20] = True
+    moved = same.all(axis=0)
+    drawn = np.ptp(after.astype(np.int16), axis=0).max(axis=1) > 24
+    left, right = x, x + w
+    first, last = left, right
+    while first > 0 and moved[first - 1]:
+        first -= 1
+        left = first if drawn[first] else left
+    while last < len(moved) and moved[last]:
+        last += 1
+        right = last if drawn[last - 1] else right
+    return left, right
+
+
+def join_down(
+    screens: list[np.ndarray], expected: int, *, top: int, bottom: int, right: int, pointer: tuple[int, int]
+) -> Page:
+    """Join screens of one page, each scrolled down from the one before."""
+    first = screens[0][top:bottom, :right]
+    page = Page(first.copy(), top=top, pointers=[(pointer[0], pointer[1] - top)])
+    height = bottom - top
+    offset = 0
+    for before, after in zip(screens, screens[1:]):
+        old, new = before[top:bottom, :right].copy(), after[top:bottom, :right].copy()
+        px, py = pointer[0], pointer[1] - top
+        for view in (old, new):
+            view[py - 12 : py + 26, px - 9 : px + 20] = 0
+        box = bounds(differs(old, new))
+        if box is None:
+            break
+        x, y, w, h = box
+        step, hidden = moved_by(old[y : y + h, x : x + w], new[y : y + h, x : x + w], expected) or (None, 0)
+        if step is None and _signatures(new[y : y + h - 24, x : x + w])[1].sum() < 40:
+            # An almost empty part, such as the end of a PDF page. The scrollbar is exact enough.
+            bars = browser_scrollbar(before), browser_scrollbar(after)
+            step = bars[1].offset(height) - bars[0].offset(height) if all(bars) else None
+        if not step or step < 0:
+            page.complete = False
+            break
+        page.fixed = max(page.fixed, y + hidden if hidden or y > 20 else 0)
+        x, right_end = _with_repeated_columns(old, new, box, step, (px, py))
+        w = right_end - x
+        offset += step
+        page.pointers.append((pointer[0], pointer[1] - top + offset))
+        low, high = page.columns or (x, x + w)
+        page.columns = min(low, x), max(high, x + w)
+        extra = offset + height - len(page.picture)
+        if extra > 0:
+            # Menus beside the content do not move. Repeat only their background.
+            blank = np.median(page.picture[-12:], axis=0, keepdims=True).astype(np.uint8)
+            page.picture = np.vstack([page.picture, np.repeat(blank, extra, axis=0)])
+        fresh = max(y + h - step, y + hidden)
+        page.picture[offset + fresh : offset + height, x : x + w] = after[top + fresh : bottom, x : x + w]
+    return page
+
+
+def trim_document(picture: np.ndarray) -> np.ndarray:
+    """Cut the viewer's thumbnails, the dark margins and the empty end of a document."""
+    light = (picture.min(axis=2) > 90).mean(axis=0) > 0.25
+    # Page thumbnails are narrower than the document itself.
+    runs = [r for r in _runs(light) if r[1] - r[0] >= 40]
+    if not runs:
+        return picture
+    start, end = max(runs, key=lambda r: r[1] - r[0])
+    sheet = picture[:, max(0, start - 4) : end + 4]
+    drawn = np.flatnonzero(np.ptp(sheet[:, 12:-24].astype(np.int16), axis=1).max(axis=1) > 30)
+    return sheet[: int(drawn[-1]) + 24] if len(drawn) else sheet
+
+
+def _step_along(before: np.ndarray, after: np.ndarray, bars: tuple[Scrollbar, Scrollbar] | None, size: int) -> int:
+    """Distance between two screens of a Tk panel, checked against its scrollbar."""
+    expected = 0
+    if bars:
+        old, new = bars
+        expected = max(0, new.offset(size) - old.offset(size))
+    found = moved_by(before, after, expected, slack=max(40, expected // 5) if expected else None)
+    return expected if found is None else found[0]
+
+
+def join_tiles(
+    tiles: list[list[np.ndarray]], down: Scrollbar | None, across: Scrollbar | None
+) -> tuple[np.ndarray, Box] | None:
+    """Join screens of a panel scrolled in both directions. tiles[column][row].
+
+    Returns the picture and the part of the screen that moved.
+    """
+    first = tiles[0][0]
+    moved = np.zeros(first.shape[:2], bool)
+    for tile in (t for column in tiles for t in column):
+        moved |= differs(first, tile)
+    # The scrollbars move too, but are not part of the document.
+    if down:
+        moved[:, down.center - 8 :] = False
+    if across:
+        moved[across.center - 8 :] = False
+    # A blinking cursor elsewhere in the window does not belong to the document.
+    near = cv2.dilate(moved.astype(np.uint8), np.ones((45, 45), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(near)
+    if count < 2:
+        return None
+    box = bounds(moved & (labels == 1 + int(stats[1:, cv2.CC_STAT_AREA].argmax())))
+    x, y, w, h = box
+
+    def crop(screen: np.ndarray) -> np.ndarray:
+        return screen[y : y + h, x : x + w]
+
+    def bar_of(screen: np.ndarray, like: Scrollbar) -> Scrollbar:
+        return next(
+            (b for b in tk_scrollbars(screen) if b.axis == like.axis and abs(b.center - like.center) <= 3),
+            Scrollbar(like.axis, like.center, like.start, like.end, (like.start, like.end)),
+        )
+
+    places, left = [], 0
+    for index, column in enumerate(tiles):
+        if index:
+            before, after = crop(tiles[index - 1][0]).transpose(1, 0, 2), crop(column[0]).transpose(1, 0, 2)
+            left += _step_along(before, after, (bar_of(tiles[index - 1][0], across), bar_of(column[0], across)), w)
+        top = 0
+        for row, tile in enumerate(column):
+            if row:
+                top += _step_along(crop(column[row - 1]), crop(tile), (bar_of(column[row - 1], down), bar_of(tile, down)), h)
+            places.append((left, top, crop(tile)))
+    height, width = max(p[1] for p in places) + h, max(p[0] for p in places) + w
+    picture = np.empty((height, width, 3), np.uint8)
+    picture[:] = np.median(crop(first).reshape(-1, 3), axis=0).astype(np.uint8)
+    for left, top, tile in places:
+        picture[top : top + h, left : left + w] = tile
+    return cv2.copyMakeBorder(picture, 6, 6, 10, 10, cv2.BORDER_REPLICATE), box

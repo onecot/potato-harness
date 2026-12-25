@@ -1,363 +1,346 @@
-"""Offline tests for the X11 and HTTP desktop backends."""
+"""The desktop session against a browser drawn in memory. No Docker, network or model."""
 
-import base64
 import json
 import shlex
-import struct
-import zlib
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
+import cv2
+import numpy as np
+from fake_browser import FakeBrowser, FakePage, Item
 from harbor.environments.base import ExecResult
-from potato.desktop import KEYS, X11, Desktop, Frame, decode_screen, desktop_for
-from potato.desktop_http import MAX_SCREEN_BYTES, HttpDesktop
-
-PREFIX = "DISPLAY=:99 LC_ALL=C.UTF-8 "
+from potato.desktop import Desktop, Reply, desktop_for
 
 
-def _chunk(kind: bytes, data: bytes) -> bytes:
-    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-
-def png(width: int, height: int) -> bytes:
-    raw = (b"\x00" + b"\x00" * (width * 3)) * height
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-        + _chunk(b"IDAT", zlib.compress(raw))
-        + _chunk(b"IEND", b"")
+def site() -> FakeBrowser:
+    """A list of 30 records on a long page, a record page with a form, and a policy document."""
+    rows = [Item("link", 60, 200 + 40 * i, f"PC-{4400 + i}", "record") for i in range(30)]
+    rows += [Item("text", 200, 200 + 40 * i, f"Row {i} of department {i % 3}") for i in range(30)]
+    return FakeBrowser(
+        {
+            "start": FakePage(
+                [
+                    Item("text", 60, 20, "Vouchers"),
+                    Item("text", 60, 80, "Search"),
+                    Item("field", 160, 76),
+                    Item("button", 420, 75, "Filter", "start"),
+                    Item("link", 60, 130, "Rules for vouchers (PDF)", "rules"),
+                    *rows,
+                    Item("text", 60, 1420, "Page: 1"),
+                    Item("link", 150, 1420, "2", "second"),
+                    Item("link", 180, 1420, "3", "third"),
+                ],
+                height=1500,
+            ),
+            "record": FakePage(
+                [
+                    Item("link", 60, 20, "All vouchers", "start"),
+                    Item("text", 60, 60, "Voucher of the sales department, 16.500.000"),
+                    Item("text", 60, 140, "Reason code"),
+                    Item("field", 200, 136),
+                    Item("button", 60, 200, "Reject", "saved"),
+                    Item("button", 260, 200, "Approve", "saved"),
+                ]
+            ),
+            "saved": FakePage([Item("text", 60, 60, "The voucher was saved"), Item("link", 60, 20, "All vouchers", "start")]),
+            "second": FakePage([Item("text", 60, 60, "This is the second part of the list")]),
+            "third": FakePage([Item("text", 60, 60, "This is the third part of the list")]),
+            "rules": FakePage(
+                [Item("text", 260, 100 + 30 * i, f"Rule {i}: compare the amount with limit {i}") for i in range(30)],
+                height=1300,
+                document=True,
+            ),
+        }
     )
 
 
-def b64(data: bytes) -> str:
-    return base64.b64encode(data).decode()
+class BrowserTest(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.browser = site()
+        self.enterContext(patch("potato.desktop.run_program", self.browser.run_program))
+        self.desktop = Desktop("http", report=True)
+        self.env = AsyncMock()
+
+    async def act(self, *steps):
+        return await self.desktop.run("act", {"steps": list(steps)}, self.env, 60)
+
+    def size(self, reply: Reply, index: int = 0) -> tuple[int, int]:
+        image = cv2.imdecode(np.frombuffer(reply.pictures[index][1], np.uint8), 1)
+        return image.shape[1], image.shape[0]
+
+    async def test_look_returns_the_whole_page_with_numbers(self):
+        reply = await self.desktop.run("look", {}, self.env, 60)
+        self.assertIn("input fields: 1; buttons: 2", reply.note)
+        self.assertEqual(len(reply.pictures), 1)
+        self.assertGreater(self.size(reply)[1], 1450)
+
+    async def test_text_below_the_visible_part_is_found_and_clicked(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "label": "PC-4425"})
+        self.assertIn('click "PC-4425": a new page', reply.note)
+        self.assertEqual(self.browser.log, [("open", "record")])
+
+    async def test_first_call_needs_no_look(self):
+        reply = await self.act({"action": "click", "label": "PC-4400"})
+        self.assertIn("a new page", reply.note)
+
+    async def test_a_page_number_is_found_among_many_equal_digits(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        await self.act({"action": "click", "label": "2"})
+        self.assertEqual(self.browser.log, [("open", "second")])
+
+    async def test_part_of_several_texts_is_refused(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "label": "PC-44"})
+        self.assertIn("only a part of", reply.note)
+        self.assertEqual(self.browser.log, [])
+
+    async def test_a_wrong_text_brings_numbers_for_all_links(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "label": "PC-4041"})
+        self.assertIn('No text "PC-4041" on this page', reply.note)
+        self.assertIn("links: ", reply.note)
+        page = self.desktop.page
+        number = next(n for n, t in page.targets.items() if t.kind == "link" and abs(t.y - 240) < 12 and t.x < 80)
+        await self.act({"action": "click", "mark": number})
+        self.assertEqual(self.browser.log, [("open", "record")])
+
+    async def test_form_is_filled_by_label_and_sent_in_one_call(self):
+        await self.act({"action": "click", "label": "PC-4401"})
+        reply = await self.act(
+            {"action": "fill", "label": "Reason code", "value": "VUOT_HAN_MUC"},
+            {"action": "click", "label": "Reject"},
+        )
+        self.assertEqual(self.browser.log[1:], [("type", "VUOT_HAN_MUC"), ("open", "saved")])
+        self.assertIn("1. fill", reply.note)
+        self.assertIn("2. click", reply.note)
+
+    async def test_document_is_returned_whole_and_closed(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "label": "Rules for vouchers (PDF)"})
+        self.assertTrue(reply.document)
+        self.assertIn("Document that this step opened", reply.pictures[0][0])
+        self.assertGreater(self.size(reply)[1], 900)
+        self.assertEqual(self.browser.page, "start")
+
+    async def test_back_makes_the_old_numbers_valid_again(self):
+        first = await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "label": "PC-4402"}, {"action": "back"})
+        self.assertIn("already seen", reply.note)
+        self.assertEqual(first.note, reply.note.splitlines()[-1])
+        reply = await self.act({"action": "fill", "mark": 1, "value": "PC-4402"})
+        self.assertEqual(self.browser.log[-1], ("type", "PC-4402"))
+
+    async def test_a_sent_form_is_not_sent_again_after_back(self):
+        await self.act({"action": "click", "label": "PC-4401"})
+        await self.act({"action": "click", "label": "Approve"})
+        reply = await self.act({"action": "back"}, {"action": "click", "label": "Approve"})
+        self.assertIn("already pressed", reply.note)
+        self.assertEqual([name for _, name in self.browser.log].count("saved"), 1)
+
+    async def test_number_of_another_page_is_refused(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        await self.act({"action": "click", "label": "PC-4401"})
+        reply = await self.act({"action": "click", "mark": 2})
+        self.assertIn("older picture", reply)
+        reply = await self.act({"action": "click", "mark": 99})
+        self.assertIn("not on the latest pictures", reply)
+
+    async def test_steps_stop_at_the_first_problem(self):
+        reply = await self.act(
+            {"action": "click", "label": "PC-4401"},
+            {"action": "click", "label": "Missing"},
+            {"action": "click", "label": "Approve"},
+        )
+        self.assertIn("2. click \"Missing\": NOT DONE", reply.note)
+        self.assertIn("Steps 3-3 were not done", reply.note)
+        self.assertEqual(self.browser.page, "record")
+
+    async def test_lost_connection_is_reported_and_nothing_is_repeated(self):
+        await self.act({"action": "click", "label": "PC-4401"})
+        programs, self.browser.fail_after = self.browser.programs, 3
+        reply = await self.act({"action": "click", "label": "Approve"})
+        self.assertIn("may or may not have been applied", reply)
+        self.assertLessEqual(self.browser.programs - programs, 2)
+
+    async def test_step_name_works_like_a_tool(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        self.assertTrue(self.desktop.accepts("click"))
+        reply = await self.desktop.run("click", {"label": "PC-4400"}, self.env, 60)
+        self.assertIn("a new page", reply.note)
+
+    async def test_invalid_steps_do_nothing(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        programs = self.browser.programs
+        for steps, problem in (
+            ([], "1-20 steps"),
+            ([{"action": "open"}], "needs an action"),
+            ([{"action": "click"}], "needs mark or label"),
+            ([{"action": "fill", "mark": 1}], "needs value"),
+            ([{"action": "key", "key": "F5"}], "needs key"),
+            ([{"action": "scroll"}], "needs direction"),
+            ([{"action": "fill", "mark": 1, "value": "a\x07"}], "special characters"),
+        ):
+            with self.subTest(steps=steps):
+                self.assertIn(problem, await self.desktop.run("act", {"steps": steps}, self.env, 60))
+        self.assertEqual(self.browser.programs, programs)
+
+    async def test_numbers_of_a_list_stay_valid_after_a_change(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        await self.act({"action": "click", "label": "PC-4401"}, {"action": "click", "label": "Approve"})
+        reply = await self.act(
+            {"action": "click", "label": "All vouchers"}, {"action": "fill", "mark": 1, "value": "PC-4402"}
+        )
+        self.assertIn("Its numbers are valid again", reply.note)
+        self.assertEqual(self.browser.log[-1], ("type", "PC-4402"))
+
+    async def test_every_pressed_button_is_logged_with_its_record(self):
+        await self.act(
+            {"action": "click", "label": "PC-4401"},
+            {"action": "fill", "label": "Reason code", "value": "VUOT_HAN_MUC"},
+            {"action": "click", "label": "Reject"},
+            {"action": "click", "label": "All vouchers"},
+            {"action": "click", "label": "PC-4402"},
+            {"action": "click", "label": "Approve"},
+        )
+        self.assertEqual(
+            self.desktop.done().splitlines(),
+            [
+                '1) PC-4401: fill "Reason code" = "VUOT_HAN_MUC", click "Reject"',
+                '2) PC-4402: click "Approve"',
+            ],
+        )
+
+    async def test_a_button_on_an_almost_empty_page_is_recognized_by_its_text(self):
+        self.browser.pages["record"] = FakePage([Item("text", 60, 20, "Sure?"), Item("button", 60, 80, "Approve", "saved")])
+        await self.act({"action": "click", "label": "PC-4401"})
+        await self.act({"action": "click", "label": "Approve"})
+        self.assertEqual(self.desktop.done(), '1) PC-4401: click "Approve"')
+
+    async def test_the_same_error_again_adds_a_hint(self):
+        first = await self.act({"action": "click", "mark": 99})
+        second = await self.act({"action": "click", "mark": 99})
+        self.assertNotIn("same error again", first)
+        self.assertIn("same error again", second)
 
 
-def shot(width: int, height: int, *, stderr: str | None = None) -> ExecResult:
-    return ExecResult(return_code=0, stdout=b64(png(width, height)) + "\n", stderr=stderr)
+class RecordsTest(IsolatedAsyncioTestCase):
+    """Reading several records in one call, drop-down lists and a header that stays in place."""
 
-
-class X11CommandTest(TestCase):
-    def test_keys_scroll_and_unsupported(self):
-        for key, mapped in KEYS.items():
-            with self.subTest(key=key):
-                command = X11().command("press_key", {"key": key})
-                self.assertEqual(
-                    shlex.split(command[len(PREFIX) :]),
-                    ["xdotool", "key", "--clearmodifiers", mapped],
-                )
-        for direction, steps, button in [("up", 2, "4"), ("down", 10, "5")]:
-            with self.subTest(direction=direction):
-                command = X11().command(
-                    "scroll", {"x": 12, "y": 34, "direction": direction, "steps": steps}
-                )
-                self.assertEqual(
-                    shlex.split(command[len(PREFIX) :]),
-                    [
-                        "xdotool",
-                        "mousemove",
-                        "12",
-                        "34",
-                        "click",
-                        "--repeat",
-                        str(steps),
-                        "--delay",
-                        "100",
-                        button,
-                    ],
-                )
-        with self.assertRaises(ValueError):
-            X11().command("double_click", {})
-
-
-class DecodeScreenTest(TestCase):
-    def test_valid_and_corrupt_pngs(self):
-        image = png(4, 3)
-        self.assertEqual(decode_screen(b64(image)), (image, 4, 3))
-
-        def resized(width: int, height: int) -> str:
-            data = bytearray(image)
-            struct.pack_into(">II", data, 16, width, height)
-            return b64(bytes(data))
-
-        bad = {
-            "empty": "",
-            "bad-b64": "%%%",
-            "short": b64(b"too short"),
-            "no-iend": b64(image[:-12]),
-            "truncated": b64(image[:-1]),
-            "oversize": "A" * (4 * ((MAX_SCREEN_BYTES + 2) // 3) + 4),
-            "zero-width": resized(0, 3),
-            "wide": resized(8193, 3),
-            "too-many-pixels": resized(5000, 5000),
+    async def asyncSetUp(self):
+        self.status = [
+            Item("select", 200, 136, "Waiting", options=("Waiting", "Approved", "Rejected")),
+            Item("select", 200, 136, "Approved", options=("Approved", "Rejected")),
+        ]
+        records = {
+            f"r{i}": FakePage(
+                [
+                    Item("link", 60, 20, "All vouchers", "start"),
+                    Item("text", 60, 60, f"Voucher {i} of the {name} department"),
+                    Item("text", 60, 140, "Status"),
+                    status,
+                    *[Item("text", 60, 240 + 40 * n, f"Entry {n} of {name}") for n in range(30)],
+                ],
+                height=1500, header=50,
+            )
+            for i, (name, status) in enumerate(zip(("sales", "finance"), self.status))
         }
-        for label, value in bad.items():
-            with self.subTest(label=label), self.assertRaises(ValueError):
-                decode_screen(value)
-
-
-class X11DesktopTest(IsolatedAsyncioTestCase):
-    async def test_x11_screenshot_click_unicode_typing_keys_scroll_and_frames(self):
-        desktop = Desktop(X11())
-        env = AsyncMock()
-        env.exec.side_effect = [
-            shot(w, h, stderr="MOCK-STDERR")
-            for w, h in [(320, 200), (321, 201), (322, 202), (323, 203), (324, 204)]
-        ]
-        capture = X11().command("screenshot", {})
-
-        image = await desktop.run("screenshot", {}, env, 15)
-        self.assertEqual(image, png(320, 200))
-        self.assertEqual(desktop.frame, Frame(1, 320, 200))
-        self.assertEqual(desktop.frame.caption(), "frame_id=1, 320x200 pixels, origin top left.")
-        self.assertEqual(env.exec.await_args.kwargs, {"timeout_sec": 15})
-
-        image = await desktop.run("click", {"frame_id": 1, "x": 10, "y": 20}, env, 15)
-        self.assertEqual(image, png(321, 201))
-        self.assertEqual(desktop.frame, Frame(2, 321, 201))
-        command = env.exec.await_args.args[0]
-        action, delay, capture_part = command.split(" && ")
-        self.assertEqual(action, X11().command("click", {"x": 10, "y": 20}) + " >/dev/null")
-        self.assertEqual(delay, "sleep 0.3")
-        self.assertEqual(capture_part, capture)
-        self.assertNotIn("frame_id", command)
-
-        text = "Xin chào; $(touch /tmp/pwn) `echo $HOME` & ' \" | > out"
-        image = await desktop.run("type_text", {"text": text}, env, 15)
-        self.assertEqual(image, png(322, 202))
-        self.assertEqual(desktop.frame, Frame(3, 322, 202))
-        action = env.exec.await_args.args[0].split(" && ")[0].removesuffix(" >/dev/null")
-        self.assertTrue(action.startswith(PREFIX))
-        self.assertEqual(
-            shlex.split(action[len(PREFIX) :]),
-            ["xdotool", "type", "--clearmodifiers", "--delay", "20", "--", text],
+        start = FakePage(
+            [
+                Item("button", 420, 20, "Filter", "start"),
+                *[Item("link", 60, 100 + 40 * i, f"PC-{i}00", f"r{i}") for i in range(2)],
+            ]
         )
+        self.browser = FakeBrowser({"start": start, **records})
+        self.enterContext(patch("potato.desktop.run_program", self.browser.run_program))
+        self.desktop = Desktop("http")
+        self.env = AsyncMock()
 
-        image = await desktop.run("press_key", {"key": "Ctrl+A"}, env, 15)
-        self.assertEqual(image, png(323, 203))
-        self.assertEqual(desktop.frame, Frame(4, 323, 203))
-        action = env.exec.await_args.args[0].split(" && ")[0].removesuffix(" >/dev/null")
-        self.assertEqual(action, X11().command("press_key", {"key": "Ctrl+A"}))
+    async def act(self, *steps):
+        return await self.desktop.run("act", {"steps": list(steps)}, self.env, 60)
 
-        image = await desktop.run(
-            "scroll", {"frame_id": 4, "x": 30, "y": 40, "direction": "down", "steps": 4}, env, 15
+    async def test_all_records_come_back_in_one_call(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.desktop.run("read_records", {"records": ["PC-000", "PC-100"]}, self.env, 60)
+        titles = [title for title, _ in reply.pictures]
+        self.assertTrue(any(title.startswith("Record PC-000") for title in titles))
+        self.assertTrue(any(title.startswith("Record PC-100") for title in titles))
+        self.assertEqual(self.browser.page, "start")
+        self.assertEqual(self.browser.log, [("open", "r0"), ("open", "r1")])
+
+    async def test_a_wrong_record_does_not_stop_the_others(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.desktop.run("read_records", {"records": ["PC-999", "PC-100"]}, self.env, 60)
+        self.assertIn('1. click "PC-999": NOT DONE', reply.note)
+        self.assertEqual(self.browser.log, [("open", "r1")])
+
+    async def test_reading_never_presses_a_button(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.desktop.run("read_records", {"records": ["Filter"]}, self.env, 60)
+        self.assertIn("This is a button", getattr(reply, "note", reply))
+        self.assertEqual(self.browser.log, [])
+
+    async def test_options_are_shown_and_chosen(self):
+        await self.act({"action": "click", "label": "PC-000"})
+        reply = await self.act({"action": "choose", "label": "Status"})
+        self.assertIn("the list has 3 options", reply.note)
+        self.assertEqual(self.browser.log, [("open", "r0")])
+        await self.act({"action": "choose", "label": "Status", "option": 3})
+        self.assertEqual(self.browser.log[-1], ("choose", "Rejected"))
+
+    async def test_an_option_with_another_number_than_before_is_not_chosen(self):
+        await self.act({"action": "click", "label": "PC-000"}, {"action": "choose", "label": "Status", "option": 2})
+        self.assertEqual(self.browser.log[-1], ("choose", "Approved"))
+        reply = await self.act(
+            {"action": "click", "label": "All vouchers"}, {"action": "click", "label": "PC-100"},
+            {"action": "choose", "label": "Status", "option": 2},
         )
-        self.assertEqual(image, png(324, 204))
-        self.assertEqual(desktop.frame, Frame(5, 324, 204))
-        action = env.exec.await_args.args[0].split(" && ")[0].removesuffix(" >/dev/null")
-        self.assertEqual(
-            action, X11().command("scroll", {"x": 30, "y": 40, "direction": "down", "steps": 4})
-        )
-        self.assertEqual(env.exec.await_count, 5)
+        self.assertIn("that text is option 1 in this list", reply.note)
+        self.assertEqual(self.browser.log[-1], ("open", "r1"))
 
-    async def test_rejects_stale_out_of_bounds_invalid_and_unsupported(self):
-        desktop = Desktop(X11())
-        env = AsyncMock()
-        env.exec.side_effect = [shot(100, 80), shot(101, 81)]
-        await desktop.run("screenshot", {}, env, 5)
-        await desktop.run("screenshot", {}, env, 5)
-        self.assertEqual(desktop.frame, Frame(2, 101, 81))
-
-        fresh = Desktop(X11())
-        result = await fresh.run("click", {"frame_id": 1, "x": 0, "y": 0}, env, 5)
-        self.assertEqual(result, "Call screenshot first.")
-
-        cases = [
-            ("click", {"frame_id": 1, "x": 0, "y": 0}, "Stale frame"),
-            ("click", {"frame_id": 2, "x": 101, "y": 0}, "Coordinates outside"),
-            ("click", {"frame_id": 2, "x": 0, "y": 81}, "Coordinates outside"),
-            ("click", {"frame_id": 2, "x": 0, "y": 0, "extra": 1}, "Expected arguments"),
-            (
-                "scroll",
-                {"frame_id": 1, "x": 0, "y": 0, "direction": "down", "steps": 1},
-                "Stale frame",
-            ),
-            (
-                "scroll",
-                {"frame_id": 2, "x": 101, "y": 0, "direction": "down", "steps": 1},
-                "Coordinates outside",
-            ),
-            ("press_key", {"key": "Nope"}, "Unsupported key"),
-            ("type_text", {"text": "a\nb"}, "Use printable text"),
-            ("type_text", {"text": ""}, "Use printable text"),
-            ("double_click", {}, "Unsupported desktop action"),
-        ]
-        for name, args, expected in cases:
-            with self.subTest(name=name, args=args):
-                result = await desktop.run(name, args, env, 5)
-                self.assertIn(expected, result)
-        self.assertEqual(env.exec.await_count, 2)
-
-    async def test_no_retry_or_stderr_leak_after_uncertain_result(self):
-        for failure in (
-            TimeoutError("slow"),
-            ExecResult(return_code=0, stdout="not-base64", stderr="Bearer PRIVATE"),
-            ExecResult(return_code=1, stdout="PRIVATE", stderr="Bearer PRIVATE"),
-        ):
-            with self.subTest(failure=failure):
-                desktop = Desktop(X11())
-                env = AsyncMock()
-                env.exec.side_effect = [shot(10, 10), failure]
-                await desktop.run("screenshot", {}, env, 5)
-                args = {"frame_id": 1, "x": 1, "y": 1}
-                error = await desktop.run("click", args, env, 5)
-                self.assertIn("Outcome unknown", error)
-                self.assertNotIn("PRIVATE", error)
-                self.assertIsNone(desktop.frame)
-                self.assertEqual(await desktop.run("click", args, env, 5), "Call screenshot first.")
-                self.assertEqual(env.exec.await_count, 2)
+    async def test_a_control_below_a_fixed_header_is_reached_from_the_end(self):
+        await self.act({"action": "click", "label": "PC-000"})
+        number = next(n for n, t in self.desktop.page.targets.items() if t.kind == "select")
+        await self.act({"action": "scroll", "direction": "down", "amount": 10})
+        self.assertGreater(self.browser.offset, 500)
+        await self.act({"action": "choose", "mark": number, "option": 2})
+        self.assertEqual(self.browser.log[-1], ("choose", "Approved"))
 
 
-class HttpDesktopTest(IsolatedAsyncioTestCase):
-    async def test_disabled_actions_and_missing_support(self):
-        http = HttpDesktop({})
-        self.assertEqual(http.actions, ("screenshot",))
-        desktop = Desktop(http)
-        self.assertEqual(desktop.actions, ("screenshot",))
-        self.assertEqual(
-            [tool["function"]["name"] for tool in desktop.definitions()], ["screenshot"]
-        )
-        env = AsyncMock()
-        for name, args in [
-            ("click", {"frame_id": 1, "x": 0, "y": 0}),
-            ("save_report", {"report": {"ok": True}}),
-        ]:
-            with self.subTest(name=name):
-                result = await desktop.run(name, args, env, 5)
-                self.assertEqual(result, "Unsupported desktop action. No command sent.")
-        self.assertEqual(env.exec.await_count, 0)
-
-    async def test_injected_encoder_shared_flow(self):
-        # Fictional wire names for a mock service, not the competition API.
-        http = HttpDesktop(
-            {
-                "click": lambda args: {"col": args["x"], "row": args["y"]},
-                "type_text": lambda args: {"literal": args["text"]},
-                "scroll": lambda args: {
-                    "delta": args["steps"] * (1 if args["direction"] == "down" else -1)
-                },
-                "press_key": lambda args: {"code": {"Enter": "RETURN"}[args["key"]]},
-            }
-        )
-        desktop = Desktop(http)
-        env = AsyncMock()
-        env.exec.return_value = shot(200, 100)
-        await desktop.run("screenshot", {}, env, 9)
-        self.assertEqual(desktop.frame, Frame(1, 200, 100))
-        first = shlex.split(env.exec.await_args.args[0])
-        self.assertIn("/app/.gui_token", first[3])
-        self.assertEqual(first[4:], [str(MAX_SCREEN_BYTES)])
-        for name, args, expected in (
-            ("click", {"frame_id": 1, "x": 5, "y": 6}, {"col": 5, "row": 6}),
-            ("type_text", {"text": "Nhà cung cấp"}, {"literal": "Nhà cung cấp"}),
-            ("press_key", {"key": "Enter"}, {"code": "RETURN"}),
-            (
-                "scroll",
-                {"frame_id": 4, "x": 1, "y": 2, "direction": "up", "steps": 2},
-                {"delta": -2},
-            ),
-        ):
-            image = await desktop.run(name, args, env, 9)
-            self.assertEqual(image, png(200, 100))
-            command = shlex.split(env.exec.await_args.args[0])
-            self.assertEqual(json.loads(command[5]), expected)
-        self.assertEqual(desktop.frame.frame_id, 5)
-        result = await desktop.run("press_key", {"key": "Tab"}, env, 9)
-        self.assertIn("Unsupported conversion", result)
-        self.assertEqual(env.exec.await_count, 5)
-
-    async def test_save_report_fixed_path_validation_and_stderr_redaction(self):
-        desktop = Desktop(HttpDesktop(), report=True)
-        self.assertIn("save_report", desktop.actions)
-        self.assertEqual(
-            [tool["function"]["name"] for tool in desktop.definitions()],
-            ["screenshot", "click", "type_text", "press_key", "scroll", "save_report"],
-        )
-        env = AsyncMock()
-        report = {"ok": True, "label": "đầu ra"}
-        env.exec.return_value = ExecResult(return_code=0, stdout="", stderr="Bearer PRIVATE-STDERR")
-        result = await desktop.run("save_report", {"report": report}, env, 7)
-        self.assertEqual(result, "Report saved and read back.")
-        self.assertNotIn("PRIVATE", result)
-        args = shlex.split(env.exec.await_args.args[0])
-        self.assertEqual(args[:3], ["python3", "-I", "-c"])
-        self.assertIn("pathlib.Path('/app/output/answer.json')", args[3])
-        self.assertEqual(json.loads(args[4]), report)
-        self.assertIn("đầu ra", args[4])
-        self.assertEqual(env.exec.await_args.kwargs, {"timeout_sec": 7})
-
+class ReportTest(IsolatedAsyncioTestCase):
+    async def test_only_a_confirmed_write_changes_the_status(self):
+        desktop, env = Desktop("http", report=True), AsyncMock()
+        report = {"da_duyet": ["PC-1"], "ghi_chu": "đầu ra"}
+        env.exec.return_value = ExecResult(return_code=1, stderr="Bearer PRIVATE")
+        self.assertEqual(await desktop.run("save_report", {"report": report}, env, 7), "Report write failed.")
+        self.assertEqual(desktop.report_status, "")
+        env.exec.return_value = ExecResult(return_code=0)
+        self.assertIn("read back", await desktop.run("save_report", {"report": report}, env, 7))
+        self.assertEqual(json.loads(desktop.report_status), report)
+        command = shlex.split(env.exec.await_args.args[0])
+        self.assertEqual(command[:3], ["python3", "-I", "-c"])
+        self.assertEqual(json.loads(command[4]), report)
         env.exec.reset_mock()
-        env.exec.return_value = ExecResult(return_code=1, stdout="", stderr="Bearer PRIVATE-STDERR")
-        result = await desktop.run("save_report", {"report": report}, env, 7)
-        self.assertEqual(result, "Report write failed.")
-        self.assertNotIn("PRIVATE", result)
+        for value in ([], "text", {"blob": "x" * 65537}):
+            await desktop.run("save_report", {"report": value}, env, 7)
+        env.exec.assert_not_awaited()
 
-        env.exec.reset_mock()
-        env.exec.side_effect = TimeoutError("Bearer PRIVATE-STDERR")
-        result = await desktop.run("save_report", {"report": report}, env, 7)
-        self.assertEqual(result, "Report could not be confirmed.")
-        self.assertNotIn("PRIVATE", result)
-
-        env.exec.reset_mock()
-        env.exec.side_effect = None
-        env.exec.return_value = ExecResult(return_code=0, stdout="")
-        for args_value, expected in [
-            ({"report": []}, "Expected one report object."),
-            ({"report": report, "path": "/tmp/x"}, "Expected one report object."),
-            ({"report": {"blob": "x" * 65537}}, "Report exceeds 64 KiB."),
-        ]:
-            with self.subTest(args=args_value):
-                result = await desktop.run("save_report", args_value, env, 7)
-                self.assertEqual(result, expected)
-                self.assertEqual(env.exec.await_count, 0)
-
-    async def test_http_failure_hides_mock_stderr(self):
-        desktop = Desktop(HttpDesktop())
-        env = AsyncMock()
-        env.exec.return_value = ExecResult(
-            return_code=1, stdout="PRIVATE-STDOUT", stderr="Bearer PRIVATE-STDERR"
-        )
-        result = await desktop.run("screenshot", {}, env, 5)
-        self.assertEqual(result, "Screenshot unavailable. Check the desktop before continuing.")
-        self.assertNotIn("PRIVATE", result)
-        self.assertIsNone(desktop.frame)
+    async def test_unknown_when_no_report_was_requested(self):
+        desktop = Desktop("http")
+        self.assertIsNone(desktop.report_status)
+        self.assertIn("Unsupported", await desktop.run("save_report", {"report": {}}, AsyncMock(), 5))
 
 
 class DesktopForTest(TestCase):
-    def test_markers_routing_and_report_flag(self):
-        desktop = desktop_for("Open the app with DISPLAY=:99 and type.")
-        self.assertIsInstance(desktop.backend, X11)
-        self.assertEqual(
-            desktop.actions, ("screenshot", "click", "type_text", "press_key", "scroll")
-        )
-        self.assertNotIn("save_report", desktop.actions)
-        for instruction in [
-            "Use DISPLAY=:990 instead.",
-            "Use DISPLAY=:99.5 instead.",
-            "Use MY_DISPLAY=:99 instead.",
-        ]:
-            with self.subTest(instruction=instruction):
-                self.assertIsNone(desktop_for(instruction))
-
-        base = "Open http://gui.local:8000/ with /app/.gui_token."
-        desktop = desktop_for(base)
-        self.assertIsInstance(desktop.backend, HttpDesktop)
-        self.assertEqual(
-            desktop.actions, ("screenshot", "click", "type_text", "press_key", "scroll")
-        )
-        self.assertNotIn("save_report", desktop.actions)
-        desktop = desktop_for(base + " Save `/app/output/answer.json`.")
-        self.assertIn("save_report", desktop.actions)
-        self.assertIsInstance(
-            desktop_for("Use `http://gui.local:8000` with `/app/.gui_token`.").backend, HttpDesktop
-        )
-
-        for instruction in [
-            "Open http://gui.local:8000/ without token.",
-            "Token is /app/.gui_token but no desktop URL.",
-            "Open http://gui.local:8000.evil/ with /app/.gui_token.",
-        ]:
-            with self.subTest(instruction=instruction):
-                self.assertIsNone(desktop_for(instruction))
+    def test_instruction_selects_the_desktop(self):
+        self.assertEqual(desktop_for("Open the app with DISPLAY=:99 and type.").kind, "x11")
+        for text in ("Use DISPLAY=:990.", "Use DISPLAY=:99.5.", "Use MY_DISPLAY=:99.", "Token /app/.gui_token only."):
+            with self.subTest(text=text):
+                self.assertIsNone(desktop_for(text))
+        web = "Open `http://gui.local:8000` with `/app/.gui_token`."
+        self.assertEqual(desktop_for(web).kind, "http")
+        self.assertNotIn("save_report", desktop_for(web).tools)
+        self.assertIn("save_report", desktop_for(web + " Save `/app/output/answer.json`.").tools)
+        self.assertIsNone(desktop_for("Open http://gui.local:8000.evil/ with /app/.gui_token."))
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
-            desktop_for("Use DISPLAY=:99 with http://gui.local:8000/ and /app/.gui_token.")
+            desktop_for(web + " DISPLAY=:99")

@@ -1,7 +1,9 @@
 """Build a smaller view of the history without editing the original observations."""
 
+import base64
 import json
 import re
+import struct
 from copy import deepcopy
 
 from .outputs import checkpoint_note, output_note, post_write_note
@@ -15,37 +17,58 @@ OLD_TEXT_LIMIT = 500
 EXTENDED_HISTORY_CHARS = 20_000
 OLD_CODE_LIMIT = 1200
 MAX_REQUEST_IMAGES = 12
+# A desktop request keeps as many pictures as fit into this many tokens.
+PICTURE_TOKENS = 10_000
+DOCUMENT_TOKENS = 5_000  # The part for documents such as the rules, which are opened early.
+DOCUMENT_LABEL = "Document that"
 _IMAGE_LABEL = re.compile(r"\[image: (.*?)(?: page (\d+))?\]")
 
 
-def browser_images(history: list[dict]) -> set[int]:
-    """Keep the latest transition and the document views before closing a tab."""
-    selected = set()
-    pinned = False
-    for index in range(len(history) - 1, 2, -2):
-        if not isinstance(history[index]["content"], list):
-            continue
-        if len(selected) < 2:
-            selected.add(index)
-        if not pinned and index + 2 < len(history):
-            call = history[index + 1]["tool_calls"][0].get("function", {})
-            if (
-                call.get("name") == "press_key"
-                and json.loads(call["arguments"]).get("key") == "Ctrl+W"
-                and isinstance(history[index + 2]["content"], list)
-            ):
-                selected.add(index)
-                # The top of a document often contains conditions or thresholds
-                # that scroll out of view before its last section is read.
-                start = index
-                while start > 3:
-                    action = history[start - 1]["tool_calls"][0].get("function", {})
-                    if action.get("name") != "scroll" or not isinstance(history[start - 2]["content"], list):
-                        break
-                    start -= 2
-                selected.add(start)
-                pinned = True
-    return selected
+def picture_tokens(part: dict) -> int:
+    """VNPT API v1.2: about one token per 1,024 pixels."""
+    head = base64.b64decode(part["image_url"]["url"].split(",", 1)[1][:32])
+    if not head.startswith(b"\x89PNG"):
+        return 1500
+    width, height = struct.unpack(">II", head[16:24])
+    return width * height // 1024 + 1
+
+
+def kept_pictures(history: list[dict]) -> set[tuple[int, int]]:
+    """Places of the pictures to send: the latest result, then documents, then the newest ones."""
+    places = []
+    for i, message in enumerate(history):
+        if isinstance(message.get("content"), list):
+            label = ""
+            for j, part in enumerate(message["content"]):
+                if part["type"] == "image_url":
+                    places.append((i, j, picture_tokens(part), DOCUMENT_LABEL in label))
+                label = part.get("text", "")
+    if not places:
+        return set()
+    last = places[-1][0]
+    kept = {(i, j): size for i, j, size, _ in places if i == last}
+    room = DOCUMENT_TOKENS
+    for i, j, size, document in places:
+        if document and (i, j) not in kept and size <= room:
+            kept[i, j] = size
+            room -= size
+    room = PICTURE_TOKENS - sum(kept.values())
+    for i, j, size, _ in reversed(places):
+        if (i, j) not in kept:
+            room -= size
+            if room < 0:
+                break
+            kept[i, j] = size
+    return set(kept)
+
+
+def without_old_pictures(message: dict, index: int, kept: set[tuple[int, int]]) -> dict:
+    parts = [
+        part if part["type"] != "image_url" or (index, j) in kept
+        else {"type": "text", "text": "[older picture removed; use your notes]"}
+        for j, part in enumerate(message["content"])
+    ]
+    return {**message, "content": parts}
 
 
 def _text_size(message: dict) -> int:
@@ -198,9 +221,8 @@ def request_messages(
     *,
     planning: bool = False,
     desktop: bool = False,
-    browser: bool = False,
     report_status: str | None = None,
-    form_views: tuple[int, ...] = (),
+    pressed: str = "",
     checkpoint: bool = False,
     output_statuses: list[dict[str, str]] | None = None,
     structural_issues: list[str] | None = None,
@@ -221,13 +243,9 @@ def request_messages(
     latest_plan = None
     seen_image = False
     images_sent = 0
-    retained = browser_images(history) if browser else None
-    if retained is not None:
-        if turns_left == 1 and form_views:
-            # The final report is about changes made in this session. A later
-            # search result can include unrelated records in the same state.
-            retained.clear()
-        retained.update(form_views[-2:])
+    pictures = kept_pictures(history) if desktop else None
+    if desktop and isinstance(history[1]["content"], list):
+        messages[1] = without_old_pictures(history[1], 1, pictures)
     image_start = len(history) - 2 * RECENT_PAIRS
     recent_start = extended_start(history) if extended else image_start
     for i in range(len(history) - 1, 1, -1):
@@ -254,9 +272,8 @@ def request_messages(
         content = message["content"]
         if isinstance(content, list):
             count = sum(part.get("type") == "image_url" for part in content)
-            if retained is not None:
-                if i not in retained:
-                    messages[i] = {**message, "content": "Older image omitted. Reopen if needed."}
+            if pictures is not None:
+                messages[i] = without_old_pictures(message, i, pictures)
             elif seen_image and (i < image_start or images_sent + count > MAX_REQUEST_IMAGES):
                 messages[i] = {**message, "content": omitted_images(content, history[i - 1])}
             else:
@@ -321,47 +338,27 @@ def request_messages(
     used = (len(history) - 2) // 2
     if desktop:
         note = ""
-        if browser and report_status is not None and (used >= 8 or turns_left <= 4):
+        if report_status is not None and (used >= 8 or turns_left <= 4):
             if report_status:
-                saved = report_status if len(report_status) <= 800 else "(xem lần save_report thành công)"
+                saved = report_status if len(report_status) <= 1500 else "(see your last save_report)"
                 note = (
-                    f"Báo cáo đã lưu lần gần nhất: {saved}. Nếu có kết quả mới, gọi lại "
-                    "save_report với toàn bộ kết quả. Nếu đã đủ và khớp, gọi finish."
+                    f"Saved report: {saved}. If a result is missing or wrong, call save_report again with "
+                    "the whole report. Finish when every record in scope is done and reported."
                 )
             else:
                 note = (
-                    "Chưa ghi answer.json. Khi thấy thông báo thành công, gọi save_report ngay "
-                    "với các kết quả đã xác minh. Không đoán. Nếu còn mục khác, cập nhật sau."
+                    "answer.json is not written yet. Call save_report as soon as the results are verified."
                 )
                 if turns_left <= 3:
-                    note += " Sắp hết lượt. Ưu tiên ghi báo cáo ngay, không duyệt lại danh sách."
+                    note += " Few calls are left: save the verified results now."
         elif turns_left <= 4:
-            note = "Verify saved changes on screen and any requested report. Do not repeat actions."
+            note = "Few calls are left. Save the results, check them on the screen, then finish."
     elif post_write_check is not None:
         note = post_write_note(post_write_check)
     elif checkpoint:
         note = checkpoint_note(output_statuses, structural_issues, used, turns_left)
     else:
         note = output_note(missing, used, turns_left) or progress_note(used, turns_left)
-    if browser and form_views and report_status is not None:
-        note += (
-            " Đối chiếu mã, giá trị và trạng thái trên từng ảnh sau khi nút biến mất. "
-            "Chỉ tính các mục chính bạn đã xử lý. Không lấy số ở dòng khác."
-        )
-        if turns_left == 1:
-            note += (
-                " Lượt cuối chỉ còn save_report và finish. Hãy ghi báo cáo theo đúng mẫu "
-                "từ kết quả đã xác minh trong phiên này. Chỉ ghi các mục đã bấm lưu/xác nhận "
-                "thành công và thấy trạng thái mới; không ghi mục mới mở xem hoặc chưa kịp lưu. "
-                "Loại các mục đã xử lý từ trước, kể cả khi cùng nhóm. Nếu không đủ dữ kiện, "
-                "dùng finish nêu rõ phần còn thiếu."
-            )
-        elif form_views[-1] == len(history) - 1:
-            note = (
-                "Kiểm tra ảnh vừa nhận. Nếu thấy trạng thái mới đã lưu, gọi save_report ngay "
-                "theo mẫu đề bài, cộng dồn với báo cáo đã lưu trong phiên này. Nếu chưa rõ "
-                "hoặc đây không phải kết quả thay đổi, gọi screenshot để tiếp tục. " + note
-            )
     if planning:
         checklist = f"Your prior plan (unverified): {latest_plan}. " if latest_plan else ""
         guidance = (
@@ -371,6 +368,14 @@ def request_messages(
             if delivery_planning
             else "Update plan from this result. Check pending items before finish. "
         )
+        if desktop:
+            checklist = f"Your notes so far: {latest_plan}\n" if latest_plan else ""
+            if pressed:
+                checklist += (
+                    f"Log of the harness, every button you pressed so far:\n{pressed}\n"
+                    "Do not change these records again unless the screen shows that a change was not saved.\n"
+                )
+            guidance = "Give these notes again in plan, corrected and completed from this result. "
         note = (checklist + guidance + note).strip()
     if python_names:
         available = ", ".join(python_names)

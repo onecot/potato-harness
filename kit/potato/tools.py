@@ -18,7 +18,7 @@ from harbor.models.trajectories import (
 )
 from openai.types.chat import ChatCompletion
 
-from .desktop import ACTIONS, Desktop
+from .desktop import Desktop, Reply
 from .documents import MAX_PATHS, READ_DOCUMENTS, DocumentReader
 from .python_session import PythonSession
 from .web import (
@@ -182,6 +182,14 @@ FINISH = {
 }
 TOOLS = [RUN_SHELL, RUN_PYTHON, VIEW_IMAGE, READ_PDF, FINISH]
 PLAN_LIMIT = 400
+PLAN = "Short checklist before this action: verified, pending, conditions."
+# Older pictures leave the request, so the facts read from them have to be written down.
+DESKTOP_PLAN_LIMIT = 3000
+DESKTOP_PLAN = (
+    "Your notes, complete each time, because older pictures disappear: the conditions of the rules "
+    "with limits, codes and priority; all records in scope; for each record the facts read, the "
+    "decision and whether its saved status was seen."
+)
 
 
 def tool_definitions(
@@ -199,13 +207,13 @@ def tool_definitions(
 ) -> list[dict]:
     """Request a checklist alongside the action without spending a separate turn."""
     copy_enabled = file_copy and bool(output_paths) and desktop is None
-    documents = documents and desktop is None
+    documents = documents and (desktop is None or desktop.local_files)
     if not planning and not desktop and not web and pdf_render and not copy_enabled and not documents:
         return TOOLS
     tools = TOOLS
     if desktop:
         # Keep the HTTP bearer file out of reach of general-purpose execution tools.
-        local = [] if desktop.backend.name == "http" else TOOLS[:-1]
+        local = TOOLS[:-1] if desktop.local_files else []
         tools = [*desktop.definitions(), *local, FINISH]
     elif web:
         forms = [WEB_SUBMIT_JSON if web_python else WEB_SUBMIT] if web_forms else []
@@ -236,16 +244,16 @@ def tool_definitions(
             params = function["parameters"]
             params["properties"]["plan"] = {
                 "type": "string",
-                "description": "Short checklist before this action: verified, pending, conditions.",
+                "description": DESKTOP_PLAN if desktop else PLAN,
                 "minLength": 1,
-                "maxLength": PLAN_LIMIT,
+                "maxLength": DESKTOP_PLAN_LIMIT if desktop else PLAN_LIMIT,
             }
             params.setdefault("required", []).append("plan")
     return tools
 
 
 class ToolArgumentsError(ValueError):
-    """A valid tool call whose JSON object does not match its argument schema."""
+    """A complete tool call that names no available tool or does not match its schema."""
 
     def __init__(self, call: ToolCall):
         super().__init__("Invalid tool arguments")
@@ -270,26 +278,28 @@ def parse_call(
     args = json.loads(call.function.arguments)
     if not isinstance(args, dict):
         raise TypeError("Expected an object of tool arguments")
+    if desktop and name == "finish":
+        args.pop("plan", None)
     tool_call = ToolCall(tool_call_id=call.id, function_name=name, arguments=args)
-    if "plan" in args and (planning or name != "screenshot"):
+    if desktop and desktop.accepts(name):
+        # Desktop.run checks the arguments and the live screen, and returns recoverable errors.
+        return tool_call
+    if "plan" in args:
         plan = args["plan"]
         if (
             not planning
             or name == "finish"
             or not isinstance(plan, str)
             or not plan.strip()
-            or len(plan) > PLAN_LIMIT
+            or len(plan) > (DESKTOP_PLAN_LIMIT if desktop else PLAN_LIMIT)
             or "\x00" in plan
         ):
             raise ToolArgumentsError(tool_call)
-    if desktop and (name in ACTIONS or name in desktop.actions):
-        # Desktop.run checks the live frame and returns recoverable errors.
-        return ToolCall(tool_call_id=call.id, function_name=name, arguments=args)
-    if desktop and desktop.backend.name == "http" and name != "finish":
-        raise ValueError("Only desktop tools are available for this task")
+    if desktop and not desktop.local_files and name != "finish":
+        raise ToolArgumentsError(tool_call)
     copy_enabled = file_copy and bool(output_paths) and desktop is None
     if name == "copy_files" and not copy_enabled:
-        raise ValueError("copy_files is unavailable for this task")
+        raise ToolArgumentsError(tool_call)
     if name in ("run_shell", "run_python", "view_image", "read_pdf", "copy_files") or (
         name == "web_get" and web and desktop is None
     ):
@@ -350,7 +360,7 @@ def parse_call(
                     raise ToolArgumentsError(tool_call)
             elif not isinstance(value, str) or not value.strip() or "\x00" in value:
                 raise ToolArgumentsError(tool_call)
-    elif name == "read_documents" and documents and desktop is None:
+    elif name == "read_documents" and documents:
         allowed = {"paths"} | ({"plan"} if planning else set())
         paths = args.get("paths")
         if (
@@ -384,7 +394,7 @@ def parse_call(
         if set(args) - {"reason"} or not isinstance(args.get("reason", ""), str):
             raise ToolArgumentsError(tool_call)
     else:
-        raise ValueError("Unknown tool")
+        raise ToolArgumentsError(tool_call)
     return tool_call
 
 
@@ -952,16 +962,15 @@ async def execute_tool(
     output_limit: int = OUTPUT_CHARS,
 ) -> tuple[str | list[dict], ObservationResult]:
     """Return the API payload and its matching ATIF observation."""
-    if desktop and (call.function_name in ACTIONS or call.function_name in desktop.actions):
+    if desktop and desktop.accepts(call.function_name):
         args = {k: v for k, v in call.arguments.items() if k != "plan"}
         result = await desktop.run(call.function_name, args, environment, timeout_sec)
-        if isinstance(result, bytes):
-            return image_feedback(
-                result, logs_dir, step_id, call.tool_call_id, desktop.caption()
+        if isinstance(result, Reply) and result.pictures:
+            return images_feedback(
+                result.pictures, result.note, logs_dir, step_id, call.tool_call_id
             )
-        return result, ObservationResult(source_call_id=call.tool_call_id, content=result)
-    if desktop and call.function_name in ("run_shell", "run_python"):
-        desktop.invalidate()
+        text = result.note if isinstance(result, Reply) else result
+        return text, ObservationResult(source_call_id=call.tool_call_id, content=text)
     if call.function_name == "run_python":
         result = await python.run(call.arguments["code"], timeout_sec)
         feedback = execution_feedback(result, limit=output_limit)
@@ -1021,7 +1030,7 @@ async def execute_tool(
         if advice and "error" not in payload:
             payload["next"] = advice
         feedback = json.dumps(payload, ensure_ascii=False)
-    elif call.function_name == "read_documents" and reader is not None and desktop is None:
+    elif call.function_name == "read_documents" and reader is not None:
         payload = await reader.read(call.arguments["paths"], environment)
         feedback = json.dumps(payload, ensure_ascii=False)
     elif (

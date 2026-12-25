@@ -9,11 +9,13 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import ANY, AsyncMock, patch
 
 import httpx
+import numpy as np
+from fake_browser import FakeBrowser, FakePage, Item, still
 from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories import Trajectory
 from harbor.utils.trajectory_utils import compute_model_usage
-from openai import APIConnectionError, APITimeoutError, RateLimitError
+from openai import APIConnectionError, APITimeoutError, InternalServerError, RateLimitError
 from openai.types.chat import ChatCompletion
 from potato.agent import (
     DELIVERY_PLAN_PROMPT,
@@ -48,6 +50,24 @@ def reply(*calls, response_id="response-1"):
             "usage": {"prompt_tokens": 42, "completion_tokens": 8, "total_tokens": 50},
         }
     )
+
+
+WEB_DESKTOP = "http://gui.local:8000/ /app/.gui_token /app/output/answer.json"
+
+
+def vouchers() -> FakeBrowser:
+    """A list with one voucher that can be approved."""
+    return FakeBrowser(
+        {
+            "start": FakePage([Item("text", 60, 20, "Vouchers"), Item("link", 60, 100, "PC-4401", "record")]),
+            "record": FakePage([Item("text", 60, 20, "Voucher PC-4401"), Item("button", 60, 200, "Approve", "saved")]),
+            "saved": FakePage([Item("text", 60, 60, "The voucher was saved"), Item("link", 60, 100, "All", "start")]),
+        }
+    )
+
+
+def click(label: str, call_id: str, **more) -> dict:
+    return tool(json.dumps({"steps": [{"action": "click", "label": label}], **more}), "act", call_id)
 
 
 def tool(arguments, name="run_shell", call_id="call-1"):
@@ -203,74 +223,55 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertNotIn("not-a-real-key", data)
         return Trajectory.model_validate_json(data)
 
-    async def test_desktop_target_click_and_no_progress_are_auditable(self):
-        import cv2
-        import numpy as np
+    def use_desktop(self, run_program):
+        self.enterContext(patch("potato.desktop.run_program", run_program))
 
-        image = np.full((150, 400, 3), 230, np.uint8)
-        cv2.rectangle(image, (90, 50), (185, 82), (25, 75, 230), -1)
-        raw = cv2.imencode(".png", image)[1].tobytes()
-        self.env.exec.return_value = ExecResult(return_code=0, stdout=base64.b64encode(raw).decode())
+    async def test_desktop_work_is_auditable_from_the_first_look_to_the_report(self):
+        browser = vouchers()
+        self.use_desktop(browser.run_program)
+        self.env.exec.return_value = ExecResult(return_code=0)
         self.create.side_effect = [
-            reply(tool("{}", "screenshot", "shot")),
-            reply(tool('{"frame_id":1,"target_id":1}', "click_target", "first")),
-            reply(tool('{"frame_id":2,"target_id":1}', "click_target", "second")),
-            reply(tool("{}", "finish", "end")),
+            reply(click("PC-4401", "open")),
+            reply(click("Approve", "approve")),
+            reply(tool('{"report":{"approved":["PC-4401"]}}', "save_report", "report")),
+            reply(tool("{}", "finish", "done")),
         ]
-        await self.agent.run("Use DISPLAY=:99", self.env, self.context)
-        trace = self.read_trace()
-        self.assertEqual(trace.agent.extra["desktop_vision"], "targets")
-        screen = trace.steps[2].extra["screen"]
-        self.assertEqual(screen["frame_id"], 1)
-        x, y = screen["targets"][0]["center"]
-        self.assertTrue(90 < x < 185 and 50 < y < 82)
-        self.assertIn(f"mousemove {x} {y}", self.env.exec.await_args_list[1].args[0])
-        self.assertEqual(trace.steps[4].extra["screen"]["no_progress_streak"], 2)
-        self.assertIn("without clear progress", trace.steps[4].observation.results[0].content[1].text)
-        self.assertEqual(trace.extra["stop_reason"], "finish")
-
-    async def test_http_report_last_call_retains_the_form_result(self):
-        import cv2
-        import numpy as np
-
-        def screen(image):
-            data = cv2.imencode(".png", image)[1].tobytes()
-            return ExecResult(return_code=0, stdout=base64.b64encode(data).decode())
-
-        page = np.full((150, 400, 3), 230, np.uint8)
-        form = page.copy()
-        cv2.rectangle(form, (90, 50), (185, 82), (25, 75, 230), -1)
-        self.agent.options.max_turns = 6
-        self.env.exec.side_effect = [
-            screen(form), screen(page), screen(form), screen(form), ExecResult(return_code=0)
-        ]
-        self.create.side_effect = [
-            reply(tool("{}", "screenshot", "start")),
-            reply(tool('{"frame_id":1,"target_id":1}', "click_target", "submit")),
-            reply(tool('{"frame_id":2,"x":100,"y":62}', "click", "invalid")),
-            reply(tool("{}", "screenshot", "next")),
-            reply(tool("{}", "screenshot", "later")),
-            reply(tool('{"report":{"count":1}}', "save_report", "report")),
-        ]
-        await self.agent.run(
-            "http://gui.local:8000/ /app/.gui_token /app/output/answer.json", self.env, self.context
-        )
-        last = self.create.await_args.kwargs
-        check = self.create.await_args_list[2].kwargs
+        await self.agent.run(WEB_DESKTOP, self.env, self.context)
+        self.assertEqual(browser.log, [("open", "record"), ("open", "saved")])
+        first = self.create.await_args_list[0].kwargs
         self.assertEqual(
-            {t["function"]["name"] for t in check["tools"]}, {"save_report", "screenshot"}
+            {t["function"]["name"] for t in first["tools"]}, {"look", "read_records", "act", "save_report", "finish"}
         )
-        self.assertIn("screenshot", check["messages"][-1]["content"][-1]["text"])
-        self.assertEqual(self.read_trace().steps[4].extra["unavailable_tool"], "click")
-        self.assertEqual(self.env.exec.await_count, 5)
-        self.assertIn(
-            "click", {t["function"]["name"] for t in self.create.await_args_list[3].kwargs["tools"]}
-        )
-        self.assertEqual({t["function"]["name"] for t in last["tools"]}, {"save_report", "finish"})
-        self.assertIsInstance(last["messages"][5]["content"], list)
-        self.assertIsInstance(last["messages"][7]["content"], str)
-        self.assertTrue(self.read_trace().steps[3].extra["form_view"])
-        self.assertIn("read back", self.read_trace().steps[-1].observation.results[0].content)
+        self.assertIn("image_url", [part["type"] for part in first["messages"][1]["content"]])
+        trace = self.read_trace()
+        self.assertEqual([s.source for s in trace.steps], ["system", "user", "user", "agent", "agent", "agent", "agent"])
+        self.assertEqual(trace.steps[2].extra, {"harness_context": True})
+        self.assertIn("tool_sec", trace.steps[3].extra)
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+        self.env.exec.assert_awaited_once()  # Only the report is written outside the screen.
+
+    @patch.dict("os.environ", VNPTAI_MODELS="x/v-flash,x/v-pro")
+    async def test_desktop_model_is_used_for_desktop_tasks_only(self):
+        self.agent.options = Potato.parse_options({"desktop_model": "x/v-pro", "verify": False})
+        self.use_desktop(vouchers().run_program)
+        self.create.return_value = reply(tool("{}", "finish"))
+        await self.agent.run(WEB_DESKTOP, self.env, self.context)
+        self.assertEqual(self.create.await_args.kwargs["model"], "x/v-pro")
+        await self.agent.run("Inspect", self.env, self.context)
+        self.assertNotEqual(self.create.await_args.kwargs["model"], "x/v-pro")
+
+    async def test_pressed_buttons_are_listed_beside_the_notes(self):
+        self.use_desktop(vouchers().run_program)
+        self.agent.options = Potato.parse_options({"planning": True, "verify": False})
+        self.create.side_effect = [
+            reply(click("PC-4401", "open", plan="PC-4401 fits the rules")),
+            reply(click("Approve", "approve", plan="PC-4401 approved")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        await self.agent.run(WEB_DESKTOP, self.env, self.context)
+        note = self.create.await_args.kwargs["messages"][-1]["content"][-1]["text"]
+        self.assertIn('1) PC-4401: click "Approve"', note)
+        self.assertIn("Your notes so far: PC-4401 approved", note)
 
     async def test_finish_gate_blocks_missing_outputs_and_caps_retries(self):
         self.agent.options = Potato.parse_options({"post_write_verify": False})
@@ -305,42 +306,27 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.read_trace().extra["stop_reason"], "finish")
 
     async def test_http_finish_without_required_report_is_recorded_as_incomplete(self):
+        self.use_desktop(vouchers().run_program)
         self.create.return_value = reply(tool("{}", "finish"))
-        await self.agent.run(
-            "http://gui.local:8000/ /app/.gui_token /app/output/answer.json", self.env, self.context
-        )
+        await self.agent.run(WEB_DESKTOP, self.env, self.context)
         self.assertEqual(self.read_trace().extra["stop_reason"], "missing_report")
         self.env.exec.assert_not_awaited()
 
-    async def test_desktop_warns_then_stops_after_three_identical_errors(self):
+    async def test_repeated_desktop_errors_bring_a_hint_and_never_end_the_trial(self):
+        image = np.full((800, 1280, 3), 217, np.uint8)
+        image[100:104, 100:900] = 0
+        self.use_desktop(still(image))
+        self.agent.options = Potato.parse_options({"verify": False, "prefetch": False})
+        wrong = '{"steps":[{"action":"click","mark":7}]}'
         self.create.side_effect = [
-            reply(tool('{"frame_id":"echo"}', "screenshot", f"shot-{i}")) for i in range(3)
+            *(reply(tool(wrong, "act", f"try-{n}")) for n in range(4)), reply(tool("{}", "finish", "done"))
         ]
-        self.env.exec.return_value = ExecResult(return_code=1, stdout="")
         await self.agent.run("Use DISPLAY=:99", self.env, self.context)
-        self.assertEqual(self.create.await_count, 3)
-        self.assertIn("Same error twice", self.create.await_args.kwargs["messages"][-1]["content"])
         trace = self.read_trace()
-        self.assertEqual(trace.extra["stop_reason"], "repeated_desktop_error")
-        self.assertEqual(trace.steps[-1].extra["consecutive_desktop_errors"], 3)
-        self.assertNotIn("Same error twice", trace.steps[-2].observation.results[0].content)
-
-    async def test_numbered_tool_only_available_in_targets_mode(self):
-        for mode in ("off", "feedback", "targets"):
-            with self.subTest(mode=mode):
-                self.agent.options.desktop_vision = mode
-                self.create.return_value = reply(tool("{}", "finish"))
-                await self.agent.run(
-                    "Open http://gui.local:8000/ with /app/.gui_token",
-                    self.env,
-                    self.context,
-                )
-                request = self.create.await_args.kwargs
-                tools = {item["function"]["name"] for item in request["tools"]}
-                self.assertEqual("click_target" in tools, mode == "targets")
-                self.assertIn("click", tools)
-                self.assertFalse(tools.intersection({"run_shell", "run_python", "read_pdf"}))
-                self.assertEqual(self.read_trace().agent.extra["desktop_vision"], mode)
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+        contents = [str(step.observation.results[0].content) for step in trace.steps if step.observation]
+        self.assertNotIn("The same error again", contents[0])
+        self.assertTrue(all("The same error again" in content for content in contents[1:4]))
 
     async def test_web_get_is_dispatched_in_the_task_container(self):
         url = "http://shop.local:8080/orders"
@@ -1210,7 +1196,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertIn("[truncated]", output)
         self.assertTrue(output.endswith("end"))
 
-    @patch("potato.agent.monotonic", side_effect=[0, 560, 571])
+    @patch("potato.agent.monotonic", side_effect=[0, 560, 571, 571])
     async def test_budget_expires_before_shell(self, clock):
         self.create.return_value = reply(tool('{"command":"pwd"}'))
         with self.assertRaises(TimeoutError):
@@ -1260,18 +1246,18 @@ class PotatoTest(IsolatedAsyncioTestCase):
 
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
     async def test_browser_second_timeout_does_not_resubmit_a_form(self, sleep):
-        image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-        self.env.exec.return_value = ExecResult(return_code=0, stdout=image)
+        browser = vouchers()
+        self.use_desktop(browser.run_program)
         error = APITimeoutError(httpx.Request("POST", "https://example.invalid"))
         self.create.side_effect = [
-            reply(tool("{}", "screenshot", "capture")),
-            reply(tool('{"key":"Enter"}', "press_key", "submit")),
+            reply(click("PC-4401", "open")),
+            reply(click("Approve", "submit")),
             error,
             error,
             reply(tool("{}", "finish", "done")),
         ]
         await self.agent.run("Use http://gui.local:8000/ with /app/.gui_token", self.env, self.context)
-        self.assertEqual(self.env.exec.await_count, 2)
+        self.assertEqual(browser.log, [("open", "record"), ("open", "saved")])
         self.assertEqual(self.create.await_count, 5)
         self.assertEqual([c.args[0] for c in sleep.await_args_list], [1, 3])
         self.assertEqual(self.read_trace().steps[-1].extra["retry_wait_sec"], 4)
@@ -1351,6 +1337,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
 
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
     async def test_browser_extra_retry_is_bounded(self, sleep):
+        self.use_desktop(vouchers().run_program)
         self.create.side_effect = APITimeoutError(httpx.Request("POST", "https://example.invalid"))
         with self.assertRaises(APITimeoutError):
             await self.agent.run("Use http://gui.local:8000/ with /app/.gui_token", self.env, self.context)
@@ -1628,10 +1615,11 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(trace.steps[3].extra["python_names"], [])
         self.assertNotIn("harness_note", trace.steps[2].observation.results[0].content)
 
-    async def test_python_cleanup_does_not_hide_gateway_errors(self):
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_python_cleanup_does_not_hide_gateway_errors(self, sleep):
         self.create.side_effect = [
             reply(tool('{"code":"x = 1"}', "run_python")),
-            APIConnectionError(request=httpx.Request("POST", "https://example.invalid")),
+            *[APIConnectionError(request=httpx.Request("POST", "https://example.invalid"))] * 3,
         ]
         self.env.exec.side_effect = [
             ExecResult(return_code=0, stdout=json.dumps([0, "", "", ["x"]])),
@@ -1747,22 +1735,37 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertIn("read_pdf", messages[3]["content"])
         self.assertIn("cookie", messages[5]["content"])
 
-    async def test_gateway_error_preserves_type(self):
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_gateway_error_preserves_type(self, sleep):
         self.create.side_effect = APIConnectionError(
             request=httpx.Request("POST", "https://example.invalid")
         )
         with self.assertRaises(APIConnectionError):
             await self.agent.run("Inspect the workspace", self.env, self.context)
+        self.assertEqual([c.args[0] for c in sleep.await_args_list], [4, 8])
+        self.assertEqual(self.create.await_count, 3)
         self.env.exec.assert_not_awaited()
         self.assertEqual(self.read_trace().extra["error_type"], "APIConnectionError")
 
-    async def test_invalid_calls_are_logged_but_never_executed(self):
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_a_short_gateway_failure_does_not_end_the_trial(self, sleep):
+        request = httpx.Request("POST", "https://example.invalid")
+        down = InternalServerError("down", response=httpx.Response(503, request=request), body=None)
+        self.create.side_effect = [down, APIConnectionError(request=request), reply(tool("{}", "finish"))]
+        await self.agent.run("Inspect", self.env, self.context)
+        trace = self.read_trace()
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+        self.assertEqual(trace.steps[-1].extra["retry_wait_sec"], 12)
+        first, *others = [c.kwargs["messages"] for c in self.create.await_args_list]
+        self.assertTrue(all(messages == first for messages in others))
+
+    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
+    async def test_invalid_calls_are_logged_but_never_executed(self, sleep):
         good = tool('{"command":"pwd"}')
         for response in (
             reply(),
             reply(good, good),
             reply(tool("bad JSON")),
-            reply(tool('{"command":"pwd"}', name="unknown")),
             reply(tool("{}", call_id="")),
         ):
             with self.subTest(response=response):
@@ -1774,6 +1777,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
 
         self.agent.options = Potato.parse_options({"max_turns": 1})
         for response in (
+            reply(tool('{"command":"pwd"}', name="unknown")),
             reply(tool('{"command":"pwd","other":true}')),
             reply(tool('{"command":42}')),
             reply(tool('{"command":" "}')),

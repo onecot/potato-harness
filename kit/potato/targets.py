@@ -1,14 +1,18 @@
-"""Lightweight visual target proposals for common desktop controls."""
+"""Finds controls on a screenshot and draws their numbers beside them."""
 
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
+PINK = (120, 0, 210)
+MAX_TARGETS = 160  # Numbered controls of one page. Links are found by their text.
+SELECTED = (132, 105, 74)  # Selected row in Tk's default theme (BGR).
+
 
 @dataclass(frozen=True)
 class Target:
-    kind: str
+    kind: str  # field, select, button, link or row
     x: int
     y: int
     w: int
@@ -18,110 +22,435 @@ class Target:
     def center(self) -> tuple[int, int]:
         return self.x + self.w // 2, self.y + self.h // 2
 
+    def contains(self, x: float, y: float) -> bool:
+        return self.x <= x < self.x + self.w and self.y <= y < self.y + self.h
 
-def _rectangles(image: np.ndarray) -> list[tuple[int, int, int, int]]:
+
+def _runs(mask: np.ndarray, shortest: int) -> np.ndarray:
+    """All horizontal runs as rows of (y, x0, x1)."""
+    padded = np.zeros((mask.shape[0], mask.shape[1] + 2), np.int8)
+    padded[:, 1:-1] = mask
+    step = np.diff(padded, axis=1)
+    y, start = np.nonzero(step == 1)
+    _, end = np.nonzero(step == -1)
+    keep = end - start >= shortest
+    return np.stack([y[keep], start[keep], end[keep]], axis=1)
+
+
+def _gap(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return cv2.absdiff(a, b).max(axis=2)
+
+
+def _lines(image: np.ndarray, shortest: int) -> np.ndarray:
+    """Horizontal lines of one color, one or two pixels thick, that stand out on both sides."""
+    along = np.zeros(image.shape[:2], bool)
+    along[:, :-1] = _gap(image[:, :-1], image[:, 1:]) <= 3
+    along[:, 1:] |= along[:, :-1]
+    line = np.zeros(image.shape[:2], bool)
+    above = _gap(image[1:-2], image[:-3]) >= 5
+    below = _gap(image[1:-2], image[2:-1])
+    second = _gap(image[1:-2], image[3:]) >= 5
+    line[1:-2] = above & ((below >= 5) | ((below <= 3) & second))
+    return _runs(line & along, shortest)
+
+
+def _side(image: np.ndarray, color: np.ndarray, columns: range, top: int, bottom: int) -> int | None:
+    """The column of a vertical border of this color between two rows."""
+    inset = min(10, (bottom - top) // 3)
+    for x in columns:
+        if 0 <= x < image.shape[1]:
+            part = image[top + inset : bottom - inset + 1, x].astype(np.int16)
+            if len(part) and np.mean(np.abs(part - color).max(axis=1) <= 14) >= 0.9:
+                return x
+    return None
+
+
+def _ink(area: np.ndarray) -> np.ndarray:
+    gray = cv2.cvtColor(area, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    return np.abs(gray - np.median(gray)) > 45
+
+
+def _control_kind(image: np.ndarray, x: int, y: int, w: int, h: int) -> str:
+    """Tell an input from a light button or a drop-down list by where its text is."""
+    drawn = _ink(image[y + 3 : y + h - 3, x + 3 : x + w - 3])
+    columns = np.flatnonzero(drawn.any(axis=0))
+    if not len(columns) or h > 60:
+        return "field"
+    # A drop-down arrow is a small wide mark near the right edge, apart from the text.
+    breaks = np.flatnonzero(np.diff(columns) > 3)
+    last = columns[breaks[-1] + 1] if len(breaks) else columns[0]
+    width = columns[-1] + 1 - last
+    rows = np.flatnonzero(drawn[:, last : columns[-1] + 1].any(axis=1))
+    if 6 <= width <= 12 and rows[-1] - rows[0] + 1 <= 8 and w - 6 - columns[-1] <= 14 and len(breaks):
+        return "select"
+    left, right = columns[0], w - 6 - 1 - columns[-1]
+    if abs(int(left) - int(right)) > 5 or left < 3 or w > 320:
+        return "field"
+    return "button" if w >= 40 or h > 22 else "badge"
+
+
+def _outlined(image: np.ndarray) -> list[Target]:
+    """Inputs, drop-down lists and light buttons: a closed border of one color."""
+    lines = _lines(image, 14)
+    if len(lines) > 6000:
+        return []
+    colors = image[lines[:, 0], (lines[:, 1] + lines[:, 2]) // 2].astype(np.int16)
+    found: list[Target] = []
+    by_ends: dict[tuple[int, int], list[int]] = {}
+    for index, (_, start, end) in enumerate(lines.tolist()):
+        by_ends.setdefault((start // 4, end // 4), []).append(index)
+    for index, (top, start, end) in enumerate(lines.tolist()):
+        if end - start > 900:
+            continue
+        near = [
+            i for a in (-1, 0, 1) for b in (-1, 0, 1)
+            for i in by_ends.get((start // 4 + a, end // 4 + b), ()) if i > index
+        ]
+        for other in sorted(near):
+            bottom, first, last = lines[other].tolist()
+            if not 13 <= bottom - top <= 330 or abs(first - start) > 2 or abs(last - end) > 2:
+                continue
+            color = colors[index]
+            if np.abs(colors[other] - color).max() > 12:
+                continue
+            left = _side(image, color, range(start + 1, start - 12, -1), top, bottom)
+            right = _side(image, color, range(end - 2, end + 11), top, bottom)
+            if left is None or right is None:
+                continue
+            # The border of a table cell goes on past its corner.
+            outside = [
+                image[rows, x].astype(np.int16)
+                for rows in (slice(max(0, top - 6), top - 1), slice(bottom + 3, bottom + 8)) for x in (left, right)
+            ]
+            if any(len(part) and np.abs(part - color).max() <= 14 for part in outside):
+                continue
+            box = left, top, right - left + 1, bottom - top + 1
+            if box[3] > 60 and np.median(image[top + 2 : bottom - 1, left + 2 : right - 1], axis=(0, 1)).min() < 250:
+                break  # A picture, not a large input.
+            found.append(Target(_control_kind(image, *box), *box))
+            break
+    # Boxes that share a side are the headings of a table.
+    return [
+        t for t in found
+        if not any(
+            t is not o and abs(t.y - o.y) <= 1 and abs(t.h - o.h) <= 2
+            and (abs(t.x + t.w - o.x) <= 2 or abs(o.x + o.w - t.x) <= 2)
+            for o in found
+        )
+    ]
+
+
+def _focused(image: np.ndarray) -> list[Target]:
+    """Inputs with the cursor: a white box inside a thick dark or colored frame."""
+    white = cv2.inRange(image, (252, 252, 252), (255, 255, 255))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(white, connectivity=4)
+    found = []
+    for x, y, w, h, area in stats[1:count].tolist():
+        if w < 24 or not 12 <= h <= 330 or w > 900 or area < 0.55 * w * h or min(x, y) < 3:
+            continue
+        if x + w + 3 > image.shape[1] or y + h + 3 > image.shape[0]:
+            continue
+        inset_x, inset_y = min(8, w // 4), min(6, h // 4)
+        across, down = slice(x + inset_x, x + w - inset_x), slice(y + inset_y, y + h - inset_y)
+        # Two pixels on each side have to belong to the frame.
+        sides = [
+            image[y - 2 : y, across], image[y + h : y + h + 2, across],
+            image[down, x - 2 : x], image[down, x + w : x + w + 2],
+        ]
+        colors = [np.median(side.reshape(-1, 3), axis=0) for side in sides]
+        if all(255 - c.min() >= 60 for c in colors) and max(np.abs(c - colors[0]).max() for c in colors) <= 40:
+            if all(np.mean(255 - side.min(axis=2) >= 50) >= 0.95 for side in sides):
+                found.append(Target(_control_kind(image, x - 2, y - 2, w + 4, h + 4), x - 2, y - 2, w + 4, h + 4))
+    return found
+
+
+def _raised(image: np.ndarray) -> list[Target]:
+    """Tk buttons and drop-down lists: light edges on one side, dark edges on the other."""
+    lines = _lines(image, 26)
+    if len(lines) > 6000:
+        return []
+    middle = (lines[:, 1] + lines[:, 2]) // 2
+    shade = image[lines[:, 0], middle].min(axis=1)
+    light = [tuple(line) for line, s in zip(lines.tolist(), shade) if s >= 250]
+    dark = [tuple(line) for line, s in zip(lines.tolist(), shade) if 100 <= s <= 150]
+    found = []
+    for upper, lower, kind in ((light, dark, "button"), (dark, light, "select")):
+        for top, start, end in upper:
+            for bottom, first, last in lower:
+                if not 18 <= bottom - top <= 48 or abs(first - start) > 3 or abs(last - end) > 3:
+                    continue
+                if end - start > 420:
+                    continue
+                core = image[top + 2 : bottom - 1, start + 2 : end - 2]
+                fill = np.median(core.reshape(-1, 3), axis=0)
+                if np.mean(np.abs(core.astype(np.int16) - fill).max(axis=2) <= 6) < 0.5:
+                    continue
+                if kind == "button" and bottom - top < 21:
+                    continue  # A column heading.
+                if kind == "select" and fill.min() >= 250:
+                    continue  # An input, found by its white area.
+                found.append(Target(kind, start, top, end - start, bottom - top + 1))
+                break
+    return found
+
+
+def _ringed(image: np.ndarray) -> list[Target]:
+    """The Tk input or drop-down list with the focus: a thin frame in the color of a selected row."""
+    ring = cv2.inRange(image, tuple(c - 4 for c in SELECTED), tuple(c + 4 for c in SELECTED))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(ring, connectivity=8)
+    found = []
+    for x, y, w, h, _ in stats[1:count].tolist():
+        if w < 40 or not 16 <= h <= 48:
+            continue
+        box = ring[y : y + h, x : x + w] > 0
+        if min(box[0].mean(), box[-1].mean(), box[:, 0].mean(), box[:, -1].mean()) < 0.95 or box.mean() > 0.8:
+            continue
+        arrow = image[y + 4 : y + h - 4, x + w - 13 : x + w - 4]  # Black on a light button.
+        found.append(Target("select" if arrow.max(axis=2).min() <= 40 else "field", x, y, w, h))
+    return found
+
+
+def _filled(image: np.ndarray) -> list[Target]:
+    """Solid colored buttons, white inputs of old toolkits and inactive tabs."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    edges = cv2.Canny(gray, 35, 115)
-    # Connect the horizontal and vertical strokes of lightly raised widget borders.
-    close = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-    contours, _ = cv2.findContours(close, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    _, w = gray.shape
-    boxes = []
-    for c in contours:
-        x, y, bw, bh = cv2.boundingRect(c)
-        if bw < 38 or bh < 16 or bw > w * 0.75 or bh > 48 or bw / max(bh, 1) < 1.5:
-            continue
-        if cv2.contourArea(c) < bw * bh * 0.85:
-            continue
-        boxes.append((x, y, bw, bh))
-    return boxes
-
-
-def detect(image: np.ndarray) -> list[Target]:
-    """Propose input fields, buttons, and blue links from a BGR screenshot."""
-    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] != 3:
-        raise ValueError("image must be a BGR color array")
-    if image.dtype != np.uint8:
-        raise ValueError("image must use uint8 pixels")
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    boxes = _rectangles(image)
-    targets: list[Target] = []
-
-    for x, y, w, h in boxes:
-        core = hsv[y + 3 : y + h - 3, x + 3 : x + w - 3]
-        value = np.median(core[:, :, 2])
-        saturation = np.median(core[:, :, 1])
-        if value >= 232 and saturation < 45:
-            # A high-contrast border separates inputs, selects and light buttons from table grids.
-            border = hsv[max(0, y - 3) : y + 3, x : x + w, 2]
-            if np.median(border.min(axis=0)) < 205:
-                kind = "button" if value < 252 and w < 150 else "field"
-                targets.append(Target(kind, x, y, w, h))
-        elif saturation >= 65 or (145 <= value < 232 and w <= 350):
-            # A nearby hyperlink can merge with a filled button's contour.
-            # Limit the hit area to columns with a solid colored background.
-            if saturation >= 65:
-                filled = np.mean(core[:, :, 1] >= 65, axis=0) > 0.55
-                columns = np.flatnonzero(filled)
-                if len(columns) >= 24 and len(columns) < 0.85 * len(filled):
-                    x += int(columns[0]) + 3
-                    w = int(columns[-1] - columns[0]) + 1
-            targets.append(Target("button", x, y, w, h))
-
-    # Isolate solid controls before joining glyphs. Otherwise a blue button
-    # next to a blue navigation link may become one target with the wrong center.
-    solid = cv2.inRange(hsv, (0, 100, 95), (179, 255, 255))
+    found = []
+    # Light widgets need the borders joined. Solid ones must not merge with a nearby link.
+    solid = cv2.inRange(hsv, (0, 100, 70), (179, 255, 255)) | cv2.inRange(hsv, (0, 0, 80), (179, 99, 140))
     solid = cv2.morphologyEx(solid, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-    filled_buttons = []
     for contour in cv2.findContours(solid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
         x, y, w, h = cv2.boundingRect(contour)
-        if 18 <= h <= 48 and h * 1.4 <= w <= 350 and cv2.contourArea(contour) > w * h * .8:
-            filled_buttons.append(Target("button", x, y, w, h))
-    targets.extend(filled_buttons)
-
-    # Join the glyphs of link text before taking the bounding box. Exclude
-    # dark navigation panels, solid blue buttons and isolated fragments.
-    blue = cv2.inRange(image, (185, 0, 0), (255, 110, 75))
-    # Browsers commonly turn visited links purple. Preserve their positions
-    # so following a link does not shift all the IDs in the list on return.
-    purple = cv2.inRange(hsv, (128, 120, 110), (150, 255, 235))
-    ink = cv2.bitwise_or(blue, purple)
-    # Smaller navigation links may consist mostly of antialiased glyphs.
-    # Use an unbroken blue underline to recover them without marking body text.
-    b, g, r = cv2.split(image)
-    pale = cv2.inRange(cv2.subtract(b, r), 85, 255) & cv2.inRange(cv2.subtract(b, g), 45, 255)
-    for button in filled_buttons:
-        ys = slice(button.y, button.y + button.h)
-        xs = slice(button.x, button.x + button.w)
-        ink[ys, xs] = 0
-        pale[ys, xs] = 0
-    lines = cv2.morphologyEx(pale, cv2.MORPH_OPEN, np.ones((1, 25), np.uint8))
-    lines = cv2.morphologyEx(lines, cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8))
-    for contour in cv2.findContours(lines, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        if not (18 <= h <= 48 and h * 1.3 <= w <= 350) or cv2.contourArea(contour) < w * h * 0.8:
+            continue
+        core = gray[y + 3 : y + h - 3, x + 3 : x + w - 3].astype(np.int16)
+        fill = np.median(core)
+        if 0.02 < np.mean(core > fill + 60) < 0.5:  # Light letters on the fill.
+            found.append(Target("button", x, y, w, h))
+    edges = cv2.morphologyEx(cv2.Canny(gray, 35, 115), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    for contour in cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
         x, y, w, h = cv2.boundingRect(contour)
-        if 1 <= h <= 3 and y > 12 and w < image.shape[1] // 2:
-            above = pale[y - 12 : y, x : x + w]
-            if 0.05 < cv2.countNonZero(above) / above.size < 0.55:
-                targets.append(Target("link", x, y - 12, w, 13))
-    runs = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((3, 7), np.uint8))
-    contours, _ = cv2.findContours(runs, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    for contour in contours:
-        x, y, w, h = cv2.boundingRect(contour)
-        # Ignore isolated icons and the sparse blue fringes of subpixel-rendered text.
-        if (
-            0 < x and x + w < image.shape[1]
-            and max(15, h * 1.8) <= w <= image.shape[1] // 2
-            and 7 <= h <= 28
-            and 0.075 <= cv2.countNonZero(ink[y : y + h, x : x + w]) / (w * h) < 0.7
-        ):
-            targets.append(Target("link", x, y, w, h))
+        if w < 38 or not 16 <= h <= 48 or w > image.shape[1] * 0.75 or w < 1.5 * h:
+            continue
+        if cv2.contourArea(contour) < w * h * 0.85:
+            continue
+        core = hsv[y + 3 : y + h - 3, x + 3 : x + w - 3]
+        value, saturation = np.median(core[:, :, 2]), np.median(core[:, :, 1])
+        if value >= 250 and saturation < 10:
+            border = hsv[max(0, y - 3) : y + 3, x : x + w, 2]
+            outside = hsv[max(0, y - 8) : max(1, y - 3), x : x + w, 2]
+            # An input of a Tk form lies on gray. A box inside a document lies on white.
+            if np.median(border.min(axis=0)) < 205 and np.median(outside) < 245:
+                found.append(Target("field", x, y, w, h))
+        elif 185 <= value <= 205 and saturation < 10 and w <= 260 and h <= 32:
+            found.append(Target("button", x, y, w, h))  # An inactive tab.
+    return found
 
-    # Canny may return both the inside and outside of a widget border.
+
+def _links(image: np.ndarray) -> list[Target]:
+    """Colored underlined text."""
+    lines = _lines(image, 5)
+    pieces: list[list] = []
+    for y, start, end in sorted(lines.tolist()):
+        color = image[y, (start + end) // 2].astype(np.int16)
+        if color.max() - color.min() < 60:
+            continue
+        # An underline has gaps at letters such as g and y. They are drawn in the same color.
+        if pieces and pieces[-1][0] == y and start - pieces[-1][2] <= 26 and np.abs(pieces[-1][3] - color).max() <= 12:
+            between = image[max(0, y - 13) : y + 4, pieces[-1][2] : start].astype(np.int16)
+            if np.mean((np.abs(between - color).max(axis=2) <= 70).any(axis=0)) >= 0.4:
+                pieces[-1][2] = end
+                continue
+        pieces.append([y, start, end, color])
+    found: list[Target] = []
+    for y, start, end, color in pieces:
+        if end - start < 7 or y < 16 or end - start > image.shape[1] // 2:
+            continue
+        text = image[y - 13 : y - 1, start:end].astype(np.int16)
+        near = np.abs(text - color).max(axis=2) <= 70
+        if not 0.04 < near.mean() < 0.6:
+            continue
+        link = Target("link", start, y - 14, end - start, 16)
+        above = next((t for t in reversed(found[-12:]) if abs(t.x - link.x) <= 3 and 0 < link.y - t.y <= 21), None)
+        if above:  # One link on two lines.
+            found.remove(above)
+            link = Target("link", link.x, above.y, max(link.w, above.w), link.y + link.h - above.y)
+        found.append(link)
+    return found
+
+
+def _rows(image: np.ndarray) -> list[Target]:
+    """Rows of a Tk list or of an open drop-down list: evenly spaced text on white."""
+    paper = cv2.inRange(image, (250, 250, 250), (255, 255, 255))
+    chosen = cv2.inRange(image, tuple(c - 6 for c in SELECTED), tuple(c + 6 for c in SELECTED))
+    paper |= chosen | cv2.inRange(image, (193, 193, 193), (197, 197, 197))
+    # Drop thin highlights of borders, then bridge the lines of text.
+    solid = cv2.morphologyEx(paper, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    closed = cv2.morphologyEx(solid, cv2.MORPH_CLOSE, np.ones((19, 1), np.uint8))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(closed, connectivity=4)
+    found = []
+    for x, y, w, h, area in stats[1:count].tolist():
+        if w < 70 or h < 30 or area < 0.85 * w * h:
+            continue
+        panel = cv2.cvtColor(image[y : y + h, x : x + w], cv2.COLOR_BGR2GRAY).astype(np.int16)
+        base = np.median(panel[:, 1 : max(2, w - 1)], axis=1, keepdims=True)
+        drawn = np.abs(panel - base) > 60
+        drawn[:, :2] = drawn[:, -2:] = False
+        lines, start = [], None
+        for row, busy in enumerate([*drawn.any(axis=1).tolist(), False]):
+            if busy and start is None:
+                start = row
+            elif not busy and start is not None:
+                lines.append((start, row))
+                start = None
+        lines = [line for line in lines if 6 <= line[1] - line[0] <= 20]
+        if len(lines) < 2:
+            continue
+        # Accents and descenders shift the middle of a line, so measure the spacing overall.
+        middles = np.array([(a + b) / 2 for a, b in lines])
+        pitch = float(np.median(np.diff(middles)))
+        if not 13 <= pitch <= 30 or lines[0][0] > pitch:
+            continue
+        # Text of a list starts at the edge. A document has a margin.
+        first = [int(np.flatnonzero(drawn[a:b].any(axis=0))[0]) for a, b in lines]
+        if np.median(first) > 12:
+            continue
+        index = np.round((middles - middles[0]) / pitch)
+        fit = np.polyfit(index, middles, 1) if len(lines) > 2 else (pitch, middles[0])
+        if np.abs(np.polyval(fit, index) - middles).max() > 4:
+            continue
+        for number in sorted(set(index.astype(int).tolist())):
+            top = round(float(np.polyval(fit, number) - fit[0] / 2))
+            found.append(Target("row", x, y + max(0, top), w, round(float(fit[0]))))
+    return found
+
+
+def _vertical(line: np.ndarray) -> list[tuple[int, int]]:
+    return [(start, end) for _, start, end in _runs(line[None], 1).tolist()]
+
+
+def _tk_options(screen: np.ndarray, control: Target) -> list[Target]:
+    """A Tk list opens right below or above its control and has a black border."""
+    black = screen.max(axis=2) <= 8
+    for x in range(max(0, control.x - 6), control.x + 7):
+        for top, bottom in _vertical(black[:, x]):
+            if bottom - top < 16 or not (
+                abs(top - control.y - control.h) <= 14 or abs(bottom - control.y) <= 14
+            ):
+                continue
+            right = next((end for start, end in _vertical(black[top]) if start <= x < end), x)
+            if right - x < 40:
+                continue
+            rows = _rows(screen[top + 1 : bottom - 1, x + 1 : right - 1])
+            if rows:
+                return [Target("row", t.x + x + 1, t.y + top + 1, t.w, t.h) for t in rows]
+            count = max(1, round((bottom - top - 2) / 18))
+            height = (bottom - top - 2) / count
+            return [
+                Target("row", x + 1, top + 1 + round(i * height), right - x - 2, round(height)) for i in range(count)
+            ]
+    return []
+
+
+def options(screen: np.ndarray, control: Target, desktop: str) -> list[Target]:
+    """Rows of the drop-down list that this control has just opened, on the full screen."""
+    if desktop == "x11":
+        return _tk_options(screen, control)
+    # Chromium draws a gray frame of one pixel right below or above the control.
+    frame = np.abs(screen.astype(np.int16) - 118).max(axis=2) <= 3
+    chosen = np.abs(screen.astype(np.int16) - (210, 103, 25)).max(axis=2) <= 4
+    low, high = control.y, control.y + control.h
+    for x in range(max(0, control.x - 5), control.x + 6):
+        for top, bottom in _vertical(frame[:, x]):
+            if bottom - top < 18 or not (abs(top - high) <= 6 or abs(bottom - low) <= 6):
+                continue
+            right = next((end for start, end in _vertical(frame[top]) if start <= x < end), x)
+            if right - x < 20:
+                continue
+            inside = [end - start for start, end in _vertical(chosen[top:bottom, x + 2]) if 14 <= end - start <= 40]
+            pitch = inside[0] if inside else 24
+            count = max(1, round((bottom - top - 2) / pitch))
+            return [Target("row", x + 1, top + 1 + i * pitch, right - x - 2, pitch) for i in range(count)]
+    return []
+
+
+def find(image: np.ndarray, desktop: str) -> list[Target]:
+    """Controls in reading order. desktop is "http" for the browser and "x11" for Tk programs."""
+    if desktop == "x11":
+        groups = [_rows(image), _ringed(image), _raised(image), _filled(image)]
+    else:
+        groups = [_outlined(image), _focused(image), [t for t in _filled(image) if t.kind == "button"], _links(image)]
     result: list[Target] = []
-    for t in sorted(targets, key=lambda t: -t.w * t.h):
-        cx, cy = t.center
-        if not any(p.x <= cx < p.x + p.w and p.y <= cy < p.y + p.h for p in result):
-            result.append(t)
-            if len(result) >= 100:
-                break
-    return sorted(result, key=lambda t: (t.y, t.x))
+    for group in groups:
+        for target in sorted(group, key=lambda t: t.w * t.h):
+            x, y = target.center
+            if any(other.contains(x, y) or target.contains(*other.center) for other in result):
+                continue
+            result.append(target)
+    # The rows of one list stay together.
+    tops = {(t.x, t.w): t.y for t in reversed(sorted(result, key=lambda t: t.y)) if t.kind == "row"}
+    order = sorted(result, key=lambda t: ((tops[t.x, t.w] if t.kind == "row" else t.y) // 8, t.x, t.y))
+    return [t for t in order if t.kind != "badge"]
+
+
+def _badge_size(number: int) -> tuple[int, int]:
+    return 8 * len(str(number)) + 6, 15
+
+
+def _blank(image: np.ndarray, x: int, y: int, w: int, h: int) -> bool:
+    if x < 0 or y < 0:
+        return False
+    patch = image[y : y + h, x : x + w]
+    return patch.shape[:2] == (h, w) and np.ptp(patch, axis=(0, 1)).max() < 40
+
+
+def _row_column(image: np.ndarray, rows: list[Target], width: int) -> int | None:
+    """An x position with free space in every row of a list, the rightmost one."""
+    x, w = rows[0].x, rows[0].w
+    free = np.ones(w, bool)
+    for row in rows:
+        gray = cv2.cvtColor(image[row.y + 2 : row.y + row.h - 1, x : x + w], cv2.COLOR_BGR2GRAY).astype(np.int16)
+        if gray.size:
+            free &= np.ptp(gray, axis=0) < 40
+    spans = [(b - a, a, b) for _, a, b in _runs(free[None], width).tolist()]
+    # Stay close to the text: skip a wide empty right part of the list.
+    return x + min((b - width - 1 if b - a < 60 else a + 4 for _, a, b in spans), key=lambda p: -p) if spans else None
+
+
+def draw(image: np.ndarray, numbered: dict[int, Target]) -> np.ndarray:
+    """A copy with a pink number beside each control. Text of the page stays readable."""
+    picture = image.copy()
+    lists: dict[tuple[int, int], list[Target]] = {}
+    for target in numbered.values():
+        if target.kind == "row":
+            lists.setdefault((target.x, target.w), []).append(target)
+    widest = max((_badge_size(n)[0] for n in numbered), default=14)
+    columns = {key: _row_column(image, rows, widest) for key, rows in lists.items()}
+    for number, target in numbered.items():
+        x, y, w, h = target.x, target.y, target.w, target.h
+        bw, bh = _badge_size(number)
+        middle = y + h // 2 - bh // 2
+        if target.kind == "row":
+            column = columns[target.x, target.w]
+            place = (column if column is not None else x + w - bw, middle)
+        else:
+            sides = [(x - bw - 2, middle), (x + w + 2, middle)]
+            options = [
+                *(sides if target.kind != "button" else sides[::-1]),
+                (x + w // 2 - bw // 2, y - bh - 1), (x + w // 2 - bw // 2, y + h + 1),
+                (x, y + h + 1), (x + w - bw, y + h + 1), (x, y - bh - 1),
+            ]
+            if target.kind == "field" and w > 50:
+                options.insert(0, (x + w - bw - 3, y + min(h - bh, max(2, h // 2 - bh // 2)) if h < 60 else y + 3))
+            others = [t for t in numbered.values() if t is not target and t.kind != "row"]
+            place = next(
+                (p for p in options if _blank(picture, *p, bw, bh) and not any(
+                    p[0] < t.x + t.w and t.x < p[0] + bw and p[1] < t.y + t.h and t.y < p[1] + bh for t in others
+                )),
+                (x + w - min(bw, 14), middle),  # Over the arrow of a drop-down list.
+            )
+            cv2.rectangle(picture, (x - 1, y - 1), (x + w, y + h), PINK, 1)
+        left = min(max(0, place[0]), picture.shape[1] - bw)
+        top = min(max(0, place[1]), picture.shape[0] - bh)
+        cv2.rectangle(picture, (left, top), (left + bw - 1, top + bh - 1), PINK, -1)
+        cv2.putText(picture, str(number), (left + 3, top + 12), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+    return picture
