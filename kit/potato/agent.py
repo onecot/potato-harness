@@ -32,7 +32,10 @@ from openai.types.chat import ChatCompletion
 from pydantic import Field
 
 from .audit import AUDIT_RULE_CHARS, AuditGate, Auditor, is_state_change
-from .brief import BRIEF_HEADER, common_meanings, needs_brief, write_brief
+from .brief import (
+    BRIEF_ARRIVED, BRIEF_FIRST, BRIEF_HEADER, BRIEF_LATE, BRIEF_PENDING, common_meanings, needs_brief,
+    write_brief,
+)
 from .codes import KnownCodes, correct_codes
 from .context import request_messages
 from .desktop import CALL_TIMEOUT, desktop_for
@@ -370,6 +373,7 @@ class PotatoOptions(AgentOptions):
     documents: bool = False
     prefetch: bool = False
     brief: bool = False  # Needs prefetch.
+    parallel_brief: bool = False  # Needs brief. For web tasks.
     stream: bool = False
     desktop_model: str | None = Field(default=None, min_length=1)  # For tasks with a desktop.
 
@@ -858,6 +862,7 @@ class Potato(BaseAgent):
                     **({"documents": True} if documents else {}),
                     **({"prefetch": True} if prefetch else {}),
                     **({"brief": True} if brief else {}),
+                    **({"parallel_brief": True} if brief and origins and self.options.parallel_brief else {}),
                     **({"web_get": True} if origins else {}),
                     **(
                         {"web_submit": True}
@@ -917,8 +922,22 @@ class Potato(BaseAgent):
             setup.append(SITE_SETUP)
         site_tasks: list[asyncio.Task] = []  # The background read of the site documents.
         second: SecondSolution | None = None
+        brief_work: asyncio.Task | None = None  # Rules that are written during the first calls.
         python = PythonSession(environment, setup="\n".join(setup) or None)
         page_guard = PageGuard() if web_python else None
+
+        def add_brief(rules_text: str, record: dict | None, header: str) -> bool:
+            """Put the working rules at the end of the first message."""
+            if record:
+                record_audit_step(trajectory, record, context, kind="brief")
+                self._save(trajectory)
+            if rules_text and codes:
+                rules_text = correct_codes(rules_text, messages[1]["content"])
+            first = messages[1]["content"].replace(f"\n\n{BRIEF_PENDING}", "")
+            messages[1]["content"] = first + (f"\n\n{header}\n\n{rules_text}" if rules_text else "")
+            if gate:
+                gate.brief = rules_text
+            return bool(rules_text)
 
         try:
             async with AsyncOpenAI(
@@ -971,19 +990,13 @@ class Potato(BaseAgent):
                     self._save(trajectory)
                     if brief and needs_brief(found):
                         started = monotonic()
-                        rules_text, record = await write_brief(
-                            client, instruction, text, deadline - started
-                        )
-                        overhead += monotonic() - started
-                        if record:
-                            record_audit_step(trajectory, record, context, kind="brief")
-                            self._save(trajectory)
-                        if rules_text:
-                            if codes:
-                                rules_text = correct_codes(rules_text, f"{instruction}\n{text}")
-                            messages[1]["content"] += f"\n\n{BRIEF_HEADER}\n\n{rules_text}"
-                            if gate:
-                                gate.brief = rules_text
+                        writing = write_brief(client, instruction, text, deadline - started)
+                        if origins and self.options.parallel_brief:
+                            brief_work = asyncio.create_task(writing)
+                            messages[1]["content"] += f"\n\n{BRIEF_PENDING}"
+                        else:
+                            add_brief(*await writing, BRIEF_HEADER)
+                            overhead += monotonic() - started
                     if site_tasks:
                         started = monotonic()
                         try:
@@ -1035,6 +1048,11 @@ class Potato(BaseAgent):
                             trajectory.extra = {"stop_reason": "time_limit"}
                             return
                         turns_left = turns_within_time(turns_left, turn, elapsed, overhead)
+                    news = ""
+                    if brief_work and brief_work.done():
+                        if add_brief(*brief_work.result(), BRIEF_LATE):
+                            news = BRIEF_ARRIVED
+                        brief_work = None
                     build_messages = partial(
                         request_messages,
                         messages,
@@ -1054,6 +1072,7 @@ class Potato(BaseAgent):
                         output_statuses=checkpoint_statuses if pending_checkpoint else None,
                         structural_issues=checkpoint_issues if pending_checkpoint else None,
                         post_write_check=pending_post_write_check,
+                        news=news,
                     )
                     ask = partial(
                         ask_model,
@@ -1130,7 +1149,16 @@ class Potato(BaseAgent):
                     )
                     held = None
                     changing = is_state_change(call, web_post=web_post)
-                    if codes and changing and (hint := codes.hint(call)):
+                    if brief_work and (changing or call.function_name == "finish"):
+                        started = monotonic()
+                        if add_brief(*await brief_work, BRIEF_LATE):
+                            held = BRIEF_FIRST
+                            step.extra["held_for_brief"] = True
+                        brief_work = None
+                        overhead += monotonic() - started
+                    if held:
+                        pass
+                    elif codes and changing and (hint := codes.hint(call)):
                         held = f"Not sent yet. {hint} Then send the change again."
                         step.extra["code_check"] = hint
                     elif gate and changing:
@@ -1427,9 +1455,10 @@ class Potato(BaseAgent):
             trajectory.extra = {"stop_reason": "error", "error_type": type(exc).__name__}
             raise
         finally:
-            for task in site_tasks:
+            background = [*site_tasks, *([brief_work] if brief_work else [])]
+            for task in background:
                 task.cancel()
-            await asyncio.gather(*site_tasks, return_exceptions=True)
+            await asyncio.gather(*background, return_exceptions=True)
             if second:
                 await second.close()
                 for record in second.take_records():

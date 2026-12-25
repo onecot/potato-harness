@@ -257,6 +257,7 @@ def request_messages(
     delivery_planning: bool = False,
     delivery_focus: bool = False,
     extended: bool = False,
+    news: str = "",
 ) -> list[dict]:
     """Keep the task, all assistant calls and a matching result for each ID."""
     budget = f"\nYou have {turns_left} calls left including this one and finish."
@@ -443,6 +444,7 @@ def request_messages(
             "the available write/save path and existing readback checks. Otherwise obtain only the "
             "missing prerequisite. Do not force finish or repeat an uncertain mutation."
         ).strip()
+    note = f"{news} {note}".strip()
     if note and last["role"] == "tool":
         content = last["content"]
         if isinstance(content, list):

@@ -34,6 +34,24 @@ BRIEF_HEADER = (
     "a document, the document wins."
 )
 
+# With parallel_brief the first calls of a web task do not wait for the rules.
+BRIEF_PENDING = (
+    "A colleague is comparing the clauses of the documents now. The working rules will stand here "
+    "after your next calls. Until then read the records that the clauses need. Do not decide or "
+    "change anything yet."
+)
+BRIEF_LATE = (
+    "Working rules for this task, written during your first calls by a colleague who compared every "
+    "clause of the documents. Compare the code that you have run so far with them, line by line, and "
+    "run again what differs. Carry them out in code: assign every row of every source table first, "
+    "then group, then read each requested item. Where they differ from a document, the document wins."
+)
+BRIEF_ARRIVED = "The working rules are ready, at the end of the first message. Read them before you go on."
+BRIEF_FIRST = (
+    "Not sent yet. The working rules have just arrived, at the end of the first message. Compare "
+    "every decision with them, correct what differs, then send this again."
+)
+
 
 # What documents take for granted. Added to the first message when the task is about it.
 MEANINGS = (
