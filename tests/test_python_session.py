@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 from harbor.environments.base import ExecResult
 from potato.python_session import PythonSession
+from potato.web import page_setup
 
 
 @skipUnless(os.name == "posix", "The task interpreter uses Unix sockets")
@@ -32,6 +33,28 @@ class PythonSessionTest(IsolatedAsyncioTestCase):
         return ExecResult(
             return_code=process.returncode, stdout=stdout.decode(), stderr=stderr.decode()
         )
+
+    async def test_setup_defines_web_pages_again_after_a_restart(self):
+        cookie = Path(self.tmp) / "session"
+        cookie.write_text("session=secretvalue123", encoding="utf-8")
+        setup = page_setup((("http", "shop.local", 8080),)).replace(
+            "/app/.session", str(cookie)
+        )
+        session = PythonSession(self.env, setup=setup)
+        self.addAsyncCleanup(session.close)
+        code = (
+            "print(web_pages('http://other.local/')[0]['error'])\n"
+            "print([n for n in ('main', 'fetch', '_load', 'read_batch') if n in globals()])"
+        )
+        for _ in range(2):
+            result = await session.run(code, 10)
+            self.assertEqual(result.return_code, 0, result.stderr)
+            # The reader's main() would print JSON or fail on argv.
+            self.assertEqual(result.stdout.splitlines()[-1], "[]")
+            self.assertIn("outside the origins", result.stdout)
+            self.assertNotIn("secretvalue123", result.stdout + result.stderr)
+            self.assertEqual(session.names, ["web_pages"])
+            await session.close()
 
     async def test_imports_functions_and_mutations_survive_exceptions(self):
         result = await self.session.run(

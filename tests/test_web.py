@@ -1,5 +1,6 @@
 """Read-only web tool behavior and container boundaries."""
 
+import io
 import json
 import shlex
 import tempfile
@@ -13,12 +14,13 @@ from urllib.parse import parse_qs
 
 from potato.desktop import desktop_for
 from potato.tools import tool_definitions
-from potato.web import track_confirmations, web_get, web_origins, web_submit
+from potato.web import page_setup, track_confirmations, web_get, web_origins, web_submit
 from potato.web_reader import (
     MAX_BATCH_FILE_BYTES,
     MAX_BATCH_URLS,
     WebReadError,
     fetch,
+    page_reader,
     read_batch,
     read_web,
     submit_web,
@@ -454,6 +456,141 @@ CONFIRM_PAGE = (
     '<input type="hidden" name="note" value="{note}">'
     "<button>Đồng ý</button></form>"
 )
+
+
+class PageHandler(BaseHTTPRequestHandler):
+    requests: list[str] = []
+
+    def do_GET(self):
+        self.requests.append(self.path)
+        kind = "text/html; charset=utf-8"
+        if self.path == "/file.csv":
+            kind, body = "text/csv", "a,b\n1,2\n"
+        elif self.path == "/missing":
+            self.send_error(404)
+            return
+        else:
+            number = self.path.rsplit("/", 1)[-1]
+            size = 9000 if "long" in self.path else 1
+            body = (
+                f"<title>Page {number}</title><div>Home menu</div><div>Orders menu</div>"
+                f"<p>Order {number} {self.headers['Cookie']}</p><p>{'x' * size}</p>"
+                "<table><tr><th>Item<tr><td>Pen</table><a href='/next'>Next</a>"
+            )
+        data = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+class WebPagesTest(TestCase):
+    cookie = "session=secretvalue123"
+
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), PageHandler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        PageHandler.requests.clear()
+        self.site = f"http://127.0.0.1:{self.server.server_port}"
+        self.allowed = [["http", "127.0.0.1", self.server.server_port]]
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.session = Path(tmp) / "session"
+        self.session.write_text(self.cookie, encoding="utf-8")
+        self.web_pages = page_reader(self.allowed, str(self.session))
+
+    def read(self, urls):
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            pages = self.web_pages(urls)
+        self.assertNotIn("secretvalue123", out.getvalue() + json.dumps(pages))
+        return pages, out.getvalue()
+
+    def test_order_duplicates_and_content(self):
+        urls = [self.site + path for path in ("/p/2", "/p/1", "/p/2")]
+        pages, output = self.read(iter(urls))
+        self.assertEqual([page["url"] for page in pages], urls)
+        self.assertEqual(PageHandler.requests, ["/p/2", "/p/1"])
+        self.assertEqual(
+            set(pages[0]), {"url", "title", "text", "tables", "forms", "links"}
+        )
+        self.assertEqual(pages[0]["tables"], [{"headers": ["Item"], "rows": [["Pen"]]}])
+        self.assertIn("[redacted]", pages[0]["text"])
+        self.assertEqual(output, "")
+        self.assertEqual(self.read(urls[0])[0], pages[:1])
+
+    def test_failures_and_foreign_origin_do_not_stop_the_rest(self):
+        foreign = f"http://localhost:{self.server.server_port}/p/9"
+        pages, output = self.read(
+            [self.site + "/missing", foreign, "/relative", self.site + "/p/1"]
+        )
+        self.assertIn("HTTP 404", pages[0]["error"])
+        self.assertIn("outside the origins", pages[1]["error"])
+        self.assertIn("error", pages[2])
+        self.assertEqual(pages[3]["title"], "Page 1")
+        self.assertNotIn("/p/9", PageHandler.requests)
+        self.assertTrue(output.startswith("web_pages: 3 of 4 URLs failed."))
+        self.assertEqual(output.count("\n"), 1)
+
+    def test_attachment_time_limit_and_url_cap(self):
+        page = self.read(self.site + "/file.csv")[0][0]
+        self.assertEqual((page["content_type"], page["size"]), ("text/csv", 8))
+        self.assertEqual(Path(page["file_path"]).read_text(), "a,b\n1,2\n")
+        with patch("potato.web_reader.SESSION_SECONDS", 0):
+            pages = self.read([self.site + "/p/1"])[0]
+        self.assertIn("Call web_pages again", pages[0]["error"])
+        self.assertNotIn("/p/1", PageHandler.requests)
+        with self.assertRaises(ValueError):
+            self.web_pages([self.site] * 201)
+
+    def test_batch_inline_text_and_full_result_file(self):
+        urls = [self.site + path for path in ("/p/1", "/long/2", "/long/3", "/file.csv")]
+        allowed = {tuple(item) for item in self.allowed}
+        plain = read_batch(urls, None, allowed, self.cookie)
+        self.assertNotIn("pages", plain)
+        self.assertNotIn("usage", plain)
+        self.assertNotIn("text", json.loads(Path(plain["result_path"]).read_text())["results"][0])
+        result = read_batch(urls, None, allowed, self.cookie, full_pages=True)
+        short, first, second, attached = result["pages"]
+        self.assertTrue(short["text"].startswith("Order 1"))
+        self.assertNotIn("menu", first["text"])
+        self.assertNotIn("shortened", short)
+        self.assertTrue(first["shortened"] and second["shortened"])
+        self.assertEqual(sum(len(page.get("text", "")) for page in result["pages"]), 6000)
+        self.assertEqual(set(attached), {"url", "file_path", "content_type"})
+        saved = Path(result["result_path"]).read_text()
+        self.assertNotIn("secretvalue123", saved + json.dumps(result))
+        full = json.loads(saved)["results"][1]
+        self.assertIn("Home menu", full["text"])
+        self.assertGreater(len(full["text"]), 9000)
+        self.assertEqual(full["tables"][0]["rows"], [["Pen"]])
+        self.assertTrue({"index", "data_path", "forms", "links", "url", "title"} <= set(full))
+
+    def test_single_page_text_limit(self):
+        allowed = {tuple(item) for item in self.allowed}
+        url = self.site + "/long/1"
+        self.assertEqual(len(read_web(url, allowed, self.cookie)["text"]), 900)
+        self.assertEqual(
+            len(read_web(url, allowed, self.cookie, text_chars=3000)["text"]), 3000
+        )
+
+
+class WebPythonWrapperTest(IsolatedAsyncioTestCase):
+    async def test_option_only_adds_flags_to_commands(self):
+        env = AsyncMock()
+        env.exec.return_value = MagicMock(return_code=0, stdout="{}")
+        for enabled in (False, True):
+            await web_get(SITE + "/a", ORIGINS, env, 10, web_python=enabled)
+            args = shlex.split(env.exec.await_args.args[0])
+            self.assertEqual(args[-1] == "--pages", enabled)
+            await web_get([SITE + "/a"], ORIGINS, env, 10, web_python=enabled)
+            args = shlex.split(env.exec.await_args.args[0])
+            self.assertEqual("pages" in json.loads(args[5]), enabled)
+        self.assertLess(len(shlex.quote(page_setup(ORIGINS))), 100_000)
 
 
 class FormHandler(BaseHTTPRequestHandler):

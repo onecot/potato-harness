@@ -20,6 +20,7 @@ from potato.agent import (
     SYSTEM_PROMPT,
     WEB_BATCH_PROMPT,
     WEB_PROMPT,
+    WEB_PYTHON_PROMPT,
     WEB_SUBMIT_PROMPT,
     Potato,
 )
@@ -584,6 +585,42 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(observation["errors"][0]["error"], "HTTP 404.")
         self.assertNotIn("data_path", observation)
         self.assertNotIn("stdout", observation)
+
+    async def test_web_python_changes_prompt_and_setup_only_when_enabled(self):
+        task = "Read http://shop.local:8080 using /app/.session"
+        self.env.exec.return_value = ExecResult(
+            return_code=0, stdout=json.dumps([0, "", "", []])
+        )
+        runs = []
+        for options in ({"web_batch": True}, {"web_batch": True, "web_python": True}):
+            self.agent.options = Potato.parse_options(options)
+            self.env.exec.reset_mock()
+            self.create.side_effect = [
+                reply(tool('{"code":"1","plan":"read"}', "run_python", "py")),
+                reply(tool("{}", "finish", "done")),
+            ]
+            await self.agent.run(task, self.env, self.context)
+            trace = self.read_trace()
+            command = shlex.split(self.env.exec.await_args_list[0].args[0])
+            runs.append((trace, self.create.await_args.kwargs["tools"], command))
+        (off, off_tools, off_command), (on, on_tools, on_command) = runs
+        self.assertEqual(off_tools, on_tools)
+        self.assertNotIn("web_python", off.agent.extra)
+        self.assertTrue(on.agent.extra["web_python"])
+        self.assertEqual(
+            on.steps[0].message,
+            off.steps[0].message.replace(WEB_BATCH_PROMPT, WEB_PYTHON_PROMPT),
+        )
+        self.assertEqual(len(on_command), len(off_command) + 1)
+        self.assertIn("web_pages", on_command[-1])
+
+    async def test_web_python_needs_a_web_origin(self):
+        self.agent.options = Potato.parse_options({"web_python": True})
+        self.create.return_value = reply(tool("{}", "finish"))
+        await self.agent.run("Inspect", self.env, self.context)
+        trace = self.read_trace()
+        self.assertNotIn("web_python", trace.agent.extra)
+        self.assertNotIn(WEB_PYTHON_PROMPT, trace.steps[0].message)
 
     async def test_web_get_preserves_v33_surface_when_delivery_planning_is_disabled(self):
         self.agent.options = Potato.parse_options({"delivery_planning": False})

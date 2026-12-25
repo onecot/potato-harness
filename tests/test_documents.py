@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import test_agent
 from openai import APITimeoutError, RateLimitError
-from potato.agent import DOCUMENTS_PROMPT, Potato
+from potato.agent import DOCUMENTS_PROMPTS, SYSTEM_PROMPT, WEB_PROMPT, Potato
 from potato.context import RECENT_PAIRS, request_messages
 from potato.documents import (
     FALLBACK_MODEL,
@@ -395,6 +395,26 @@ class WiringTest(unittest.TestCase):
         self.assertIn("x" * 900, sent[-1]["content"])
         self.assertEqual(history[3]["content"], content)
 
+    def test_old_results_keep_the_rule_documents_within_the_limit(self):
+        content = documents_result([
+            entry("/app/files/quy_che.pdf", "Điều 1. " + "x" * 900),
+            entry("/app/files/don_mua/PO-1.pdf", "y" * 900, kind="scan"),
+            entry("/app/files/phu_luc.pdf", "z" * MAX_RULE_CHARS),
+        ])
+        history = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+        for index in range(RECENT_PAIRS + 1):
+            history.append({"role": "assistant", "tool_calls": [tool("{}", "read_documents", str(index))]})
+            history.append({"role": "tool", "tool_call_id": str(index), "content": content})
+        files = json.loads(request_messages(history, 10)[3]["content"])["files"]
+        self.assertTrue(files[0]["text"].startswith("Điều 1. "))
+        self.assertNotIn("text", files[1])
+        self.assertNotIn("text", files[2])
+
+    def test_prompt_sentences_to_replace_exist_once(self):
+        for single, several in DOCUMENTS_PROMPTS:
+            self.assertEqual((SYSTEM_PROMPT + WEB_PROMPT).count(single), 1)
+            self.assertIn("read_documents", several)
+
     def test_only_complete_task_documents_are_remembered(self):
         rules = {}
         remember_rules(rules, {"paths": ["/app/files"]}, documents_result([
@@ -424,7 +444,8 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         self.agent.options = Potato.parse_options({"documents": True, "verify": False})
         await self.agent.run("Inspect", self.env, self.context)
         trace = self.read_trace()
-        self.assertIn(DOCUMENTS_PROMPT, trace.steps[0].message)
+        self.assertIn(DOCUMENTS_PROMPTS[0][1], trace.steps[0].message)
+        self.assertNotIn(DOCUMENTS_PROMPTS[0][0], trace.steps[0].message)
         self.assertNotIn("Scanned PDFs", trace.steps[0].message)
         self.assertIn("read_documents", json.dumps(trace.agent.tool_definitions))
         result = json.loads(trace.steps[2].observation.results[0].content)

@@ -5,6 +5,7 @@ import re
 from copy import deepcopy
 
 from .outputs import checkpoint_note, output_note, post_write_note
+from .verify import MAX_RULE_CHARS, rule_documents
 from .vision import compact_vision_facts
 
 RECENT_PAIRS = 5
@@ -271,8 +272,14 @@ def request_messages(
                     for key in ("source", "result_path", "count", "usage")
                     if key in result
                 }
+                # The rules still matter at the end; other texts can be loaded from result_path.
+                rules, kept = rule_documents(result), {}
+                for path, text in rules.items():
+                    if sum(map(len, kept.values())) + len(text) <= MAX_RULE_CHARS:
+                        kept[path] = text
                 summary["files"] = [
                     {key: item[key] for key in ("path", "kind", "pages")}
+                    | ({"text": kept[item["path"]]} if item["path"] in kept else {})
                     for item in result.get("files", [])
                 ]
                 messages[i] = {**message, "content": json.dumps(summary, ensure_ascii=False)}

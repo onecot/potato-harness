@@ -14,8 +14,14 @@ import json, os, signal, socket, sys, tempfile, traceback, types
 
 listener = socket.socket(fileno=int(sys.argv[1]))
 listener.settimeout(600)
+setup = sys.argv[2:]
 sys.argv = ["run_python"]
 namespace = {"__name__": "__main__"}
+for source in setup:
+    try:
+        exec(compile(source, "<setup>", "exec"), namespace)
+    except Exception:
+        pass  # The session still works without the predefined helpers.
 
 def live_names():
     # Prefer reusable definitions over loop counters. Never inspect or print values.
@@ -72,7 +78,7 @@ while True:
 _CLIENT = r"""
 import json, os, socket, subprocess, sys
 
-path, worker, code, timeout = sys.argv[1:]
+path, worker, code, timeout, *setup = sys.argv[1:]
 if worker:
     with socket.socket(socket.AF_UNIX) as listener:
         previous = os.umask(0o077)
@@ -81,7 +87,7 @@ if worker:
         listener.listen(1)
         fd = listener.fileno()
         subprocess.Popen(
-            [sys.executable, "-u", "-c", worker, str(fd)], pass_fds=(fd,),
+            [sys.executable, "-u", "-c", worker, str(fd), *setup], pass_fds=(fd,),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -95,8 +101,9 @@ with socket.socket(socket.AF_UNIX) as client:
 
 
 class PythonSession:
-    def __init__(self, environment: BaseEnvironment):
+    def __init__(self, environment: BaseEnvironment, *, setup: str | None = None):
         self.environment = environment
+        self.setup = setup  # Runs in the namespace each time an interpreter starts.
         self.path: str | None = None
         self.names: list[str] = []
 
@@ -106,8 +113,9 @@ class PythonSession:
         worker = "" if self.path else _WORKER
         if not self.path:
             self.path = f"/tmp/potato-{uuid4().hex}.sock"
+        setup = [self.setup] if worker and self.setup else []
         command = shlex.join(
-            ["python3", "-c", _CLIENT, self.path, worker, code, str(timeout_sec - 2)]
+            ["python3", "-c", _CLIENT, self.path, worker, code, str(timeout_sec - 2), *setup]
         )
         result = await self.environment.exec(command, timeout_sec=timeout_sec)
         if result.return_code == 0 and result.stdout:

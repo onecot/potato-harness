@@ -32,24 +32,27 @@ def _keep_rule(rules: dict[str, str], path: str, text: str) -> None:
         rules[path] = text
 
 
+def rule_documents(result: dict) -> dict[str, str]:
+    """Complete PDF/DOCX files directly in the task folder, from a read_documents result."""
+    incomplete = {item.get("path") for item in result.get("errors", [])}
+    return {
+        item["path"]: item["text"]
+        for item in result.get("files", [])
+        if item["path"].startswith("/app/files/")
+        and "/" not in item["path"].removeprefix("/app/files/")
+        and item["kind"] in ("pdf", "scan", "docx")
+        and not item.get("shortened")
+        and item["path"] not in incomplete
+        and item["text"].strip()
+    }
+
+
 def _remember_documents(rules: dict[str, str], feedback: object) -> None:
-    """Same for read_documents: complete PDF/DOCX files directly in the task folder."""
     if not isinstance(feedback, str):
         return
     result = json.loads(feedback)
-    if result.get("source") != "read_documents":
-        return
-    incomplete = {item.get("path") for item in result.get("errors", [])}
-    for item in result.get("files", []):
-        path, text = item["path"], item["text"]
-        if (
-            path.startswith("/app/files/")
-            and "/" not in path.removeprefix("/app/files/")
-            and item["kind"] in ("pdf", "scan", "docx")
-            and not item.get("shortened")
-            and path not in incomplete
-            and text.strip()
-        ):
+    if result.get("source") == "read_documents":
+        for path, text in rule_documents(result).items():
             _keep_rule(rules, path, text)
 
 

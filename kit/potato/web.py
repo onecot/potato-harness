@@ -104,6 +104,19 @@ WEB_SUBMIT = {
 SCRIPT = Path(__file__).with_name("web_reader.py").read_text(encoding="utf-8")
 
 
+def page_setup(allowed: tuple[tuple[str, str, int], ...]) -> str:
+    """Source that predefines web_pages in the run_python interpreter."""
+    # A module object keeps the reader's names out of the session and skips its main().
+    return f"""def _load():
+    import types
+    module = types.ModuleType("potato_web_reader")
+    exec(compile({SCRIPT!r}, "web_reader", "exec"), module.__dict__)
+    return module.page_reader({[list(item) for item in allowed]!r})
+web_pages = _load()
+del _load
+"""
+
+
 def web_origins(instruction: str) -> tuple[tuple[str, str, int], ...]:
     if not re.search(r"/app/\.session(?![\w/-]|\.[\w.])", instruction):
         return ()
@@ -121,13 +134,17 @@ async def _single_web_get(
     allowed: tuple[tuple[str, str, int], ...],
     environment: BaseEnvironment,
     timeout_sec: int,
+    web_python: bool = False,
 ) -> dict:
     try:
         if len(url) > 4096 or origin(url) not in allowed:
             return {"error": "Use an absolute URL on an origin named in the task."}
     except ValueError:
         return {"error": "Use an absolute HTTP(S) URL without credentials."}
-    command = shlex.join(["python3", "-I", "-c", SCRIPT, url, json.dumps(allowed)])
+    extra = ["--pages"] if web_python else []
+    command = shlex.join(
+        ["python3", "-I", "-c", SCRIPT, url, json.dumps(allowed), *extra]
+    )
     try:
         result = await environment.exec(command, timeout_sec=min(timeout_sec, 30))
         data = json.loads(result.stdout or "")
@@ -148,13 +165,14 @@ async def web_get(
     *,
     file: str | None = None,
     web_batch: bool = True,
+    web_python: bool = False,
 ) -> dict:
     if not web_batch:
         if file is not None or not isinstance(url, str):
             return {"error": "Batch web_get is disabled. Provide one absolute URL."}
-        return await _single_web_get(url, allowed, environment, timeout_sec)
+        return await _single_web_get(url, allowed, environment, timeout_sec, web_python)
     if file is None and isinstance(url, str):
-        return await _single_web_get(url, allowed, environment, timeout_sec)
+        return await _single_web_get(url, allowed, environment, timeout_sec, web_python)
 
     if url is None:
         urls: list[str] = []
@@ -183,7 +201,10 @@ async def web_get(
     budget = min(BATCH_SECONDS, timeout_sec - 1)
     if budget < 1:
         return {"error": "Not enough time left for a batch request."}
-    payload = json.dumps({"urls": urls, "file": file}, ensure_ascii=False)
+    request = {"urls": urls, "file": file}
+    if web_python:
+        request["pages"] = True
+    payload = json.dumps(request, ensure_ascii=False)
     command = shlex.join(
         [
             "python3",
