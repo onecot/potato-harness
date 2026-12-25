@@ -48,7 +48,7 @@ from .outputs import (
     output_paths,
     write_target,
 )
-from .prefetch import read_inputs
+from .prefetch import SITE_LIMIT, read_inputs
 from .python_session import PythonSession
 from .tools import (
     EXTENDED_OUTPUT_CHARS,
@@ -74,6 +74,8 @@ from .web import (
     compact_posts,
     confirmation_issues,
     html_parsing_hint,
+    SITE_SETUP,
+    fetch_documents,
     page_setup,
     read_web_posts,
     track_confirmations,
@@ -179,6 +181,12 @@ Never print, decode or hardcode credentials. Inspect links and forms, follow pag
         "Never print, decode or hardcode credentials.\n",
     ),
 )
+
+# Added when the harness reads the whole site before the first call.
+SITE_PROMPT = """
+When the first message describes the variable `site`, its lists, record pages and documents are
+already in run_python: use it instead of reading them again. Read changed records back with web_pages.
+"""
 
 # helpers.py: predefined when web_python or documents is on.
 NUMBER_PROMPT = (
@@ -327,6 +335,7 @@ class PotatoOptions(AgentOptions):
     web: bool = True
     web_batch: bool = False
     web_python: bool = False
+    site_data: bool = False  # Needs web_python and prefetch.
     web_submit: bool = True
     desktop: bool = True
     vision_facts: bool = False
@@ -741,6 +750,9 @@ class Potato(BaseAgent):
             for single, several in PREFETCH_PROMPTS:
                 prompt = prompt.replace(single, several)
         brief = self.options.brief and prefetch
+        site_data = self.options.site_data and web_python and prefetch
+        if site_data:
+            prompt += SITE_PROMPT
         if documents:
             for single, several in DOCUMENTS_PROMPTS:
                 prompt = prompt.replace(single, several)
@@ -825,6 +837,7 @@ class Potato(BaseAgent):
                         else {}
                     ),
                     **({"web_python": True} if web_python else {}),
+                    **({"site_data": True} if site_data else {}),
                     **({"typed_hint": True} if self.options.typed_hint else {}),
                     **({"audit": True} if self.options.audit and desktop is None else {}),
                     **(
@@ -860,6 +873,9 @@ class Potato(BaseAgent):
         setup = [HELPERS_SETUP] if web_python or documents else []
         if web_python:
             setup.append(page_setup(origins, post=web_post))
+        if site_data:
+            setup.append(SITE_SETUP)
+        site_tasks: list[asyncio.Task] = []  # The background read of the site documents.
         python = PythonSession(environment, setup="\n".join(setup) or None)
         page_guard = PageGuard() if web_python else None
 
@@ -874,6 +890,8 @@ class Potato(BaseAgent):
                 )
                 read_screen = browser and self.options.documents  # Documents that the browser shows.
                 reader = DocumentReader(client, deadline, clock=monotonic) if documents or read_screen else None
+                if reader is not None and web_python:
+                    reader.download = lambda urls, env: fetch_documents(urls, origins, env)
                 gate = None
                 if self.options.audit and desktop is None:
                     auditor = Auditor(client, deadline, clock=monotonic)
@@ -881,8 +899,10 @@ class Potato(BaseAgent):
                 if prefetch:
                     started = monotonic()
                     text, found = await read_inputs(
-                        instruction, environment, reader, origins, web_post
+                        instruction, environment, reader, origins, web_post,
+                        site_data=site_data, tasks=site_tasks,
                     )
+                    site_end = monotonic() + SITE_LIMIT
                     overhead += monotonic() - started
                     trajectory.steps.append(
                         Step(
@@ -911,6 +931,28 @@ class Potato(BaseAgent):
                             messages[1]["content"] += f"\n\n{BRIEF_HEADER}\n\n{rules_text}"
                             if gate:
                                 gate.brief = rules_text
+                    if site_tasks:
+                        started = monotonic()
+                        try:
+                            note = await asyncio.wait_for(
+                                site_tasks[0], max(0.01, min(site_end, deadline) - started)
+                            )
+                        except Exception as exc:  # noqa: BLE001 - optional help
+                            note = (
+                                f"Site documents: not read ({type(exc).__name__}). "
+                                "Read the ones you need with read_documents."
+                            )
+                        overhead += monotonic() - started
+                        messages[1]["content"] += f"\n\n{note}"
+                        for record in reader.take_records():
+                            record_vision_step(trajectory, record, context)
+                        trajectory.steps.append(
+                            Step(
+                                step_id=len(trajectory.steps) + 1, source="user", message=note,
+                                extra={"harness_context": True},
+                            )
+                        )
+                        self._save(trajectory)
                 if desktop:
                     started = monotonic()
                     call = ToolCall(tool_call_id="first-look", function_name="look", arguments={})
@@ -1315,6 +1357,9 @@ class Potato(BaseAgent):
             trajectory.extra = {"stop_reason": "error", "error_type": type(exc).__name__}
             raise
         finally:
+            for task in site_tasks:
+                task.cancel()
+            await asyncio.gather(*site_tasks, return_exceptions=True)
             try:
                 self._save(trajectory)
             finally:

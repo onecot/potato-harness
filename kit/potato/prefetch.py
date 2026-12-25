@@ -11,7 +11,8 @@ from harbor.environments.base import BaseEnvironment
 from .documents import DocumentReader
 from .outputs import output_paths
 from .verify import rule_documents
-from .web import fetch_documents, map_site, origin, web_get
+from .web import SITE_TEXTS, fetch_documents, map_site, origin, read_site, web_get
+from .web_reader import _dump, _fit_map
 
 APP_ROOT = "/app"
 TIME_LIMIT = 75
@@ -23,6 +24,13 @@ MAX_URLS = 2
 MAX_DOCUMENTS = 5
 DOCUMENT_TYPES = (".pdf", ".docx", ".png", ".jpg", ".jpeg")
 PAGE_WAIT = 30  # How long local documents wait for links found on the site.
+SITE_PAGES = 120  # More document pages than this are not transcribed.
+SITE_LIMIT = 75  # Seconds for the site documents, in the background.
+SITE_PARALLEL = 5
+SITE_DATA = (
+    "Site data, already in the run_python variable `site` ({list name: [record, ...]}). "
+    "One entry per list, with one sample row and its record page:"
+)
 SITE_MAP = "Site pages (each with one sample record):"
 READ_ALL = "Read all records you need with web_pages(urls) in run_python."
 HEADER = "Inputs read by the harness before your first call. Do not read them again"
@@ -153,7 +161,97 @@ def _only_navigation(result: dict) -> bool:
     )
 
 
-async def _entry_page(url, origins, environment, web_post: bool = True, links=None) -> str:
+def site_text(summary: dict) -> str:
+    """One entry per list of `site`, and how to use it."""
+    pages = {
+        "all": 'row["_page"] is there for every row',
+        "rows only": "rows only: read the rows you select with web_pages",
+        "none": "rows have no record page",
+    }
+    sections = []
+    for item in summary["lists"]:
+        section = {
+            "site": item["name"],
+            "url": item["url"],
+            "records": item["count"],
+            "headers": item["columns"],
+            "sample": item["sample"],
+            "pages": pages[item["record_pages"]],
+        }
+        if "record" in item:
+            section["record"] = item["record"]
+        if item["documents"]:
+            section["documents"] = item["documents"]
+        if "text" in item:
+            section["text"] = item["text"]
+        for key in ("incomplete", "failed"):
+            if item.get(key):
+                section[key] = item[key]
+        sections.append(section)
+    first = next((item for item in summary["lists"] if item["documents"]), summary["lists"][0])
+    record = (
+        'row["_page"]["json"]' if summary.get("app")
+        else 'row["_page"]["details"], row["_page"]["tables"][0]["rows"]'
+    )
+    files = ', row["_files"][0]["text"]' if first["documents"] else ""
+    name, column = _dump(first["name"]), _dump(first["columns"][0] if first["columns"] else "id")
+    kept = _fit_map(sections)
+    lines = [SITE_DATA, *(_dump(section) for section in kept)]
+    if dropped := [item["name"] for item in summary["lists"][len(kept):]]:
+        lines.append(f"Also in site: {_dump(dropped)}")
+    lines += [f"Not read: {problem}" for problem in summary.get("problems", [])]
+    lines += [
+        f"site[{name}] is a list of dicts: row[{column}], {record}{files}.",
+        "These lists and record pages were read before your first call: do not fetch them again, "
+        "except where marked above.",
+        "It is a snapshot: after your changes read the changed records back with web_pages.",
+    ]
+    return "\n".join(lines)
+
+
+async def site_documents(summary: dict, reader, environment, origins) -> str:
+    """Transcribe the documents of the record pages; what to add to the first message."""
+    end = monotonic() + SITE_LIMIT
+    wanted = [url for url, *_ in summary["documents"]]
+    owners = {url: name for url, _, name in summary["documents"]}
+    items = await fetch_documents(wanted, origins, environment, 30)
+    saved = {item["path"]: item["url"] for item in items if "path" in item}
+    total = sum(item.get("pages", 1) for item in items if "path" in item)
+    missing = "row[\"_files\"] has name and url; read the ones you need with read_documents."
+    if total > SITE_PAGES:
+        return (
+            f"Site documents: {len(saved)} files with {total} pages, too many to read in advance. "
+            f"{missing}"
+        )
+    if not saved:
+        return f"Site documents: none could be downloaded. {missing}"
+    result = await reader.read(
+        list(saved), environment, inline_chars=INLINE_CHARS, limit=end - monotonic(),
+        aliases=saved, parallel=SITE_PARALLEL,
+    )
+    if "error" in result:
+        return f"Site documents: not read ({result['error']}) {missing}"
+    await environment.exec(
+        shlex.join(["cp", result["result_path"], SITE_TEXTS]), timeout_sec=10
+    )
+    read = [item for item in result["files"] if item["text"].strip()]
+    lines = [
+        f"Site documents: {len(read)} of {len(wanted) + summary['left_out']} read; the full text is "
+        'in row["_files"][i]["text"] of `site`.'
+    ]
+    if result["errors"] or len(read) < len(wanted) or summary["left_out"]:
+        lines.append(f"Where text is empty: {missing}")
+    samples = {}
+    for item in read:
+        samples.setdefault(owners.get(item["path"]), item)
+    for name, item in samples.items():
+        lines.append(f"Sample of site[{_dump(name)}] ({item['path']}):\n{item['text'][:500]}")
+    return "\n".join(lines)
+
+
+async def _entry_page(
+    url, origins, environment, web_post: bool = True, links=None, site: list | None = None
+) -> str:
     result = await web_get(
         url, origins, environment, 30, web_batch=False, web_python=True, web_post=web_post
     )
@@ -168,6 +266,24 @@ async def _entry_page(url, origins, environment, web_post: bool = True, links=No
             )
         except (RuntimeError, TimeoutError, ValueError):
             pass  # The shorter link list from web_get remains.
+    if site is not None and result.get("kind") == "html":
+        if summary := await read_site(url, origins, environment):
+            site.append(summary)
+            if links is not None:
+                links += summary.get("links", [])
+            listed = {item["url"] for item in summary["lists"]}
+            # The lists show the page's links, tables and forms.
+            keep = ["url", "title", "data_path", "app"]
+            if result.get("url") not in listed and not _only_navigation(result):
+                keep.append("text")
+            for item in result.get("app", {}).get("lists", []):
+                names = [x["name"] for x in summary["lists"] if x["url"] == item["url"]]
+                if names:
+                    item["site"] = names[0]
+                    item.pop("sample", None)  # The site entry shows both.
+                    item.pop("keys", None)
+            result = {key: result[key] for key in keep if key in result}
+            return f"Entry page {url}:\n{_dump(result)}\n{site_text(summary)}"
     sections = []
     if result.get("kind") == "html" and "app" not in result:
         sections = await map_site(url, origins, environment)
@@ -212,6 +328,8 @@ async def read_inputs(
     reader: DocumentReader | None,
     origins: tuple,
     web_post: bool = True,
+    site_data: bool = False,
+    tasks: list | None = None,  # Gets the background read of the site documents.
 ) -> tuple[str, dict | None]:
     """The extra first message, and the read_documents result if one was made.
 
@@ -288,11 +406,18 @@ async def read_inputs(
         return sections + await asyncio.gather(*work)
 
     links: list[str] = []
+    site: list[dict] = []
     entries = [
         asyncio.ensure_future(
-            part(f"Entry page {url}", _entry_page(url, origins, environment, web_post, links))
+            part(
+                f"Entry page {url}",
+                _entry_page(
+                    url, origins, environment, web_post, links,
+                    site if site_data and not number else None,
+                ),
+            )
         )
-        for url in entry_urls(instruction, origins)
+        for number, url in enumerate(entry_urls(instruction, origins))
     ]
     listed, *pages = await asyncio.gather(inputs(), *entries)
     first = (
@@ -302,4 +427,6 @@ async def read_inputs(
     )
     if any(SITE_MAP in page for page in pages):
         pages.append(READ_ALL)
+    if site and site[0]["documents"] and reader is not None and tasks is not None:
+        tasks.append(asyncio.create_task(site_documents(site[0], reader, environment, origins)))
     return "\n\n".join([first, *listed, *pages]), documents
