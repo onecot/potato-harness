@@ -26,6 +26,7 @@ from .web import (
     WEB_GET_BATCH,
     WEB_GET_URLS,
     WEB_SUBMIT,
+    WEB_SUBMIT_JSON,
     web_get,
     web_submit,
 )
@@ -206,7 +207,7 @@ def tool_definitions(
         local = [] if desktop.backend.name == "http" else TOOLS[:-1]
         tools = [*desktop.definitions(), *local, FINISH]
     elif web:
-        forms = [WEB_SUBMIT] if web_forms else []
+        forms = [WEB_SUBMIT_JSON if web_python else WEB_SUBMIT] if web_forms else []
         get = WEB_GET_BATCH if web_batch else WEB_GET
         tools = [*TOOLS[:-1], WEB_GET_URLS if web_python else get, *forms, FINISH]
     tools = deepcopy(tools)
@@ -361,13 +362,17 @@ def parse_call(
             raise ToolArgumentsError(tool_call)
     elif name == "web_submit" and web and web_forms and desktop is None:
         allowed = {"url", "fields", "method"} | ({"plan"} if planning else set())
+        allowed |= {"json"} if web_python else set()
         url, fields = args.get("url"), args.get("fields")
+        as_json = args.get("json", False)
         if (
             set(args) - allowed
             or not isinstance(url, str) or not url.strip() or "\x00" in url
             or not isinstance(fields, dict)
             or args.get("method", "POST") not in ("POST", "GET")
-            or not all(
+            or type(as_json) is not bool
+            or (as_json and args.get("method", "POST") != "POST")
+            or not as_json and not all(
                 isinstance(item, (str, int, float))
                 for value in fields.values()
                 for item in (value if isinstance(value, list) else [value])
@@ -1005,6 +1010,7 @@ async def execute_tool(
             timeout_sec,
             method=call.arguments.get("method", "POST"),
             log=web_python,
+            as_json=call.arguments.get("json", False),
         )
         feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "read_documents" and reader is not None and desktop is None:

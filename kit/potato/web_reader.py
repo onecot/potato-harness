@@ -38,6 +38,26 @@ MAX_ATTACHMENT_TEXT = 256 * 1024
 SESSION_SECONDS = 40
 POST_LOG = "/tmp/potato-posts.jsonl"  # One container per trial. Never holds the cookie.
 POST_LOG_READ_BYTES = 200_000
+JSON_INLINE_CHARS = 4000
+JSON_USAGE = (
+    'Read it with web_pages(url)[0]["json"] in run_python. '
+    "Follow nextOffset/next in a loop until it is null."
+)
+# Pages built by JavaScript: their scripts are saved here and their API is listed.
+APP_DIR = "/tmp"
+APP_SCRIPTS = 3
+APP_SCRIPT_BYTES = 1024 * 1024
+APP_READS = 30
+APP_SECONDS = 10
+APP_CHARS = 12_000
+APP_NOTE = (
+    "This page is built by JavaScript from a JSON API. Read data with "
+    'web_pages(api_url)[0]["json"]. Before the first POST call web_code("<path part>") to see '
+    "the exact body field names, then send with web_post(url, {...}, json=True). Send values as "
+    "strings like the page's own inputs do unless the code converts them. Read the record back."
+)
+SKIP_READS = re.compile(r"logout|sign.?out|dang-xuat|delete|remove|export", re.IGNORECASE)
+RECORD_KEYS = ("items", "data", "results", "records", "rows")
 BUTTON_TYPES = ("submit", "button", "reset", "image")
 CANCEL_WORDS = re.compile(r"cancel|back|hủy|huỷ|quay lại", re.IGNORECASE)
 FILE_TYPES = {
@@ -281,6 +301,7 @@ def _request(
     *,
     method: str = "GET",
     body: bytes | None = None,
+    as_json: bool = False,
     check_status: bool = True,
     max_bytes: int = MAX_BYTES,
     deadline: float | None = None,
@@ -313,13 +334,14 @@ def _request(
             if body is None:
                 connection.request(method, path, headers={"Cookie": cookie})
             else:
-                content_type = "application/x-www-form-urlencoded; charset=utf-8"
-                connection.request(
-                    method,
-                    path,
-                    body=body,
-                    headers={"Cookie": cookie, "Content-Type": content_type},
-                )
+                headers = {
+                    "Cookie": cookie,
+                    "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                }
+                if as_json:
+                    headers["Content-Type"] = "application/json; charset=utf-8"
+                    headers["Accept"] = "application/json"
+                connection.request(method, path, body=body, headers=headers)
             with connection.getresponse() as response:
                 location = response.getheader("Location")
                 if response.status in (301, 302, 303, 307, 308) and location:
@@ -433,6 +455,309 @@ def parse_html(url: str, headers, data: bytes, media_type: str) -> Page | None:
     return page
 
 
+def is_json_type(media_type: str) -> bool:
+    return media_type == "application/json" or media_type.endswith("+json")
+
+
+def redact_value(value, cookie: str):
+    return json.loads(redact({"value": value}, cookie))["value"]
+
+
+def _dump(value) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+_REGEX_AFTER = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*<>~^%]|\b(?:return|typeof|case))\s*$")
+
+
+def scan_js(source: str) -> tuple[str, list[tuple[int, int, str]]]:
+    """Source with strings, comments and regexes blanked, and its string literals.
+
+    Each literal is (start, end, value); ${...} in a template becomes {name}."""
+    masked = list(source)
+    literals: list[tuple[int, int, str]] = []
+    size = len(source)
+
+    def blank(start: int, end: int) -> None:
+        for index in range(start, min(end, size)):
+            if masked[index] != "\n":
+                masked[index] = " "
+
+    def quoted(index: int) -> int:
+        quote_char, start, parts = source[index], index, []
+        index += 1
+        while index < size and source[index] != quote_char:
+            if source[index] == "\\":
+                parts.append(source[index + 1 : index + 2])
+                index += 2
+            elif quote_char == "`" and source.startswith("${", index):
+                first = len(literals)
+                end = code(index + 2, "}")
+                expression = "".join(masked[index + 2 : end])
+                # A "?..." or "#..." choice is a suffix, not a path part.
+                if not any(value[:1] in ("?", "#") for _, _, value in literals[first:]):
+                    names = re.findall(r"[A-Za-z_$][\w$]*", expression)
+                    parts.append("{%s}" % (names[-1] if names else "id"))
+                index = end + 1
+            elif quote_char != "`" and source[index] == "\n":
+                break
+            else:
+                parts.append(source[index])
+                index += 1
+        literals.append((start, index + 1, "".join(parts)))
+        blank(start + 1, index)
+        return index + 1
+
+    def code(index: int, closing: str = "") -> int:
+        depth = 0
+        while index < size:
+            char = source[index]
+            if char in "\"'`":
+                index = quoted(index)
+                continue
+            if source.startswith("//", index) or source.startswith("/*", index):
+                line = source[index + 1] == "/"
+                end = source.find("\n" if line else "*/", index + 2)
+                end = size if end < 0 else end + (0 if line else 2)
+                blank(index, end)
+                index = end
+                continue
+            if char == "/" and _REGEX_AFTER.search(source[max(0, index - 20) : index]):
+                end, in_class = index + 1, False
+                while end < size and source[end] != "\n" and (in_class or source[end] != "/"):
+                    in_class = source[end] == "[" or (in_class and source[end] != "]")
+                    end += 2 if source[end] == "\\" else 1
+                blank(index + 1, end)
+                index = end + 1
+                continue
+            if char == "{":
+                depth += 1
+            elif char == closing and depth == 0:
+                return index
+            elif char == "}":
+                depth -= 1
+            index += 1
+        return size
+
+    code(0)
+    return "".join(masked), literals
+
+
+def _closing(masked: str, opening: int) -> int:
+    depth = 0
+    for index in range(opening, len(masked)):
+        if masked[index] in "([{":
+            depth += 1
+        elif masked[index] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return len(masked)
+
+
+def _wrappers(source: str, masked: str) -> set[str]:
+    """Functions of the script that POST with fetch, such as api(path, body)."""
+    names = set()
+    pattern = (
+        r"(?:\bfunction\s+([\w$]+)\s*(?=\()"
+        r"|\b([\w$]+)\s*[=:]\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?(?=\())"
+    )
+    for match in re.finditer(pattern, masked):
+        after = _closing(masked, match.end()) + 1
+        opening = re.match(r"\s*(?:=>)?\s*\{", masked[after : after + 40])
+        if not opening:
+            continue
+        start = after + opening.end() - 1
+        body = source[start : _closing(masked, start) + 1]
+        if "fetch(" in body and re.search(r"[\"'`]POST[\"'`]", body):
+            names.add(match.group(1) or match.group(2))
+    return names
+
+
+def script_urls(source: str, origin_url: str) -> tuple[list[str], list[str]]:
+    """URL templates the script reads, and those it POSTs to."""
+    masked, literals = scan_js(source)
+    wrappers = _wrappers(source, masked)
+    base = "{0.scheme}://{0.netloc}".format(urlsplit(origin_url))
+    read, send = [], []
+    for start, end, value in literals:
+        if value.startswith(base + "/"):
+            value = value[len(base) :]
+        if not value.startswith("/") or value.startswith("//") or any(c.isspace() for c in value):
+            continue
+        if value.endswith("/") and masked[end:].lstrip().startswith("+"):
+            value += "{id}"
+        value = re.sub(r"\?\{[^{}]*\}$", "", value.split("#")[0])
+        call = re.search(r"([\w$.]+)\s*\(\s*$", masked[max(0, start - 80) : start])
+        callee = call.group(1) if call else ""
+        if "api" not in value.split("?")[0].split("/") and callee != "fetch":
+            continue
+        sends = False
+        if call:
+            opening = masked.rfind("(", 0, start)
+            close = _closing(masked, opening)
+            depth, comma = 0, None
+            for index in range(end, close):
+                depth += (masked[index] in "([{") - (masked[index] in ")]}")
+                if masked[index] == "," and depth == 0:
+                    comma = index
+                    break
+            rest = source[comma + 1 : close] if comma is not None else ""
+            if callee == "fetch":
+                sends = bool(re.search(r"method[\"']?\s*:\s*[\"'`]POST", rest))
+            else:
+                sends = callee.endswith(".post") or (callee in wrappers and bool(rest.strip()))
+        (send if sends else read).append(value)
+    return list(dict.fromkeys(read)), list(dict.fromkeys(send))
+
+
+def _describe(url: str, value, app: dict) -> None:
+    """File one API answer under lists (records) or data."""
+    records, total = None, None
+    if isinstance(value, list) and value and isinstance(value[0], dict):
+        records, total = value, len(value)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            rest = [v for k, v in value.items() if k != key]
+            if isinstance(item, list) and (
+                key in RECORD_KEYS
+                or item
+                and isinstance(item[0], dict)
+                and not any(isinstance(v, (dict, list)) for v in rest)
+            ):
+                records, total = item, value.get("total", len(item))
+                break
+    if records is None:
+        dumped = _dump(value)
+        app["data"][url] = value if len(dumped) <= 3000 else dumped[:3000]
+        return
+    first = records[0] if records else {}
+    app["lists"].append(
+        {
+            "url": url,
+            "total": total,
+            "keys": list(first)[:30] if isinstance(first, dict) else [],
+            "sample": _dump(first)[:300] if records else "",
+        }
+    )
+
+
+def _fit_app(app: dict) -> dict:
+    """Keep the app description below APP_CHARS, dropping the least needed first."""
+
+    def big() -> bool:
+        return len(_dump(app)) >= APP_CHARS
+
+    for limit in (100, 0):
+        for item in app["lists"] if big() else []:
+            item["sample"] = item["sample"][:limit]
+    for item in app["lists"] if big() else []:
+        item["keys"] = item["keys"][:8]
+    for url, value in list(app["data"].items()) if big() else []:
+        dumped = _dump(value)
+        if len(dumped) > 800:
+            app["data"][url] = dumped[:800]
+    for part in (app["data"], app["lists"], app["read"], app["send"]):
+        while big() and part:
+            part.popitem() if isinstance(part, dict) else part.pop()
+    return app
+
+
+def discover_app(
+    url: str,
+    data: bytes,
+    snapshot: dict,
+    allowed: set[tuple[str, str, int]],
+    cookie: str,
+    deadline: float | None = None,
+) -> dict | None:
+    """For an almost empty page: save its own scripts and read the API they name."""
+    if (
+        snapshot["forms"]
+        or snapshot["tables"]
+        or len(snapshot["links"]) > 2
+        or len(snapshot["text"]) >= 400
+    ):
+        return None
+    sources = re.findall(
+        r"<script\b[^>]*?\ssrc\s*=\s*[\"']([^\"']+)", data.decode("utf-8", errors="replace"), re.I
+    )
+    limit = monotonic() + APP_SECONDS
+    deadline = limit if deadline is None else min(limit, deadline)
+    scripts, read, send = [], [], []
+    for source in list(dict.fromkeys(sources))[:APP_SCRIPTS]:
+        try:
+            script = resolve_url(url, source)
+            if origin(script) != origin(url):
+                continue
+            _, _, content = fetch(
+                script, allowed, cookie, max_bytes=APP_SCRIPT_BYTES, deadline=deadline
+            )
+            text = redact_value(content.decode("utf-8", errors="replace"), cookie)
+            name = hashlib.sha256(content).hexdigest()[:12]
+            path = f"{APP_DIR}/potato-app-{name}.js"
+            Path(path).write_text(text, encoding="utf-8")
+            found = script_urls(text, url)
+        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+            continue
+        scripts.append(path)
+        read += found[0]
+        send += found[1]
+    if not scripts:
+        return None
+    base = "{0.scheme}://{0.netloc}".format(urlsplit(url))
+    read, send = list(dict.fromkeys(read)), list(dict.fromkeys(send))
+    app = {
+        "note": APP_NOTE,
+        "scripts": scripts,
+        "lists": [],
+        "data": {},
+        "read": read[:60],
+        "send": [f"POST {path}" for path in send[:60]],
+    }
+    plain = [path for path in read if "{" not in path and not SKIP_READS.search(path)]
+    for path in plain[:APP_READS]:
+        if monotonic() >= deadline:
+            break
+        try:
+            target = resolve_url(url, base + path)
+            final, headers, content = fetch(target, allowed, cookie, deadline=deadline)
+            if is_json_type(media_type_of(final, headers)):
+                value = json.loads(content.decode("utf-8-sig"))
+                _describe(target, redact_value(value, cookie), app)
+        except (OSError, http.client.HTTPException, LookupError, ValueError, RecursionError):
+            continue
+    return _fit_app(app)
+
+
+def code_search(directory: str = APP_DIR):
+    """Build the web_code function that is predefined in run_python."""
+
+    def web_code(text: str, before: int = 10, after: int = 3) -> None:
+        output = []
+        for path in sorted(Path(directory).glob("potato-app-*.js")):
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            windows: list[list[int]] = []
+            for number, line in enumerate(lines):
+                if text.lower() not in line.lower():
+                    continue
+                start, end = max(0, number - before), min(len(lines), number + after + 1)
+                if windows and start <= windows[-1][1]:
+                    windows[-1][1] = end
+                else:
+                    windows.append([start, end])
+            for start, end in windows:
+                output.append(f"--- {path.name} line {start + 1}")
+                for line in lines[start:end]:
+                    at = line.lower().find(text.lower())
+                    skip = max(0, at - 200) if len(line) > 400 else 0
+                    output.append(line[skip : skip + 400])
+        joined = "\n".join(output)
+        print(joined[:12_000] if joined else "web_code: no match in the saved page scripts.")
+
+    return web_code
+
+
 def _read_web(
     url: str,
     allowed: set[tuple[str, str, int]],
@@ -441,6 +766,7 @@ def _read_web(
     max_bytes: int = MAX_BYTES,
     deadline: float | None = None,
     text_chars: int = 900,
+    rich: bool = False,
 ) -> tuple[dict, int]:
     if max_bytes == MAX_BYTES and deadline is None:
         url, headers, data = fetch(url, allowed, cookie)
@@ -453,15 +779,34 @@ def _read_web(
     if page is not None:
         encoded = redact(page.snapshot(url), cookie)
         snapshot = json.loads(encoded)
-        return (
-            {
-                "kind": "html",
-                "url": snapshot["url"],
-                "data_path": save(encoded.encode(), ".json"),
-                **preview(snapshot, text_chars),
-            },
-            len(data),
-        )
+        payload = {
+            "kind": "html",
+            "url": snapshot["url"],
+            "data_path": save(encoded.encode(), ".json"),
+            **preview(snapshot, text_chars),
+        }
+        if rich:
+            app = discover_app(url, data, snapshot, allowed, cookie, deadline)
+            if app is not None:
+                payload["app"] = app
+        return payload, len(data)
+    if rich and is_json_type(media_type):
+        try:
+            value = redact_value(json.loads(data.decode("utf-8-sig")), cookie)
+        except (ValueError, RecursionError):
+            pass  # Not JSON after all; keep it as a file.
+        else:
+            return (
+                {
+                    "kind": "json",
+                    "url": url,
+                    "data_path": save(_dump(value).encode("utf-8"), ".json"),
+                    "content_type": media_type,
+                    "size": len(data),
+                    "json": value,
+                },
+                len(data),
+            )
     suffix = FILE_TYPES.get(media_type)
     if suffix is None:
         suffix = PurePosixPath(
@@ -481,9 +826,21 @@ def _read_web(
 
 
 def read_web(
-    url: str, allowed: set[tuple[str, str, int]], cookie: str, *, text_chars: int = 900
+    url: str,
+    allowed: set[tuple[str, str, int]],
+    cookie: str,
+    *,
+    text_chars: int = 900,
+    rich: bool = False,
 ) -> dict:
-    return _read_web(url, allowed, cookie, text_chars=text_chars)[0]
+    result = _read_web(url, allowed, cookie, text_chars=text_chars, rich=rich)[0]
+    if result["kind"] == "json":
+        result["usage"] = JSON_USAGE
+        dumped = _dump(result["json"])
+        if len(dumped) > JSON_INLINE_CHARS:
+            del result["json"]
+            result.update(preview=dumped[:3000], chars=len(dumped))
+    return result
 
 
 def _batch_urls(
@@ -562,17 +919,20 @@ def inline_pages(results: list[dict]) -> list[dict]:
                     "text": entry["text"].split("\n"),
                 }
             )
+        elif entry.get("kind") == "json":
+            pages.append({"url": entry["url"], "text": _dump(entry["json"]).split("\n")})
         elif entry.get("kind") == "file":
             pages.append({key: entry[key] for key in ("url", "file_path", "content_type")})
     texts = [page for page in pages if "text" in page]
+    html = [page for page in texts if "title" in page]
     # Leading lines shared by every page are site navigation.
-    if len({tuple(page["text"]) for page in texts}) > 1:
+    if len({tuple(page["text"]) for page in html}) > 1:
         common = 0
-        for lines in zip(*(page["text"] for page in texts)):
+        for lines in zip(*(page["text"] for page in html)):
             if len(set(lines)) > 1:
                 break
             common += 1
-        for page in texts:
+        for page in html:
             page["text"] = page["text"][common:]
     for page in texts:
         page["text"] = "\n".join(page["text"])
@@ -647,11 +1007,20 @@ def page_reader(allowed: list, session_path: str = SESSION_PATH):
                     cookie,
                     max_bytes=min(MAX_BYTES, remaining),
                     deadline=deadline,
+                    rich=True,
                 )
                 total_bytes += size
                 if payload["kind"] == "html":
                     done[url] = _load_snapshot(payload["data_path"])
                     Path(payload["data_path"]).unlink()
+                    if "app" in payload:
+                        done[url]["app"] = payload["app"]
+                elif payload["kind"] == "json":
+                    done[url] = {
+                        "url": url,
+                        "file_path": payload["data_path"],
+                        **{key: payload[key] for key in ("content_type", "size", "json")},
+                    }
                 else:
                     done[url] = {
                         "url": url,
@@ -683,8 +1052,17 @@ def page_reader(allowed: list, session_path: str = SESSION_PATH):
     return web_pages
 
 
-def _post_key(url: str, fields: dict) -> str:
-    request = resolve_url(url, url) + "\n" + urlencode(form_pairs(fields))
+def _json_body(fields) -> str:
+    return json.dumps(fields, ensure_ascii=False, allow_nan=False)
+
+
+def _post_key(url: str, fields: dict, as_json: bool = False) -> str:
+    body = (
+        "json\n" + json.dumps(fields, ensure_ascii=False, sort_keys=True)
+        if as_json
+        else urlencode(form_pairs(fields))
+    )
+    request = resolve_url(url, url) + "\n" + body
     return hashlib.sha256(request.encode("utf-8", errors="replace")).hexdigest()
 
 
@@ -714,9 +1092,13 @@ def logged_submit(
     *,
     by: str,
     log_path: str = POST_LOG,
+    as_json: bool = False,
 ) -> dict:
     """submit_web with an "attempt" line before sending and a "result" line after."""
-    record = {"by": by, "key": _post_key(url, fields), "url": url, "fields": fields}
+    key = _post_key(url, fields, as_json)
+    record = {"by": by, "key": key, "url": url, "fields": fields}
+    if as_json:
+        record["json"] = True
     logged = True
     try:
         _append_log(log_path, {"event": "attempt", **record}, cookie)
@@ -725,7 +1107,7 @@ def logged_submit(
         if by == "web_post":
             return {"url": url, "error": "Not sent: the request log cannot be written."}
         logged = False
-    result = submit_web(url, fields, method, allowed, cookie)
+    result = submit_web(url, fields, method, allowed, cookie, as_json=as_json)
     if logged:
         try:
             _append_log(log_path, {"event": "result", **record, "result": result}, cookie)
@@ -819,13 +1201,21 @@ def post_sender(
     origins = {tuple(item) for item in allowed}
     lock = threading.Lock()
 
-    def send(url, fields, repeat):
+    def send(url, fields, repeat, as_json):
         try:
             if not isinstance(url, str) or len(url) > 4096 or origin(url) not in origins:
                 return {"error": "Not sent: use an absolute URL on an origin named in the task."}
         except ValueError:
             return {"error": "Not sent: use an absolute HTTP(S) URL without credentials."}
-        if not isinstance(fields, dict) or not all(
+        if as_json:
+            try:
+                if not isinstance(fields, (dict, list)):
+                    raise TypeError
+                size = len(_json_body(fields).encode("utf-8"))
+                _post_key(url, fields, True)
+            except (TypeError, ValueError, RecursionError):
+                return {"error": "Not sent: a JSON body must be a dict or list of JSON values."}
+        elif not isinstance(fields, dict) or not all(
             isinstance(name, str)
             and all(
                 isinstance(item, (str, int, float))
@@ -834,7 +1224,9 @@ def post_sender(
             for name, value in fields.items()
         ):
             return {"error": "Not sent: fields must map names to values or lists of values."}
-        if len(urlencode(form_pairs(fields))) > MAX_SUBMIT_BYTES:
+        else:
+            size = len(urlencode(form_pairs(fields)))
+        if size > MAX_SUBMIT_BYTES:
             return {"error": "Not sent: form data exceeds 64 KiB."}
         try:
             cookie = Path(session_path).read_text(encoding="utf-8").strip()
@@ -843,7 +1235,7 @@ def post_sender(
         if not cookie or any(ord(char) < 32 for char in cookie):
             return {"error": "Not sent: the task session cookie is missing or invalid."}
         if not repeat:
-            previous = _previous_result(url, _post_key(url, fields), log_path)
+            previous = _previous_result(url, _post_key(url, fields, as_json), log_path)
             if previous is not None:
                 return previous
         if hasattr(signal, "getitimer"):
@@ -851,12 +1243,13 @@ def post_sender(
             if left and left < 3:
                 return {"error": "Not sent: run_python time is almost over. Call again."}
         return logged_submit(
-            url, fields, "POST", origins, cookie, by="web_post", log_path=log_path
+            url, fields, "POST", origins, cookie,
+            by="web_post", log_path=log_path, as_json=as_json,
         )
 
-    def web_post(url, fields, repeat=False) -> dict:
+    def web_post(url, fields, json=False, repeat=False) -> dict:
         with lock:  # Threads must not send the same request side by side.
-            result = send(url, fields, repeat)
+            result = send(url, fields, repeat, bool(json))
         return {**result, "confirm": confirm_request(result)}
 
     return web_post
@@ -880,6 +1273,8 @@ def read_posts(offset: int, log_path: str = POST_LOG) -> dict:
             result = record["result"]
             actions = result.get("confirm_actions", [])
             post = {
+                **({"json": True} if record.get("json") else {}),
+                **({"error": str(result["error"])[:200]} if result.get("error") else {}),
                 "url": record["url"],
                 "fields": record["fields"],
                 "result": {
@@ -952,6 +1347,7 @@ def read_batch(
                 cookie,
                 max_bytes=min(MAX_BYTES, remaining),
                 deadline=deadline,
+                rich=full_pages,
             )
             total_bytes += size
             entry: dict = {"index": index, "ok": True}
@@ -967,6 +1363,10 @@ def read_batch(
                         "table_count": payload["table_count"],
                     }
                 )
+            elif payload["kind"] == "json":
+                entry.update(
+                    {key: payload[key] for key in ("kind", "data_path", "content_type", "size")}
+                )
             else:
                 entry.update(
                     {
@@ -979,8 +1379,12 @@ def read_batch(
             if full_pages:
                 if payload["kind"] == "html":
                     entry.update(_load_snapshot(payload["data_path"]))
+                    if "app" in payload:
+                        entry["app"] = payload["app"]
                 else:
                     entry["url"] = item
+                    if "json" in payload:
+                        entry["json"] = payload["json"]
             results.append(entry)
         except (
             WebReadError,
@@ -1082,24 +1486,31 @@ def submit_web(
     method: str,
     allowed: set[tuple[str, str, int]],
     cookie: str,
+    *,
+    as_json: bool = False,
 ) -> dict:
     if origin(url) not in allowed:
         raise WebReadError("Use an origin named in the task.")
-    sent = form_pairs(fields)
+    sent = [] if as_json else form_pairs(fields)
     encoded_fields = urlencode(sent)
     body = None
-    if method == "POST":
+    if as_json:
+        body = _json_body(fields).encode("utf-8")
+    elif method == "POST":
         body = encoded_fields.encode("ascii")
     else:  # Like a browser, a GET form replaces the query of its action.
         url = urlunsplit(urlsplit(url)._replace(query=encoded_fields, fragment=""))
     try:
         status, final_method, url, headers, data = _request(
-            url, allowed, cookie, method=method, body=body, check_status=False
+            url, allowed, cookie, method=method, body=body, as_json=as_json,
+            check_status=False,
         )
     except (WebReadError, OSError, http.client.HTTPException, ValueError) as exc:
         reason = str(exc) if isinstance(exc, WebReadError) else "No complete response."
         return unknown_outcome(url, reason)
     media_type = media_type_of(url, headers)
+    if as_json:
+        return _json_answer(status, url, data, cookie)
     page = parse_html(url, headers, data, media_type)
     pending = []
     if page is not None:
@@ -1141,6 +1552,26 @@ def submit_web(
     return result
 
 
+def _json_answer(status: int, url: str, data: bytes, cookie: str) -> dict:
+    """The answer to a JSON POST. It never asks for a confirmation step."""
+    text = data.decode("utf-8", errors="replace")
+    result = {"http_status": status, "ok": status < 400, "needs_confirmation": False}
+    try:
+        value = json.loads(text)
+        result["json"] = value
+    except (ValueError, RecursionError):
+        value = None
+        result["text"] = text[:SUBMIT_TEXT_CHARS]
+    if status >= 400:
+        message = None
+        if isinstance(value, dict):
+            message = value.get("error") or value.get("message")
+        result["error"] = str(message or text or f"HTTP {status}")[:500]
+    result = redact_value({"url": url, **result}, cookie)
+    result["data_path"] = save(_dump(result).encode("utf-8"), ".json")
+    return result
+
+
 def unknown_outcome(url: str, reason: str) -> dict:
     return {
         "url": url,
@@ -1168,10 +1599,14 @@ def main():
                 )
                 return
             args = (request["url"], request["fields"], request["method"], allowed, cookie)
+            as_json = bool(request.get("json"))
             if sys.argv[4:] == ["--log"] and request["method"] == "POST":
-                result = logged_submit(*args, by="web_submit")
+                result = logged_submit(*args, by="web_submit", as_json=as_json)
             else:
-                result = submit_web(*args)
+                result = submit_web(*args, as_json=as_json)
+            if "json" in result and len(_dump(result["json"])) > SUBMIT_TEXT_CHARS:
+                dumped = _dump(result.pop("json"))
+                result.update(preview=dumped[:SUBMIT_TEXT_CHARS], chars=len(dumped))
         elif sys.argv[1] == "--batch":
             payload = json.loads(sys.argv[2])
             allowed = {tuple(item) for item in json.loads(sys.argv[3])}
@@ -1208,7 +1643,7 @@ def main():
                 return
             session = sys.argv[3:] == ["--pages"]
             text_chars = PAGE_TEXT_CHARS if session else 900
-            result = read_web(target, allowed, cookie, text_chars=text_chars)
+            result = read_web(target, allowed, cookie, text_chars=text_chars, rich=session)
             if session and (result.get("table_count") or result.get("link_count")):
                 result["usage"] = PAGE_USAGE
     except WebReadError as exc:

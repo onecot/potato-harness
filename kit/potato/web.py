@@ -3,6 +3,7 @@
 import json
 import re
 import shlex
+from copy import deepcopy
 from pathlib import Path
 
 from harbor.environments.base import BaseEnvironment
@@ -128,6 +129,15 @@ WEB_SUBMIT = {
     },
 }
 
+# With web_python on: a form or a JSON body.
+WEB_SUBMIT_JSON = deepcopy(WEB_SUBMIT)
+WEB_SUBMIT_JSON["function"]["description"] += (
+    " For a JSON API set json=true: fields is sent as the JSON body and the answer is returned."
+)
+WEB_SUBMIT_JSON["function"]["parameters"]["properties"].update(
+    fields={"type": "object"}, json={"type": "boolean"}
+)
+
 SCRIPT = Path(__file__).with_name("web_reader.py").read_text(encoding="utf-8")
 
 
@@ -137,8 +147,8 @@ def page_setup(
     """Source that predefines web_pages, and web_post if asked, in run_python."""
     # A module object keeps the reader's names out of the session and skips its main().
     origins = [list(item) for item in allowed]
-    names = "web_pages, web_post" if post else "web_pages"
-    loaded = f"module.page_reader({origins!r})"
+    names = "web_pages, web_code, web_post" if post else "web_pages, web_code"
+    loaded = f"module.page_reader({origins!r}), module.code_search()"
     if post:
         loaded += f", module.post_sender({origins!r})"
     return f"""def _load():
@@ -274,6 +284,7 @@ async def web_submit(
     *,
     method: str = "POST",
     log: bool = False,
+    as_json: bool = False,
 ) -> dict:
     """Run one form request in the container. A lost response is never retried."""
     try:
@@ -281,9 +292,10 @@ async def web_submit(
             return {"error": "Use an absolute URL on an origin named in the task."}
     except ValueError:
         return {"error": "Use an absolute HTTP(S) URL without credentials."}
-    payload = json.dumps(
-        {"url": url, "fields": fields, "method": method}, ensure_ascii=False
-    )
+    request = {"url": url, "fields": fields, "method": method}
+    if as_json:
+        request["json"] = True
+    payload = json.dumps(request, ensure_ascii=False)
     if len(payload.encode("utf-8", errors="replace")) > MAX_SUBMIT_BYTES:
         return {"error": "Form data exceeds 64 KiB."}
     command = shlex.join(
@@ -319,17 +331,21 @@ async def read_web_posts(
 
 def compact_posts(posts: list[dict]) -> list[dict]:
     """What the trajectory keeps about each web_post."""
-    return [
-        {
-            "url": post["url"],
-            "fields": {
-                name: str(value)[:200] for name, value in list(post["fields"].items())[:20]
-            },
-            "http_status": post["result"]["http_status"],
-            "needs_confirmation": post["result"]["needs_confirmation"],
-        }
-        for post in posts[:50]
-    ]
+    records = []
+    for post in posts[:50]:
+        fields = post["fields"]
+        if not isinstance(fields, dict):
+            fields = {"body": fields}
+        records.append(
+            {
+                "url": post["url"],
+                "fields": {name: str(value)[:200] for name, value in list(fields.items())[:20]},
+                "http_status": post["result"]["http_status"],
+                "needs_confirmation": post["result"]["needs_confirmation"],
+                **{key: post[key] for key in ("json", "error") if key in post},
+            }
+        )
+    return records
 
 
 def html_parsing_hint(code: str) -> str:
@@ -347,6 +363,8 @@ def track_confirmations(pending: list[dict], arguments: dict, result: dict) -> N
     """Keep the list of submits that still wait for their confirmation step."""
     status = result.get("http_status")
     method = arguments.get("method", "POST")
+    if arguments.get("json"):  # A JSON answer has no confirmation form.
+        return
     if method != "POST" or not isinstance(status, int) or status >= 400:
         return
     url = resolve_url(arguments["url"], arguments["url"])

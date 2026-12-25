@@ -56,7 +56,7 @@ class PythonSessionTest(IsolatedAsyncioTestCase):
             self.assertEqual(result.stdout.splitlines()[-1], "[]")
             self.assertIn("outside the origins", result.stdout)
             self.assertNotIn("secretvalue123", result.stdout + result.stderr)
-            self.assertEqual(session.names, ["web_pages"])
+            self.assertEqual(sorted(session.names), ["web_code", "web_pages"])
             await session.close()
 
     async def test_web_post_is_not_sent_again_after_a_restart(self):
