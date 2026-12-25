@@ -1,8 +1,10 @@
 """Expose the HTTP reader only for tasks with an explicit session and origin."""
 
+import base64
 import json
 import re
 import shlex
+import zlib
 from copy import deepcopy
 from pathlib import Path
 
@@ -13,6 +15,8 @@ from .web_reader import (
     MAX_BATCH_FILE_BYTES,
     MAX_BATCH_URLS,
     MAX_SUBMIT_BYTES,
+    POST_LOG,
+    SESSION_PATH,
     form_pairs,
     origin,
     resolve_url,
@@ -190,24 +194,31 @@ class PageGuard:
         )
 
 
-SCRIPT = Path(__file__).with_name("web_reader.py").read_text(encoding="utf-8")
+_SOURCE = Path(__file__).with_name("web_reader.py").read_bytes().replace(b"\r\n", b"\n")
+# The reader travels as one exec argument (limit about 128 KB), so it is sent compressed.
+_UNPACK = f"zlib.decompress(base64.b85decode({base64.b85encode(zlib.compress(_SOURCE, 9))!r}))"
+SCRIPT = f"import base64,zlib\nexec(compile({_UNPACK},'web_reader','exec'))"
 
 
 def page_setup(
-    allowed: tuple[tuple[str, str, int], ...], *, post: bool = False
+    allowed: tuple[tuple[str, str, int], ...],
+    *,
+    post: bool = False,
+    session_path: str = SESSION_PATH,
+    log_path: str = POST_LOG,
 ) -> str:
-    """Source that predefines web_pages, and web_post if asked, in run_python."""
+    """Source that predefines web_pages, web_rows, web_code and maybe web_post in run_python."""
     # A module object keeps the reader's names out of the session and skips its main().
     origins = [list(item) for item in allowed]
-    names = "web_pages, web_code, web_post" if post else "web_pages, web_code"
-    reader = f"{origins!r}" if post else f"{origins!r}, post=False"
-    loaded = f"module.page_reader({reader}), module.code_search()"
+    names = "web_pages, web_rows, web_code" + (", web_post" if post else "")
+    loaded = "reader, reader.rows, module.code_search()"
     if post:
-        loaded += f", module.post_sender({origins!r})"
+        loaded += f", module.post_sender({origins!r}, {session_path!r}, {log_path!r})"
     return f"""def _load():
-    import types
+    import base64, types, zlib
     module = types.ModuleType("potato_web_reader")
-    exec(compile({SCRIPT!r}, "web_reader", "exec"), module.__dict__)
+    exec(compile({_UNPACK}, "web_reader", "exec"), module.__dict__)
+    reader = module.page_reader({origins!r}, {session_path!r}, post={post})
     return {loaded}
 {names} = _load()
 del _load
@@ -354,6 +365,26 @@ async def map_site(
     except Exception:  # The map is optional help.
         pass
     return []
+
+
+async def fetch_documents(
+    urls: list[str],
+    allowed: tuple[tuple[str, str, int], ...],
+    environment: BaseEnvironment,
+    timeout_sec: int = 20,
+) -> list[dict]:
+    """Download linked documents into the container: [{url, path}] or [{url, error}]."""
+    command = shlex.join(
+        ["python3", "-I", "-c", SCRIPT, "--fetch", json.dumps(urls), json.dumps(allowed)]
+    )
+    try:
+        result = await environment.exec(command, timeout_sec=timeout_sec)
+        data = json.loads(result.stdout or "")
+        if result.return_code == 0:
+            return data["files"]
+    except Exception:  # The documents are optional help.
+        pass
+    return [{"url": url, "error": "download failed"} for url in urls]
 
 
 async def web_submit(

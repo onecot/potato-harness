@@ -568,7 +568,8 @@ class WebPagesTest(TestCase):
         self.assertEqual([page["url"] for page in pages], urls)
         self.assertEqual(PageHandler.requests, ["/p/2", "/p/1"])
         self.assertEqual(
-            set(pages[0]), {"url", "title", "text", "details", "tables", "forms", "links"}
+            set(pages[0]),
+            {"ok", "url", "final_url", "title", "text", "details", "tables", "forms", "links"},
         )
         self.assertEqual(pages[0]["tables"], [{"headers": ["Item"], "rows": [["Pen"]]}])
         self.assertIn("[redacted]", pages[0]["text"])
@@ -630,7 +631,7 @@ class WebPagesTest(TestCase):
         self.assertEqual(set(attached), {"url", "file_path", "content_type"})
         saved = Path(result["result_path"]).read_text()
         self.assertNotIn("secretvalue123", saved + json.dumps(result))
-        full = json.loads(saved)["results"][1]
+        full = json.loads(saved)["pages"][1]
         self.assertIn("Home menu", full["text"])
         self.assertGreater(len(full["text"]), 9000)
         self.assertEqual(full["tables"][0]["rows"], [["Pen"]])

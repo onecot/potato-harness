@@ -128,7 +128,7 @@ class AppTest(TestCase):
         )
         self.assertLessEqual(sum(len(p["text"]) for p in batch["pages"]), 6000)
         self.assertTrue(batch["pages"][1]["shortened"])
-        saved = json.loads(Path(batch["result_path"]).read_text())["results"]
+        saved = json.loads(Path(batch["result_path"]).read_text())["pages"]
         self.assertEqual(saved[0]["json"]["total"], 812)
         self.assertEqual(read_web(url, self.allowed, self.cookie)["kind"], "file")
 

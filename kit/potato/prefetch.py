@@ -11,7 +11,7 @@ from harbor.environments.base import BaseEnvironment
 from .documents import DocumentReader
 from .outputs import output_paths
 from .verify import rule_documents
-from .web import map_site, origin, web_get
+from .web import fetch_documents, map_site, origin, web_get
 
 APP_ROOT = "/app"
 TIME_LIMIT = 75
@@ -20,6 +20,9 @@ OTHER_LIMIT = 40  # Files and pages beyond which only /app/files is read.
 PAGE_CHARS = 2500
 MAX_LINKS = 40
 MAX_URLS = 2
+MAX_DOCUMENTS = 5
+DOCUMENT_TYPES = (".pdf", ".docx", ".png", ".jpg", ".jpeg")
+PAGE_WAIT = 30  # How long local documents wait for links found on the site.
 SITE_MAP = "Site pages (each with one sample record):"
 READ_ALL = "Read all records you need with web_pages(urls) in run_python."
 HEADER = "Inputs read by the harness before your first call. Do not read them again"
@@ -127,7 +130,8 @@ def document_text(result: dict) -> str:
     rules = rule_documents(result)
     lines = ["Documents:"]
     for item in sorted(result["files"], key=lambda item: item["path"] not in rules):
-        head = f"[{item['path']} | {item['kind']} | pages: {item['pages']}"
+        label = f"{item['url']} (saved {item['path']})" if "url" in item else item["path"]
+        head = f"[{label} | {item['kind']} | pages: {item['pages']}"
         head += " | shortened]" if item.get("shortened") else "]"
         lines.append(head)
         if item["text"]:
@@ -149,7 +153,7 @@ def _only_navigation(result: dict) -> bool:
     )
 
 
-async def _entry_page(url, origins, environment, web_post: bool = True) -> str:
+async def _entry_page(url, origins, environment, web_post: bool = True, links=None) -> str:
     result = await web_get(
         url, origins, environment, 30, web_batch=False, web_python=True, web_post=web_post
     )
@@ -167,6 +171,14 @@ async def _entry_page(url, origins, environment, web_post: bool = True) -> str:
     sections = []
     if result.get("kind") == "html" and "app" not in result:
         sections = await map_site(url, origins, environment)
+    if links is not None:
+        links += [
+            document["url"]
+            for section in sections
+            for document in section.get("documents", [])
+        ]
+    if any(section["url"] == result.get("url") for section in sections):
+        result.pop("text", None)  # The map already shows this page.
     if sections and _only_navigation(result):  # The map says where its links lead.
         result = {key: result[key] for key in ("url", "title", "data_path") if key in result}
     text = f"Entry page {url}:\n{json.dumps(result, ensure_ascii=False)}"
@@ -215,7 +227,7 @@ async def read_inputs(
         except Exception as exc:  # noqa: BLE001 - prefetch is optional help
             return f"{name}: failed ({type(exc).__name__})."
 
-    async def read(paths: list[str]) -> str:
+    async def read(paths: list[str], sources: dict[str, str]) -> str:
         nonlocal documents
         result = await reader.read(
             paths,
@@ -226,6 +238,9 @@ async def read_inputs(
         )
         if "error" in result:
             return f"Documents: {result['error']}"
+        for item in result["files"]:
+            if item["path"] in sources:
+                item["url"] = sources[item["path"]]
         documents = result
         return document_text(result)
 
@@ -247,23 +262,39 @@ async def read_inputs(
         work = []
         if any(name.endswith(WORKBOOKS) for name in names):
             work.append(part("openpyxl", _openpyxl(environment)))
-        if reader is not None and listing is not None:
-            paths, unread = documents_to_read(listing)
+        if reader is not None:
+            paths, unread = documents_to_read(listing) if listing is not None else ([], [])
             if unread:
                 sections.append(
                     f"Not read yet: {', '.join(unread)}. Use read_documents for them."
                 )
-            if paths:
-                work.append(part("Documents", read(paths)))
+            # Documents linked on the site are read together with the local files.
+            if entries:
+                await asyncio.wait(entries, timeout=max(0.01, min(PAGE_WAIT, end - monotonic())))
+            urls = [
+                url
+                for url in dict.fromkeys(links)
+                if url.lower().split("?")[0].endswith(DOCUMENT_TYPES)
+            ][:MAX_DOCUMENTS]
+            sources = {}
+            if urls:
+                for item in await fetch_documents(urls, origins, environment):
+                    if "path" in item:
+                        sources[item["path"]] = item["url"]
+                    else:
+                        sections.append(f"Document {item['url']}: not downloaded ({item['error']}).")
+            if paths or sources:
+                work.append(part("Documents", read([*paths, *sources], sources)))
         return sections + await asyncio.gather(*work)
 
-    listed, *pages = await asyncio.gather(
-        inputs(),
-        *(
-            part(f"Entry page {url}", _entry_page(url, origins, environment, web_post))
-            for url in entry_urls(instruction, origins)
-        ),
-    )
+    links: list[str] = []
+    entries = [
+        asyncio.ensure_future(
+            part(f"Entry page {url}", _entry_page(url, origins, environment, web_post, links))
+        )
+        for url in entry_urls(instruction, origins)
+    ]
+    listed, *pages = await asyncio.gather(inputs(), *entries)
     first = (
         f"{HEADER}; full texts are in {documents['result_path']} (JSON path -> text)."
         if documents
