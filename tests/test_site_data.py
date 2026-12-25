@@ -85,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
                 for i in range(1, 61)
             )
             body = (f"<title>Claims - ACME</title>{NAV}<table><tr><th>Số CT<th>Người<th>TT{rows}</table>"
-                    "<h2>Trả hàng</h2><table><tr><th>Số<th>Chứng từ<tr><td>1<td>C042</table>")
+                    "<h2>Trả hàng</h2><table><tr><th>Số<th>Chứng từ<tr><td>1<td>hỏi về C042.</table>")
         elif path == "/claims":
             body = (
                 f"<title>{query['id'][0]} - ACME</title>{NAV}<dl><dt>Chức danh</dt><dd>Nhân viên</dd>"
@@ -179,7 +179,7 @@ class SiteTest(TestCase):
                       "Khoản | Tiền: Phòng | 800.000)", text)
         self.assertIn("C007 | NV-7 | CD\n  + Mã: C007-x", text)
         self.assertNotIn("C008", text)
-        self.assertIn('### site["Trả hàng"], 1 of 1 rows\nSố | Chứng từ\n1 | C042', text)
+        self.assertIn('### site["Trả hàng"], 1 of 1 rows\nSố | Chứng từ\n1 | hỏi về C042.', text)
         self.assertIn("Never guess URLs", text)
 
     def test_long_rows_are_cut(self):

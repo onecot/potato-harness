@@ -180,7 +180,7 @@ class ContextTest(TestCase):
         self.add_pair('{"return_code": 0, "stdout": "saved"}')
         checking = request_messages(self.history, 9, missing=[])
         self.assertNotIn(path, str(checking))
-        self.assertIn("Check their saved contents", checking[-1]["content"])
+        self.assertIn("Otherwise check them once", checking[-1]["content"])
         self.assertNotIn("harness_note", checking[-3]["content"])
 
     def test_checkpoint_note_is_one_request_and_distinguishes_observation_from_unknown(self):

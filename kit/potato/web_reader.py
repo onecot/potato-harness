@@ -2000,9 +2000,9 @@ def read_site(
             item["rows"] if len(item["rows"]) <= SITE_OPEN_ROWS
             else _open_rows(item["rows"], item["states"], set(ids))
         )
-    named = {
-        _cell(value) for item in lists for row in item["show"]
-        for key, value in row.items() if key != "_url" and isinstance(value, str)
+    named = {  # Also a code in the middle of a message.
+        word for item in lists for row in item["show"] for key, value in row.items() if key != "_url"
+        for word in re.findall(r"\w[\w./-]*\w", _dump(value) if isinstance(value, (dict, list)) else _cell(value))
     }
     for item in lists:
         if len(item["rows"]) > SITE_OPEN_ROWS and item["columns"]:
