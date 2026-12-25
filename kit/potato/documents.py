@@ -471,6 +471,7 @@ import base64, json, os, sys
 
 folder, budget = sys.argv[1], int(sys.argv[2])
 first = sys.argv[3]
+aliases = json.loads(sys.argv[4])
 with open(os.path.join(folder, "manifest.json")) as f:
     manifest = json.load(f)
 with open(os.path.join(folder, "pages.b64")) as f:
@@ -494,7 +495,8 @@ for index, entry in enumerate(manifest["files"], 1):
 
 result_path = os.path.join(folder, "result.json")
 with open(result_path, "w", encoding="utf-8") as f:
-    json.dump({e["path"]: t for e, t in zip(manifest["files"], texts) if t}, f, ensure_ascii=False)
+    json.dump({aliases.get(e["path"], e["path"]): t for e, t in zip(manifest["files"], texts) if t},
+              f, ensure_ascii=False)
 
 # Short files are shown in full; the long ones share what is left equally.
 take, left = [0] * len(texts), budget
@@ -594,6 +596,8 @@ class DocumentReader:
         self.records: list[dict] = []
         self.complete: dict[str, str] = {}  # Files read without errors -> their result file.
         self.reopened: set[tuple] = set()
+        # With web_python: download(urls, environment) -> [{url, path}] or [{url, error}].
+        self.download = None
 
     def take_records(self) -> list[dict]:
         records, self.records = self.records, []
@@ -633,7 +637,19 @@ class DocumentReader:
         inline_chars: int = INLINE_CHARS,
         limit: float = CALL_LIMIT,
         first: str = "",
+        aliases: dict[str, str] | None = None,  # Saved path -> the name to report.
+        parallel: int = PARALLEL,
     ) -> dict:
+        aliases, unfetched = dict(aliases or {}), []
+        urls = [path for path in paths if path.startswith(("http://", "https://"))]
+        if urls and self.download is not None:
+            paths = [path for path in paths if path not in urls]
+            for item in await self.download(urls, environment):
+                if "path" in item:
+                    paths.append(item["path"])
+                    aliases[item["path"]] = item["url"]
+                else:
+                    unfetched.append({"path": item["url"], "error": item["error"]})
         start = self.clock()
         budget = min(CALL_LIMIT, limit, self.deadline - start - TIME_RESERVE)
         if budget < 10:
@@ -664,10 +680,15 @@ class DocumentReader:
                     texts.setdefault(str(index), {})[str(page["page"])] = self.cache[page["key"]]
                 else:
                     pending.append(page)
-        await self._transcribe_all(pending, environment, end - ASSEMBLE_RESERVE, texts, failures)
-        return await self._assemble(
-            manifest, texts, pending, failures, environment, end, inline_chars, first
+        await self._transcribe_all(
+            pending, environment, end - ASSEMBLE_RESERVE, texts, failures, parallel
         )
+        result = await self._assemble(
+            manifest, texts, pending, failures, environment, end, inline_chars, first, aliases
+        )
+        if unfetched and "errors" in result:
+            result["errors"] += unfetched
+        return result
 
     async def read_pictures(self, urls: list[str], limit: float = PICTURE_LIMIT) -> str:
         """The text of a document that is only on the screen, in one or several pictures. "" if unreadable."""
@@ -686,8 +707,10 @@ class DocumentReader:
         texts = [self.cache.get(page["key"], "") for page in pages]
         return "\n".join(texts).strip() if all(texts) else ""
 
-    async def _transcribe_all(self, pages, environment, end, texts, failures) -> None:
-        limit = asyncio.Semaphore(PARALLEL)
+    async def _transcribe_all(
+        self, pages, environment, end, texts, failures, parallel: int = PARALLEL
+    ) -> None:
+        limit = asyncio.Semaphore(parallel)
 
         def keep(page: dict, text: str, complete: bool = True) -> None:
             texts.setdefault(str(page["index"]), {})[str(page["page"])] = text
@@ -802,7 +825,7 @@ class DocumentReader:
                 return None, type(exc).__name__
 
     async def _assemble(
-        self, manifest, texts, pending, failures, environment, end, inline_chars, first
+        self, manifest, texts, pending, failures, environment, end, inline_chars, first, aliases
     ) -> dict:
         folder = manifest["folder"]
         store = shlex.quote(f"{folder}/pages.b64")
@@ -821,7 +844,10 @@ class DocumentReader:
                 return failed
         output = await _run_json(
             environment,
-            _command(_ASSEMBLE, folder, str(inline_chars), first),
+            _command(
+                _ASSEMBLE, folder, str(inline_chars), first,
+                json.dumps(aliases, separators=(",", ":")),
+            ),
             max(10, min(30, end - self.clock())),
         )
         if not isinstance(output, dict):
@@ -836,20 +862,21 @@ class DocumentReader:
         files, errors = [], []
         for entry, shown in zip(manifest["files"], output["files"]):
             item = {key: entry[key] for key in ("path", "kind", "pages")}
+            name = item["path"] = aliases.get(entry["path"], entry["path"])
             item["text"] = shown["text"]
             if shown["shortened"]:
                 item["shortened"] = True
             if "error" not in entry and entry["path"] not in lost and shown["text"].strip():
-                self.complete[entry["path"]] = output["result_path"]
+                self.complete[name] = output["result_path"]
             if "note" in entry:
                 item["note"] = entry["note"]
             files.append(item)
             if "error" in entry:
-                errors.append({"path": entry["path"], "error": entry["error"].strip()})
+                errors.append({"path": name, "error": entry["error"].strip()})
             for reason, numbers in lost.get(entry["path"], {}).items():
                 listed = ", ".join(map(str, numbers))
                 errors.append(
-                    {"path": entry["path"], "error": f"Pages {listed} incomplete: {reason}."}
+                    {"path": name, "error": f"Pages {listed} incomplete: {reason}."}
                 )
         if manifest["omitted"]:
             errors.append(

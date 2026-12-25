@@ -1,0 +1,272 @@
+"""site_data: the whole site read once, the dict-like pages, record details and URL documents."""
+
+import asyncio
+import io
+import json
+import shlex
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
+
+import test_agent
+from harbor.environments.base import ExecResult
+from potato.agent import SITE_PROMPT, Potato
+from potato.prefetch import site_documents, site_text
+from potato.tools import ToolArgumentsError, parse_call, tool_definitions
+from potato.web import SITE_SETUP
+from potato.web_reader import Page, page_reader, read_site
+from test_agent import reply, tool
+from test_documents import PNG, Base
+from test_tools import run_local
+
+MAIL = """<h1>Thư</h1><dl><dt>Tiêu đề</dt><dd>Yêu cầu A</dd></dl><pre class='thu'>Chào bạn,
+xin duyệt.</pre><form method=post><table>
+<tr><th>Tiêu đề</th><td><input name=t value='Re: Yêu cầu A'></td></tr>
+<tr><th>Nội dung</th><td><textarea name=n></textarea></td></tr>
+<tr><th>Gửi tới</th><td><input name=to value='an@a.vn'></td></tr>
+<tr><th>Trạng thái</th><td><select name=s><option selected>Mới</option></select></td></tr></table></form>"""
+
+
+class DetailsTest(TestCase):
+    def test_reply_form_does_not_hide_the_mail(self):
+        page = Page("http://a.local/m")
+        page.feed(MAIL)
+        details = page.snapshot("http://a.local/m")["details"]
+        self.assertEqual(details["Tiêu đề"], "Yêu cầu A")
+        self.assertEqual(details["Nội dung"], "Chào bạn,\nxin duyệt.")
+        self.assertEqual(details["Gửi tới"], "an@a.vn")
+        self.assertEqual(details["Trạng thái"], "Mới")
+
+    def test_ticket_block_and_pictures(self):
+        page = Page("http://a.local/t")
+        page.feed("<div class='noi-dung'><p>Máy <b>hỏng</b></p></div><img src='/f/scan.png' alt=''>"
+                  "<img src='data:image/png;base64,x'>")
+        snapshot = page.snapshot("http://a.local/t")
+        self.assertEqual(snapshot["details"], {"Nội dung": "Máy hỏng"})
+        self.assertEqual(
+            snapshot["links"], [{"text": "scan.png", "url": "http://a.local/f/scan.png", "image": True}]
+        )
+
+
+NAV = '<a href="/">Home</a><a href="/tickets">Tickets</a><img src="/logo.png">'
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        path, query = urlsplit(self.path).path, parse_qs(urlsplit(self.path).query)
+        kind, body = "text/html; charset=utf-8", ""
+        if path == "/":
+            body = f"<title>Home - ACME</title>{NAV}"
+        elif path == "/tickets" and "id" not in query:
+            body = (
+                f"<title>Tickets - ACME</title>{NAV}<table><tr><th>Id<th>TT"
+                '<tr><td><a href="/tickets?id=1">T1</a><td>mới'
+                '<tr><td><a href="/tickets?id=2">T2</a><td>mới</table>'
+                "<h2>Thư đã gửi</h2><table><tr><th>Đến<tr><td>an@a.vn</table>"
+            )
+        elif path == "/tickets":
+            number = query["id"][0]
+            body = (
+                f"<title>T{number} - ACME</title>{NAV}<dl><dt>Mã</dt><dd>T{number}</dd></dl>"
+                f'<a href="/file?ten=a{number}.pdf#view=FitH">hóa đơn</a>'
+                f'<a href="/data{number}.xml">xml</a><img src="/shot{number}">'
+            )
+        elif path.startswith("/data"):
+            kind, body = "application/xml", "<hoadon/>"
+        elif path == "/app":
+            body = '<title>App</title><div id=x></div><script src="/app.js"></script>'
+        elif path == "/app.js":
+            kind = "text/javascript"
+            body = ('fetch("/api/claims");fetch("/api/claims/"+id);'
+                    'window.open(`/api/attachments/${name}`)')
+        elif path == "/api/claims":
+            kind, body = "application/json", '{"items":[{"id":"C1","scan":"hd 1.png"}],"total":1}'
+        elif path == "/api/claims/C1":
+            kind, body = "application/json", '{"id":"C1","scan":"hd 1.png","attachment":"x.xml"}'
+        elif path.startswith("/api/attachments/"):
+            kind, body = "text/plain", "text of " + path.rsplit("/", 1)[1]
+        data = body.encode()
+        self.send_response(200 if body else 404)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class SiteTest(TestCase):
+    cookie = "session=secretvalue123"
+
+    def setUp(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_port}"
+        self.allowed = {("http", "127.0.0.1", server.server_port)}
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.session, self.saved = folder / "session", folder / "site.json"
+        self.session.write_text(self.cookie, encoding="utf-8")
+
+    def site(self, path):
+        summary = read_site(self.base + path, self.allowed, str(self.session), str(self.saved))
+        return summary, json.loads(self.saved.read_text(encoding="utf-8"))
+
+    def test_html_lists_record_pages_and_files(self):
+        summary, site = self.site("/")
+        self.assertEqual(list(site), ["Tickets", "Thư đã gửi"])
+        row = site["Tickets"][1]
+        self.assertEqual((row["Id"], row["_url"]), ("T2", self.base + "/tickets?id=2"))
+        self.assertEqual(row["_page"]["details"], {"Mã": "T2"})
+        self.assertEqual(
+            {f["name"]: f["text"] for f in row["_files"]},
+            {"a2.pdf": "", "data2.xml": "<hoadon/>", "shot2": ""},
+        )
+        links = [link["url"] for link in row["_page"]["links"]]
+        self.assertNotIn(self.base + "/tickets", links)
+        self.assertEqual(site["Thư đã gửi"], [{"Đến": "an@a.vn", "_files": []}])
+        self.assertEqual(len(summary["documents"]), 4)
+        entry = summary["lists"][0]
+        self.assertEqual((entry["count"], entry["record_pages"], entry["documents"]), (2, "all", 6))
+        self.assertEqual(entry["text"], "<hoadon/>")
+        text = site_text(summary)
+        self.assertIn('site["Tickets"] is a list of dicts: row["Id"]', text)
+        self.assertIn('row["_files"][0]["text"]', text)
+        self.assertNotIn("secretvalue", text + self.saved.read_text(encoding="utf-8"))
+
+    def test_limits_keep_the_rows(self):
+        with patch("potato.web_reader.SITE_ROWS_ONLY", 1):
+            summary, site = self.site("/")
+        self.assertEqual(summary["lists"][0]["record_pages"], "rows only")
+        self.assertNotIn("_page", site["Tickets"][0])
+
+    def test_javascript_app(self):
+        summary, site = self.site("/app")
+        row = site["claims"][0]
+        self.assertEqual(row["_url"], self.base + "/api/claims/C1")
+        self.assertEqual(row["_page"]["json"]["attachment"], "x.xml")
+        self.assertEqual(
+            row["_files"],
+            [
+                {"name": "hd 1.png", "url": self.base + "/api/attachments/hd%201.png", "text": ""},
+                {"name": "x.xml", "url": self.base + "/api/attachments/x.xml", "text": "text of x.xml"},
+            ],
+        )
+
+    def test_pages_work_as_list_and_dict(self):
+        web_pages = page_reader([list(a) for a in self.allowed], str(self.session))
+        urls = [self.base + "/tickets?id=1", self.base + "/tickets?id=2"]
+        with patch("sys.stdout", new_callable=io.StringIO):
+            pages = web_pages(urls)
+        self.assertEqual([p["url"] for p in pages], urls)
+        self.assertIs(pages[urls[1]], pages[1])
+        self.assertIs(pages.get(urls[0]), pages[0])
+        self.assertIsNone(pages.get("x"))
+        self.assertIn(urls[0], pages)
+        self.assertEqual(list(pages.keys()), urls)
+        self.assertEqual(list(pages.values()), pages[:])
+        self.assertEqual([url for url, _ in pages.items()], urls)
+        self.assertEqual(len(json.loads(json.dumps(pages)) + pages), 4)
+
+
+class SetupTest(TestCase):
+    def test_site_is_defined_only_with_the_file(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        site, texts = folder / "site.json", folder / "texts.json"
+        source = SITE_SETUP.replace("/tmp/potato-site.json", site.as_posix())
+        source = source.replace("/tmp/potato-site-texts.json", texts.as_posix())
+        namespace = {}
+        exec(source, namespace)
+        self.assertNotIn("site", namespace)
+        site.write_text('{"L":[{"_files":[{"url":"u","text":""}]}]}', encoding="utf-8")
+        texts.write_text('{"u":"long text"}', encoding="utf-8")
+        exec(source, namespace)
+        self.assertEqual(namespace["site"]["L"][0]["_files"][0]["text"], "long text")
+
+
+class UrlDocumentTest(Base):
+    async def test_urls_are_downloaded_and_named_by_url(self):
+        url = "http://a.local/f/scan.png"
+        saved = self.write("saved.png", PNG)
+        reader = self.reader()
+        reader.download = AsyncMock(return_value=[
+            {"url": url, "path": saved}, {"url": url + "2", "error": "HTTP 404."}
+        ])
+        result = await self.read([url, url + "2"], reader)
+        self.assertEqual([f["path"] for f in result["files"]], [url])
+        self.assertEqual(result["errors"], [{"path": url + "2", "error": "HTTP 404."}])
+        self.assertEqual(list(self.full(result)), [url])
+
+    def test_argument_and_description(self):
+        def parse(**kwargs):
+            call = tool(json.dumps({"paths": ["http://a.local/x.pdf"]}), "read_documents")
+            return parse_call(reply(call), documents=True, **kwargs)
+
+        parse(web_python=True)
+        with self.assertRaises(ToolArgumentsError):
+            parse()
+        for web_python in (False, True):
+            tools = tool_definitions(False, documents=True, web=True, web_python=web_python)
+            found = next(t for t in tools if t["function"]["name"] == "read_documents")
+            self.assertEqual("http(s) URLs" in found["function"]["description"], web_python)
+
+
+class SiteDocumentsTest(IsolatedAsyncioTestCase):
+    async def test_reads_in_parallel_and_refuses_too_many_pages(self):
+        summary = {"documents": [["http://a.local/a.pdf", "a.pdf", "mails"]], "left_out": 0}
+        env = AsyncMock()
+        reader = MagicMock()
+        reader.read = AsyncMock(return_value={
+            "result_path": "/tmp/r.json", "errors": [],
+            "files": [{"path": "http://a.local/a.pdf", "text": "Hóa đơn"}],
+        })
+        for pages in (2, 121):
+            item = {"url": "http://a.local/a.pdf", "path": "/tmp/a.pdf", "pages": pages}
+            with patch("potato.prefetch.fetch_documents", AsyncMock(return_value=[item])):
+                note = await site_documents(summary, reader, env, ())
+            if pages == 2:
+                self.assertIn("1 of 1 read", note)
+                self.assertIn('Sample of site["mails"]', note)
+                self.assertIn("Hóa đơn", note)
+                self.assertEqual(reader.read.await_args.kwargs["parallel"], 5)
+                self.assertIn("potato-site-texts.json", env.exec.await_args.args[0])
+            else:
+                self.assertIn("121 pages", note)
+                self.assertEqual(reader.read.await_count, 1)
+
+
+class SiteAgentTest(IsolatedAsyncioTestCase):
+    asyncSetUp = test_agent.PotatoTest.asyncSetUp
+    read_trace = test_agent.PotatoTest.read_trace
+
+    async def test_documents_are_appended_after_the_first_message(self):
+        async def read_inputs(*args, site_data=False, tasks=None, **kwargs):
+            self.assertTrue(site_data)
+
+            async def work():
+                await asyncio.sleep(0)
+                return "Site documents: 1 of 1 read."
+
+            tasks.append(asyncio.create_task(work()))
+            return "FIRST", None
+
+        self.env.exec.side_effect = run_local
+        self.create.side_effect = [reply(tool("{}", "finish"))]
+        self.agent.options = Potato.parse_options({
+            "prefetch": True, "documents": True, "verify": False,
+            "web_python": True, "site_data": True,
+        })
+        with patch("potato.agent.read_inputs", read_inputs):
+            await self.agent.run("Inspect http://shop.local:8000/ with /app/.session", self.env, self.context)
+        trace = self.read_trace()
+        self.assertIn(SITE_PROMPT, trace.steps[0].message)
+        self.assertEqual(trace.steps[3].message, "Site documents: 1 of 1 read.")
+        self.assertEqual(trace.steps[3].extra, {"harness_context": True})
+        sent = self.create.await_args.kwargs["messages"]
+        self.assertTrue(sent[1]["content"].endswith("FIRST\n\nSite documents: 1 of 1 read."))

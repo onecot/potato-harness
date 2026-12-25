@@ -17,6 +17,8 @@ from .web_reader import (
     MAX_SUBMIT_BYTES,
     POST_LOG,
     SESSION_PATH,
+    SITE_PATH,
+    SITE_TEXTS,
     form_pairs,
     origin,
     resolve_url,
@@ -365,6 +367,49 @@ async def map_site(
     except Exception:  # The map is optional help.
         pass
     return []
+
+
+async def read_site(
+    url: str,
+    allowed: tuple[tuple[str, str, int], ...],
+    environment: BaseEnvironment,
+    timeout_sec: int = 30,
+) -> dict | None:
+    """Read the whole site into the container; a summary, or None when unavailable."""
+    command = shlex.join(["python3", "-I", "-c", SCRIPT, "--site", url, json.dumps(allowed)])
+    try:
+        result = await environment.exec(command, timeout_sec=timeout_sec)
+        data = json.loads(result.stdout or "")
+        if result.return_code == 0 and data.get("lists"):
+            return data
+    except Exception:  # The site map is the fallback.
+        pass
+    return None
+
+
+# Defines `site` when the harness has read the whole site.
+SITE_SETUP = f"""def _load():
+    import json
+    try:
+        with open({SITE_PATH!r}, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    try:
+        with open({SITE_TEXTS!r}, encoding="utf-8") as f:
+            texts = json.load(f)
+    except (OSError, ValueError):
+        texts = {{}}
+    for rows in data.values():
+        for row in rows:
+            for file in row["_files"]:
+                file["text"] = texts.get(file["url"]) or file["text"]
+    return data
+_site = _load()
+if _site is not None:
+    site = _site
+del _load, _site
+"""
 
 
 async def fetch_documents(

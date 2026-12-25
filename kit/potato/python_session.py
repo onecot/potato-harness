@@ -81,7 +81,7 @@ def live_names():
             continue
         if type(value) is types.FunctionType:
             functions.append(name)
-        elif type(value) is dict or type(value) is list or type(value) is set:
+        elif isinstance(value, (dict, list, set)):
             tables.append(name)
         elif type(value) is not types.ModuleType:
             other.append(name)

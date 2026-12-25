@@ -237,7 +237,13 @@ def tool_definitions(
             read_pdf_tool["function"]["parameters"]["properties"].pop(key, None)
     if documents:
         after = next(i for i, t in enumerate(tools) if t["function"]["name"] == "read_pdf")
-        tools.insert(after + 1, deepcopy(READ_DOCUMENTS))
+        reading = deepcopy(READ_DOCUMENTS)
+        if web_python:
+            reading["function"]["description"] += (
+                " paths may also hold http(s) URLs of the task site: they are downloaded with the "
+                "session cookie, and result_path maps each URL to its text."
+            )
+        tools.insert(after + 1, reading)
     if copy_enabled:
         tools.insert(-1, deepcopy(COPY_FILES))
     if not planning:
@@ -374,7 +380,9 @@ def parse_call(
             set(args) - allowed
             or not isinstance(paths, list) or not 1 <= len(paths) <= MAX_PATHS
             or not all(
-                isinstance(p, str) and p.startswith("/") and "\x00" not in p for p in paths
+                isinstance(p, str) and "\x00" not in p
+                and p.startswith(("/", "http://", "https://") if web_python else "/")
+                for p in paths
             )
         ):
             raise ToolArgumentsError(tool_call)
