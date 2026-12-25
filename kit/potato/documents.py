@@ -391,7 +391,9 @@ def read_xlsx(entry, index, source):
         entry["note"] = "Not a readable document. Open it in run_python."
         return
     entry["kind"] = "xlsx"
-    entry["note"] = "Edit with openpyxl; keep other cells and formats unchanged."
+    entry["note"] = (
+        "Edit with openpyxl; keep other cells and formats unchanged. "
+        "The name of a value is at the top of its column, not in its line.")
     save(entry, index, text)
 
 def read_file(entry, index):
