@@ -539,6 +539,8 @@ Lô `v43-20261226-c` (V4.3, commit `b50c0cc`, 4 bài song song) là lô Public-1
 | Thử tên trường của biểu mẫu nhiều lượt trước khi gửi được | Nêu đúng tên trường lấy từ biểu mẫu và mã của trang |
 | Làm thêm việc ngoài đề, như gửi báo giá cho thư hỏi giá | Bản quy tắc nêu nghĩa của câu “không thao tác nào khác”: bản ghi không thuộc trường hợp nào thì để nguyên |
 | Phải cắt ảnh bằng nhiều lượt để xem một vùng nhỏ | `view_image` nhận `regions`: nhiều vùng của nhiều ảnh, phóng to trong một lượt |
+| Lỗi `KeyError: '_page'` ở danh sách dài, vì chỉ vài dòng có sẵn trang chi tiết | Trang chi tiết tự được đọc khi code dùng tới; sai tên cột thì lỗi nêu các cột có sẵn |
+| Import PIL, numpy, docx, fitz khi máy không có, mất một lượt mỗi lần | Tin nhắn đầu ghi các thư viện chưa cài |
 | Bốn bài D5 song song chạm trần 200.000 token mỗi phút, có bài chờ 159 giây | Chạy ba bài song song |
 
 **Phép thử đã làm.** Lời giải thứ hai bắt đúng cả 8 ô sai của `d2.cong-theo-thang.s0100` và không báo nhầm ở sáu bài D2 đã đúng. V Flash làm người giải thứ hai thì báo nhầm nên không dùng. Với phiếu viết tay, V Flash và V Swift sai ở những chỗ khác nhau, nên chỗ lệch chỉ ra đúng nơi cần xem lại.
