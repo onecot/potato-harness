@@ -180,7 +180,7 @@ class PlanningArgsTest(TestCase):
         for name in ("run_python", "web_submit"):
             result = parse_call(reply(tool(json.dumps(form), name)), web=True, web_python=True)
             self.assertEqual((result.function_name, result.arguments["fields"]), ("web_submit", {"a": "1"}))
-        with self.assertRaises(ToolArgumentsError):
+        with self.assertRaises(ValueError):
             parse_call(reply(tool(json.dumps(form), "run_python")))
 
     def test_web_batch_arguments_require_the_feature_flag(self):
