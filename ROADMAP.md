@@ -522,6 +522,22 @@ V4.2 dùng 131 lượt và 1.440.879 token, so với 143 lượt và 1.369.646 t
 
 Các lượt Public trên đây là smoke test dựa trên đầu ra quan sát được. Hiệu quả riêng của từng cờ cần được kiểm chứng trên đề khác quy trình.
 
+### V4.4 · Kiểm tra chéo cho Public-100
+
+Lô `v43-20261226-c` (V4.3, commit `b50c0cc`, 4 bài song song) là lô Public-100 đầu tiên. Kết quả được đối chiếu tay với đáp án tính độc lập, không phải điểm của BTC. Mỗi nguyên nhân sai lặp lại được sửa ở phần dùng chung, không viết riêng cho đề nào:
+
+| Nguyên nhân thấy trong log | Cách sửa ở V4.4 |
+|---|---|
+| V Pro suy luận tới trần 8.192 token rồi bị cắt, mất khoảng 100 giây và toàn bộ phần đã nghĩ | Ước lượng token ngay khi nhận dòng, dừng ở khoảng 5.000 token, đưa phần đã nghĩ lại cho model và tắt thinking |
+| Câu trả lời không có lệnh gọi tool hai lần liền làm bài kết thúc sớm | Hỏi lại tối đa ba lần mỗi lượt, kèm phần đã nghĩ |
+| Code tính sai mà không có gì đối chiếu | `second_solution`: V Pro viết lời giải thứ hai từ đề, so từng giá trị trước `finish` |
+| Mã hoặc dấu tiếng Việt gõ lệch nguồn (`Đà Nắng` thay cho `Đà Nẵng`) | `code_check`: giữ lại lệnh một lần và nêu cách viết đã thấy trong nguồn |
+| Chữ viết tay bị đọc sai | `double_read`: hai model đọc cùng bộ ảnh, nêu chỗ lệch để phóng to |
+| Model đọc danh sách trong cửa sổ phần mềm từ ảnh chụp | Chép danh sách của cửa sổ thành chữ |
+| Lượt rà soát mất vì bị cắt, HTTP 429 hoặc JSON sai dạng | Hỏi lại một lần, chờ hạn mức bằng thời gian còn dư, nhận cả mảng JSON trần |
+
+**Phép thử đã làm.** Lời giải thứ hai bắt đúng cả 8 ô sai của `d2.cong-theo-thang.s0100` và không báo nhầm ở sáu bài D2 đã đúng. V Flash làm người giải thứ hai thì báo nhầm nên không dùng. Với phiếu viết tay, V Flash và V Swift sai ở những chỗ khác nhau, nên chỗ lệch chỉ ra đúng nơi cần xem lại.
+
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 
 | Dấu hiệu | Thay đổi nhỏ nhất cần thử | Căn cứ và cách quyết định |

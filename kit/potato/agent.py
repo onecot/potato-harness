@@ -1,4 +1,4 @@
-"""Potato V4.3: a shell, Python, HTTP, vision and desktop agent for Harbor."""
+"""Potato V4.4: a shell, Python, HTTP, vision and desktop agent for Harbor."""
 
 import asyncio
 import json
@@ -714,7 +714,7 @@ class Potato(BaseAgent):
         return "Potato"
 
     def version(self) -> str:
-        return "4.3"
+        return "4.4"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         self.logs_dir.mkdir(parents=True, exist_ok=True)

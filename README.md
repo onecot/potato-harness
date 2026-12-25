@@ -98,7 +98,7 @@ Các tuỳ chọn dưới đây mặc định tắt. Lô Public-100 bật chúng
 ├── docs/            # Tài liệu kiến trúc, công cụ và hướng dẫn chi tiết
 ├── kit/potato/      # Mã nguồn agent harness (agent, tools, context, desktop, web, verify)
 ├── tests/           # Bộ unit test ngoại tuyến
-├── ROADMAP.md       # Lộ trình phát triển và kết quả benchmark V0–V4.3
+├── ROADMAP.md       # Lộ trình phát triển và kết quả benchmark V0–V4.4
 ├── RESEARCH_V2B.md  # Nghiên cứu điều khiển desktop và phản hồi ảnh
 └── V0.md            # Kết quả baseline ban đầu
 ```

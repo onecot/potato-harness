@@ -789,7 +789,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
             )
         )
         trace = self.read_trace()
-        self.assertEqual(trace.agent.version, "4.3")
+        self.assertEqual(trace.agent.version, "4.4")
         self.assertFalse(trace.agent.extra["planning"])
         self.assertFalse(trace.agent.extra["delivery_planning"])
 
@@ -1454,7 +1454,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         trace = self.read_trace()
         self.assertEqual(self.create.await_count, 1)
         self.assertEqual(trace.extra["stop_reason"], "turn_limit")
-        self.assertEqual(trace.agent.version, "4.3")
+        self.assertEqual(trace.agent.version, "4.4")
         check = trace.steps[-1].extra["post_write_verify"]
         self.assertEqual(check["status"], "changed")
         self.assertEqual(check["changed_paths"], [path])
@@ -1488,7 +1488,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         request = self.create.await_args.kwargs
         self.assertIn("copy_files", [t["function"]["name"] for t in request["tools"]])
         trace = self.read_trace()
-        self.assertEqual(trace.agent.version, "4.3")
+        self.assertEqual(trace.agent.version, "4.4")
         self.assertEqual(trace.steps[-1].extra["post_write_verify"]["status"], "changed")
         self.assertEqual(
             trace.steps[-1].extra["post_write_verify"]["changed_paths"], ["/app/output/copied"]
