@@ -1508,145 +1508,144 @@ def _list_tables(read, url: str, deadline: float, column: str | None = None) -> 
     def pages_of(urls: list) -> list:
         return read(urls, links, deadline, heads)
 
-    if True:
-        first = pages_of([url])[0]
-        if not first["ok"]:
-            problems.append(first["error"])
-            return fail()
-        if "json" in first:
-            page, pages, seen, rows = first, 0, {url}, []
-            while True:
-                records, total = _records(page["json"])
-                if records is None:
-                    problems.append("this JSON answer holds no record list")
-                    break
-                rows.extend(records)
-                pages += 1
-                value = page["json"] if isinstance(page["json"], dict) else {}
-                current = dict(parse_qsl(urlsplit(page["url"]).query))
-                target = None
-                if "nextOffset" in value:
-                    if value["nextOffset"] is not None:
-                        target = _with_param(page["url"], "offset", value["nextOffset"])
-                elif isinstance(value.get("next"), str) and value["next"]:
-                    target = resolve_url(page["url"], value["next"])
-                elif isinstance(total, int) and len(rows) < total and records:
-                    if "offset" in value:
-                        target = _with_param(page["url"], "offset", value["offset"] + len(records))
-                    elif "page" in value:
-                        number = int(current.get("page", value["page"]))
-                        target = _with_param(page["url"], "page", number + 1)
-                if target is None:
-                    if isinstance(total, int) and len(rows) < total:
-                        problems.append(f"the server reports {total} records")
-                    break
-                if target in seen or pages >= ROWS_PAGES or monotonic() >= deadline:
-                    problems.append("page or time limit reached")
-                    break
-                seen.add(target)
-                page = pages_of([target])[0]
-                if not page["ok"] or "json" not in page:
-                    problems.append(f"{target}: {page.get('error', 'not JSON')}")
-                    break
-            keys = list(rows[0]) if rows and isinstance(rows[0], dict) else []
-            table = {"headers": [], "columns": keys, "rows": rows, "heading": ""}
-            return pages, problems, [table] if pages else []
-
-        tables = [t for t in first.get("tables", []) if t["headers"]]
-        if not tables:
-            problems.append(
-                "no table with headers on this page (for a JavaScript page pass its list API URL)"
-            )
-            return fail()
-        # Page number -> fetched page. The start URL is whatever number its query names.
-        start_query = _query(url)[1]
-        param = next((k for k in start_query if PAGE_PARAM.fullmatch(k)), None)
-        numbers: dict[int, str] = {}
-        fetched: dict[int, dict] = {}
-        fetched_number = int(start_query[param]) if param and start_query[param].isdigit() else None
-
-        def collect(page: dict) -> None:
-            nonlocal param
-            for link in page["links"]:
-                if found := _page_link(url if param is None else _with_param(url, param, 1), link):
-                    if param is None:
-                        param = found[0]
-                    if found[0] == param:
-                        numbers.setdefault(found[1], urldefrag(link["url"]).url)
-
-        collect(first)
-        if fetched_number is None:
-            named = bool(param and PAGE_PARAM.fullmatch(param))
-            fetched_number = 1 if named or param is None else 0
-        fetched[fetched_number] = first
+    first = pages_of([url])[0]
+    if not first["ok"]:
+        problems.append(first["error"])
+        return fail()
+    if "json" in first:
+        page, pages, seen, rows = first, 0, {url}, []
         while True:
-            if param and PAGE_PARAM.fullmatch(param) and numbers:
-                # "1 2 3 … 48": fill the numbers in between.
-                for number in range(1, min(max(numbers), ROWS_PAGES) + 1):
-                    numbers.setdefault(number, _with_param(url, param, number))
-            waiting = [n for n in sorted(numbers) if n not in fetched]
-            if not waiting:
+            records, total = _records(page["json"])
+            if records is None:
+                problems.append("this JSON answer holds no record list")
                 break
-            if len(fetched) >= ROWS_PAGES:
-                problems.append(f"the limit of {ROWS_PAGES} pages was reached")
+            rows.extend(records)
+            pages += 1
+            value = page["json"] if isinstance(page["json"], dict) else {}
+            current = dict(parse_qsl(urlsplit(page["url"]).query))
+            target = None
+            if "nextOffset" in value:
+                if value["nextOffset"] is not None:
+                    target = _with_param(page["url"], "offset", value["nextOffset"])
+            elif isinstance(value.get("next"), str) and value["next"]:
+                target = resolve_url(page["url"], value["next"])
+            elif isinstance(total, int) and len(rows) < total and records:
+                if "offset" in value:
+                    target = _with_param(page["url"], "offset", value["offset"] + len(records))
+                elif "page" in value:
+                    number = int(current.get("page", value["page"]))
+                    target = _with_param(page["url"], "page", number + 1)
+            if target is None:
+                if isinstance(total, int) and len(rows) < total:
+                    problems.append(f"the server reports {total} records")
                 break
-            if monotonic() >= deadline:
-                problems.append(f"time limit reached after {len(fetched)} pages")
+            if target in seen or pages >= ROWS_PAGES or monotonic() >= deadline:
+                problems.append("page or time limit reached")
                 break
-            batch = waiting[: min(10, ROWS_PAGES - len(fetched))]
-            for number, page in zip(batch, pages_of([numbers[n] for n in batch])):
-                fetched[number] = page
-                if page["ok"]:
-                    collect(page)
-                else:
-                    problems.append(f"page {number}: {page['error']}")
-        # A page can hold several tables, and the page links belong to only one of them.
-        groups: dict[tuple, list] = {}
-        for number in sorted(fetched):
-            page, found = fetched[number], set()
-            for index, table in enumerate(page.get("tables", [])):
-                key = tuple(table["headers"])
-                if table["headers"] and key not in found:
-                    found.add(key)
-                    groups.setdefault(key, []).append((page, index, table["rows"]))
-        for key, parts in groups.items():
-            if len(parts) > 1 and all(part[2] == parts[0][2] for part in parts):
-                groups[key] = parts[:1]  # The same rows on every page: not the paged table.
-        sizes = {key: sum(len(part[2]) for part in parts) for key, parts in groups.items()}
-        if column is not None:
-            sizes = {key: size for key, size in sizes.items() if column in key}
-            if not sizes:
-                problems.append(f"no table with a column {column!r} on this page")
-                return fail()
-        tables = []
-        for key in sorted(groups, key=lambda key: -sizes.get(key, -1)):
-            headers, columns, rows = list(key), [], []
-            for page, index, table_rows in groups[key]:
-                records = {}
-                for (at, row), target in links.get(page["url"], []):
-                    if at == index and _usable(url, target):
-                        records.setdefault(row, target)
-                for row, cells in enumerate(table_rows):
-                    if len(cells) == 1 and len(headers) > 1:
-                        continue  # "No data" and group rows spanning the table.
-                    names = _column_names(headers, max(len(headers), len(cells)))
-                    columns = names if len(names) > len(columns) else columns
-                    record = {n: cells[i] if i < len(cells) else "" for i, n in enumerate(names)}
-                    if row in records:
-                        record["_url"] = records[row]
-                    rows.append(record)
-            page, index, _ = groups[key][0]
-            captions = heads.get(page["url"], [])
-            tables.append(
-                {
-                    "headers": headers,
-                    "columns": columns or _column_names(headers, len(headers)),
-                    "rows": rows,
-                    "pages": len(groups[key]),
-                    "heading": captions[index] if index < len(captions) else "",
-                }
-            )
-        return tables[0]["pages"], problems, tables
+            seen.add(target)
+            page = pages_of([target])[0]
+            if not page["ok"] or "json" not in page:
+                problems.append(f"{target}: {page.get('error', 'not JSON')}")
+                break
+        keys = list(rows[0]) if rows and isinstance(rows[0], dict) else []
+        table = {"headers": [], "columns": keys, "rows": rows, "heading": ""}
+        return pages, problems, [table] if pages else []
+
+    tables = [t for t in first.get("tables", []) if t["headers"]]
+    if not tables:
+        problems.append(
+            "no table with headers on this page (for a JavaScript page pass its list API URL)"
+        )
+        return fail()
+    # Page number -> fetched page. The start URL is whatever number its query names.
+    start_query = _query(url)[1]
+    param = next((k for k in start_query if PAGE_PARAM.fullmatch(k)), None)
+    numbers: dict[int, str] = {}
+    fetched: dict[int, dict] = {}
+    fetched_number = int(start_query[param]) if param and start_query[param].isdigit() else None
+
+    def collect(page: dict) -> None:
+        nonlocal param
+        for link in page["links"]:
+            if found := _page_link(url if param is None else _with_param(url, param, 1), link):
+                if param is None:
+                    param = found[0]
+                if found[0] == param:
+                    numbers.setdefault(found[1], urldefrag(link["url"]).url)
+
+    collect(first)
+    if fetched_number is None:
+        named = bool(param and PAGE_PARAM.fullmatch(param))
+        fetched_number = 1 if named or param is None else 0
+    fetched[fetched_number] = first
+    while True:
+        if param and PAGE_PARAM.fullmatch(param) and numbers:
+            # "1 2 3 … 48": fill the numbers in between.
+            for number in range(1, min(max(numbers), ROWS_PAGES) + 1):
+                numbers.setdefault(number, _with_param(url, param, number))
+        waiting = [n for n in sorted(numbers) if n not in fetched]
+        if not waiting:
+            break
+        if len(fetched) >= ROWS_PAGES:
+            problems.append(f"the limit of {ROWS_PAGES} pages was reached")
+            break
+        if monotonic() >= deadline:
+            problems.append(f"time limit reached after {len(fetched)} pages")
+            break
+        batch = waiting[: min(10, ROWS_PAGES - len(fetched))]
+        for number, page in zip(batch, pages_of([numbers[n] for n in batch])):
+            fetched[number] = page
+            if page["ok"]:
+                collect(page)
+            else:
+                problems.append(f"page {number}: {page['error']}")
+    # A page can hold several tables, and the page links belong to only one of them.
+    groups: dict[tuple, list] = {}
+    for number in sorted(fetched):
+        page, found = fetched[number], set()
+        for index, table in enumerate(page.get("tables", [])):
+            key = tuple(table["headers"])
+            if table["headers"] and key not in found:
+                found.add(key)
+                groups.setdefault(key, []).append((page, index, table["rows"]))
+    for key, parts in groups.items():
+        if len(parts) > 1 and all(part[2] == parts[0][2] for part in parts):
+            groups[key] = parts[:1]  # The same rows on every page: not the paged table.
+    sizes = {key: sum(len(part[2]) for part in parts) for key, parts in groups.items()}
+    if column is not None:
+        sizes = {key: size for key, size in sizes.items() if column in key}
+        if not sizes:
+            problems.append(f"no table with a column {column!r} on this page")
+            return fail()
+    tables = []
+    for key in sorted(groups, key=lambda key: -sizes.get(key, -1)):
+        headers, columns, rows = list(key), [], []
+        for page, index, table_rows in groups[key]:
+            records = {}
+            for (at, row), target in links.get(page["url"], []):
+                if at == index and _usable(url, target):
+                    records.setdefault(row, target)
+            for row, cells in enumerate(table_rows):
+                if len(cells) == 1 and len(headers) > 1:
+                    continue  # "No data" and group rows spanning the table.
+                names = _column_names(headers, max(len(headers), len(cells)))
+                columns = names if len(names) > len(columns) else columns
+                record = {n: cells[i] if i < len(cells) else "" for i, n in enumerate(names)}
+                if row in records:
+                    record["_url"] = records[row]
+                rows.append(record)
+        page, index, _ = groups[key][0]
+        captions = heads.get(page["url"], [])
+        tables.append(
+            {
+                "headers": headers,
+                "columns": columns or _column_names(headers, len(headers)),
+                "rows": rows,
+                "pages": len(groups[key]),
+                "heading": captions[index] if index < len(captions) else "",
+            }
+        )
+    return tables[0]["pages"], problems, tables
 
 
 def _rows_reader(read):
