@@ -32,7 +32,7 @@ from openai.types.chat import ChatCompletion
 from pydantic import Field
 
 from .audit import AUDIT_RULE_CHARS, AuditGate, Auditor, is_state_change
-from .brief import BRIEF_HEADER, needs_brief, write_brief
+from .brief import BRIEF_HEADER, common_meanings, needs_brief, write_brief
 from .context import request_messages
 from .desktop import CALL_TIMEOUT, desktop_for
 from .documents import DocumentReader
@@ -154,7 +154,8 @@ write your own HTTP requests.
   web_rows(list_url) reads ALL rows of a list through all its pages, as a list of dicts {column: text}.
   "_url" is the link of the record. It also reads JSON lists.
   web_pages(urls) GETs up to 200 pages and returns one dict per URL, in order: ok, url, title, text,
-  details ({label: value}), tables ([{headers, rows}]), forms, links, or json for a JSON answer.
+  details ({label: value}), tables ([{headers, rows}]; row[0] or row["column"]), forms, links, or json
+  for a JSON answer.
   Attachments have file_path, and text for XML or CSV. Failures have error.
   web_code("text") prints the matching script lines of a page built by JavaScript.
 Read records in one call: rows = web_rows(list_url), select the rows by their fields, then
@@ -191,6 +192,8 @@ already in run_python: use it instead of reading them again. Read changed record
 
 # helpers.py: predefined when web_python or documents is on.
 NUMBER_PROMPT = (
+    "\ncsv, itertools, json, math, os, re, Path, date, datetime, timedelta, Counter and defaultdict are "
+    "already imported in run_python."
     "\nnumber(text) is predefined in run_python: number(\"2.650.000 ₫\") is 2650000, "
     "number(\"1.234,5\") is 1234.5. Use it for every amount and quantity from a page or document "
     "instead of your own parser."
@@ -299,7 +302,8 @@ Time. Every call takes 15 to 40 seconds whatever it does, and everything has to 
 So let each call do a lot. Do not spend a call on looking at structures or samples that the first message
 already shows. As soon as rules and inputs are clear, write the whole solution in one run_python call:
 select the rows, apply every rule, print the deciding values and the boundary cases, save the files and
-print them back. Then correct what is wrong. Check a result once: when the saved files and the changed
+print them back. If your thinking has worked the solution out, send all of it now: a check that you still
+want belongs into that code, not into a small call before it. Then correct what is wrong. Check a result once: when the saved files and the changed
 records are right, call finish at once instead of computing them again in another way."""
 
 PLAN_PROMPT = """
@@ -918,6 +922,7 @@ class Potato(BaseAgent):
                         instruction, environment, reader, origins, web_post,
                         site_data=site_data, tasks=site_tasks,
                     )
+                    text = "\n\n".join(filter(None, [common_meanings(instruction), text]))
                     site_end = monotonic() + SITE_LIMIT
                     overhead += monotonic() - started
                     trajectory.steps.append(

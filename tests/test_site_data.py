@@ -18,7 +18,7 @@ from potato.agent import SITE_PROMPT, Potato
 from potato.prefetch import site_documents, site_text, task_ids
 from potato.tools import ToolArgumentsError, parse_call, tool_definitions
 from potato.web import SITE_SETUP
-from potato.web_reader import Page, _shown, page_reader, read_site
+from potato.web_reader import Page, _shown, named_rows, page_reader, read_site
 from test_agent import reply, tool
 from test_documents import PNG, Base
 from test_tools import run_local
@@ -217,6 +217,16 @@ class SiteTest(TestCase):
         self.assertEqual(list(pages.values()), pages[:])
         self.assertEqual([url for url, _ in pages.items()], urls)
         self.assertEqual(len(json.loads(json.dumps(pages)) + pages), 4)
+
+
+    def test_table_rows_also_go_by_column_name(self):
+        table = {"headers": ["Mã", "SL"], "rows": [["A", "1"], ["B"]]}
+        full, short = named_rows({"tables": [table]})["tables"][0]["rows"]
+        self.assertEqual((full["SL"], full[0], full.get("x", 0)), ("1", "A", 0))
+        self.assertEqual((dict(full), json.dumps(full)), ({"Mã": "A", "SL": "1"}, '["A", "1"]'))
+        self.assertIs(type(short), list)  # A cell is missing, so the names could be wrong.
+        with self.assertRaisesRegex(KeyError, "the columns are"):
+            full["Số lượng"]
 
 
 class SetupTest(TestCase):

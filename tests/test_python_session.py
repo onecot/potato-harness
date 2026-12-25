@@ -38,6 +38,14 @@ class PythonSessionTest(IsolatedAsyncioTestCase):
             return_code=process.returncode, stdout=stdout.decode(), stderr=stderr.decode()
         )
 
+    async def test_ready_imports_work_and_are_not_listed(self):
+        session = PythonSession(self.env, setup=HELPERS_SETUP)
+        self.addAsyncCleanup(session.close)
+        code = "x = defaultdict(int)\nprint(Path('/a/b').name, date(2026, 1, 2), json.dumps([1]))"
+        result = await session.run(code, 10)
+        self.assertEqual(result.stdout.strip(), "b 2026-01-02 [1]", result.stderr)
+        self.assertEqual(sorted(session.names), ["number", "x"])
+
     async def test_setup_defines_web_pages_again_after_a_restart(self):
         cookie = Path(self.tmp) / "session"
         cookie.write_text("session=secretvalue123", encoding="utf-8")

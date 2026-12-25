@@ -1,5 +1,7 @@
 """Working rules for the task, written once by V Pro before the first turn."""
 
+import re
+
 from .model_calls import create_patiently
 from .verify import rule_documents
 
@@ -31,6 +33,22 @@ BRIEF_HEADER = (
     "every source table first, then group, then read each requested item. Where they differ from "
     "a document, the document wins."
 )
+
+
+# What documents take for granted. Added to the first message when the task is about it.
+MEANINGS = (
+    (
+        r"sao lưu|backup",
+        "Backups: a full backup is a complete state by itself. Unless the documents say otherwise, restore from "
+        "the newest valid full backup at or before the cut-off, alone, and apply only the valid increments of "
+        "that same chain, in order. A deletion mark in an increment removes that file from the state. Files "
+        "that exist only in older chains do not belong in the result.",
+    ),
+)
+
+
+def common_meanings(instruction: str) -> str:
+    return "\n".join(text for topic, text in MEANINGS if re.search(topic, instruction, re.I))
 
 
 def needs_brief(found: dict | None) -> bool:

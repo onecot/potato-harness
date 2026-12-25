@@ -11,7 +11,9 @@ from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories import Trajectory
 from potato.agent import Potato
 from potato.audit import build_case
-from potato.brief import BRIEF_HEADER, BRIEF_MODEL, BRIEF_PROMPT, needs_brief, write_brief
+from potato.brief import (
+    BRIEF_HEADER, BRIEF_MODEL, BRIEF_PROMPT, common_meanings, needs_brief, write_brief,
+)
 from test_agent import reply, tool
 from test_audit import answer, call, verdict
 
@@ -35,6 +37,12 @@ class NeedsBriefTest(TestCase):
             found(shortened=True),
         ):
             self.assertFalse(needs_brief(other))
+
+
+class MeaningsTest(TestCase):
+    def test_only_for_tasks_about_the_topic(self):
+        self.assertIn("newest valid full backup", common_meanings("Khôi phục dữ liệu từ bản sao lưu."))
+        self.assertEqual(common_meanings("Duyệt phiếu chi của phòng Kế toán."), "")
 
 
 class WriteBriefTest(IsolatedAsyncioTestCase):

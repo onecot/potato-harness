@@ -1689,6 +1689,41 @@ def _rows_reader(read):
     return web_rows
 
 
+class Row(list):
+    """The cells of a table row, by position or by column name like the rows of web_rows."""
+
+    def __init__(self, cells, names):
+        super().__init__(cells)
+        self.names = names
+
+    def __getitem__(self, key):
+        if not isinstance(key, str):
+            return super().__getitem__(key)
+        if key not in self.names:
+            raise KeyError(f"{key!r}; the columns are {self.names}")
+        return super().__getitem__(self.names.index(key))
+
+    def get(self, key, default=None):
+        return self[key] if key in self.names else default
+
+    def keys(self):
+        return list(self.names)
+
+    def items(self):
+        return list(zip(self.names, self))
+
+
+def named_rows(page: dict) -> dict:
+    """Give the rows of the page's tables their column names, where every cell has one."""
+    for table in page.get("tables") or ():
+        names = table.get("headers") or []
+        table["rows"] = [
+            Row(row, names) if type(row) is list and len(row) == len(names) else row
+            for row in table.get("rows") or ()
+        ]
+    return page
+
+
 class Pages(list):
     """The pages in request order; also readable as a dict keyed by the requested URL."""
 
@@ -2216,6 +2251,8 @@ def page_reader(allowed: list, session_path: str = SESSION_PATH, post: bool = Tr
         results = [done[item if isinstance(item, str) else str(item)] for item in items]
         if cookie:
             results = json.loads(redact({"results": results}, cookie))["results"]
+        for page in results:
+            named_rows(page)
         errors = [page for page in results if not page["ok"]]
         if errors:
             first = "; ".join(

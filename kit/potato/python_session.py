@@ -73,6 +73,8 @@ def wrong_parser(before):
             )
     return ""
 
+LIBRARIES = {"collections", "datetime", "pathlib", "pathlib._local"}  # Classes imported by the setup.
+
 def live_names():
     # Prefer reusable definitions over loop counters. Never inspect or print values.
     functions, tables, other = [], [], []
@@ -83,7 +85,7 @@ def live_names():
             functions.append(name)
         elif isinstance(value, (dict, list, set)):
             tables.append(name)
-        elif type(value) is not types.ModuleType:
+        elif type(value) is not types.ModuleType and getattr(value, "__module__", "") not in LIBRARIES:
             other.append(name)
     return (functions + tables + other)[:12]
 

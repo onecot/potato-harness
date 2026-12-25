@@ -44,4 +44,10 @@ def number(text):
     return -result if negative else result
 
 
-HELPERS_SETUP = inspect.getsource(number)
+# Solutions forget these imports again and again, and every forgotten one costs a call.
+IMPORTS = """import csv, itertools, json, math, os, re, unicodedata
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta
+from pathlib import Path
+"""
+HELPERS_SETUP = f"{IMPORTS}\n\n{inspect.getsource(number)}"

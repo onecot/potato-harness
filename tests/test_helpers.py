@@ -39,6 +39,8 @@ class NumberTest(TestCase):
         namespace = {}
         exec(HELPERS_SETUP, namespace)
         self.assertEqual(namespace["number"]("1.000 ₫"), 1000)
+        for name in ("csv", "json", "re", "Path", "date", "datetime", "timedelta", "Counter", "defaultdict"):
+            self.assertIn(name, namespace)
 
 
 class SetupSizeTest(TestCase):
