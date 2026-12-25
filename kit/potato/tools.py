@@ -41,6 +41,7 @@ MAX_IMAGE_BYTES = 4 * 1024 * 1024  # Also the total for all images of one call.
 MAX_BATCH_IMAGES = 6
 ZOOM_SIDE = 1400  # Pixels of the longer side of an enlarged part.
 MAX_ZOOM = 6
+PAGE_SIDE = 2400  # Pixels of the longer side of a PDF page of which a part is enlarged.
 PDF_CHARS = 8000
 OUTPUT_CHARS = 2000
 EXTENDED_OUTPUT_CHARS = 8000  # Used with --ak extended=true.
@@ -84,8 +85,8 @@ VIEW_IMAGE = {
         "name": "view_image",
         "description": (
             "View PNG or JPEG files in the task container by absolute path. "
-            "Use paths to view several images in one call, and regions to see enlarged parts, "
-            "such as handwriting or small print. No code is needed to crop or enlarge."
+            "Use paths to view several images in one call, and regions to see enlarged parts of "
+            "images or PDF pages, such as handwriting or small print. No code is needed to crop or enlarge."
         ),
         "parameters": {
             "type": "object",
@@ -114,6 +115,7 @@ VIEW_IMAGE = {
                                     "such as [0, 0.4, 1, 0.55]."
                                 ),
                             },
+                            "page": {"type": "integer", "minimum": 1, "description": "Page of a PDF."},
                         },
                         "required": ["path", "box"],
                         "additionalProperties": False,
@@ -327,6 +329,11 @@ def parse_call(
             with suppress(ValueError):
                 fields = json.loads(args["fields"])
                 args["fields"] = fields if isinstance(fields, dict) else args["fields"]
+    if name == "view_image" and isinstance(args.get("regions"), list) and isinstance(args.get("path"), str):
+        path = args.pop("path")  # Also seen: the path beside the regions, not in each of them.
+        for region in args["regions"]:
+            if isinstance(region, dict):
+                region.setdefault("path", path)
     if desktop:
         name, args = desktop.tidy(name, args)
         if name == "finish":
@@ -397,7 +404,8 @@ def parse_call(
                     raise ToolArgumentsError(tool_call)
             elif key == "regions":
                 if not isinstance(value, list) or not 1 <= len(value) <= MAX_BATCH_IMAGES or not all(
-                    isinstance(item, dict) and set(item) == {"path", "box"}
+                    isinstance(item, dict) and set(item) - {"page"} == {"path", "box"}
+                    and type(item.get("page", 1)) is int and item.get("page", 1) >= 1
                     and isinstance(item["path"], str) and item["path"].strip() and "\x00" not in item["path"]
                     and _valid_box(item["box"])
                     for item in value
@@ -528,6 +536,21 @@ async def view_image(
     return "Expected a complete PNG or JPEG. Convert the file with run_shell first."
 
 
+async def pdf_page(path: str, page: int, environment: BaseEnvironment, timeout_sec: int) -> bytes | str:
+    """One PDF page as a picture, sharp enough to enlarge parts of it."""
+    command = (
+        f"d=$(mktemp -d /tmp/potato-page-XXXXXX) && pdftoppm -f {page} -l {page} -singlefile -scale-to {PAGE_SIDE} "
+        f"-gray -jpeg -jpegopt quality=85 {shlex.quote(path)} $d/p >/dev/null 2>&1; "
+        f"head -c {MAX_IMAGE_BYTES + 1} $d/p.jpg 2>/dev/null | base64 -w 0; rm -rf $d"
+    )
+    result = await environment.exec(command, timeout_sec=timeout_sec)
+    with suppress(ValueError, binascii.Error):
+        data = base64.b64decode((result.stdout or "").strip(), validate=True)
+        if data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"):
+            return data
+    return f"Cannot show page {page} of this PDF. Check the path and the page number."
+
+
 def enlarged(image: bytes, box: list[float]) -> bytes | str:
     """A part of a picture, larger. The box holds fractions of its size, or pixels."""
     picture = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_COLOR)
@@ -549,26 +572,33 @@ def enlarged(image: bytes, box: list[float]) -> bytes | str:
 async def view_regions(
     regions: list[dict], environment: BaseEnvironment, timeout_sec: int
 ) -> tuple[list[tuple[str, bytes]], list[dict]]:
-    """Enlarged parts of images. Each file is read once."""
-    paths = list(dict.fromkeys(region["path"] for region in regions))
+    """Enlarged parts of images and PDF pages. Each picture is read once."""
+    pictures = [
+        (region["path"], region.get("page", 1) if region["path"].lower().endswith(".pdf") else 0)
+        for region in regions
+    ]
     deadline = monotonic() + timeout_sec
-    files: dict[str, bytes | str] = {}
-    for path in paths:
+    files: dict[tuple[str, int], bytes | str] = {}
+    for path, page in dict.fromkeys(pictures):
         left = int(deadline - monotonic())
         try:
-            files[path] = await view_image(path, environment, left) if left >= 1 else "Time limit reached."
+            if left < 1:
+                files[path, page] = "Time limit reached."
+            elif page:
+                files[path, page] = await pdf_page(path, page, environment, left)
+            else:
+                files[path, page] = await view_image(path, environment, left)
         except (RuntimeError, TimeoutError):
-            files[path] = "Image read timed out or the container command failed."
+            files[path, page] = "Image read timed out or the container command failed."
     images, errors = [], []
-    for region in regions:
-        path, box = region["path"], region["box"]
-        part = files[path]
+    for region, (path, page) in zip(regions, pictures):
+        box, part = region["box"], files[path, page]
         if isinstance(part, bytes):
             part = enlarged(part, box)
         if isinstance(part, str):
             errors.append({"path": path, "box": box, "error": part})
         else:
-            images.append((f"[image: {path}] Enlarged part {box}", part))
+            images.append((f"[image: {path}{f' page {page}' if page else ''}] Enlarged part {box}", part))
     return images, errors
 
 

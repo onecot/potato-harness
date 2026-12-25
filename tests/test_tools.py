@@ -226,6 +226,12 @@ class MultiImageTest(unittest.IsolatedAsyncioTestCase):
         parse("read_pdf", path="/a.pdf", pages=[1, 2])
         parse("view_image", paths=["/a.png"])
         parse("view_image", regions=[{"path": "/a.png", "box": [0, 0.4, 1, 0.55]}])
+        parse("view_image", regions=[{"path": "/a.pdf", "page": 2, "box": [0, 0, 1, 0.5]}])
+        whole = [0, 0, 1, 1]
+        call = parse("view_image", path="/a.png", regions=[{"box": whole}, {"path": "/b.png", "box": whole}])
+        self.assertEqual(
+            call.arguments, {"regions": [{"box": whole, "path": "/a.png"}, {"path": "/b.png", "box": whole}]}
+        )
         for name, args in (
             ("read_pdf", {"path": "/a.pdf", "pages": []}),
             ("read_pdf", {"path": "/a.pdf", "pages": [1], "page": 1}),
@@ -238,7 +244,8 @@ class MultiImageTest(unittest.IsolatedAsyncioTestCase):
             ("view_image", {"regions": [{"path": "/a.png"}]}),
             ("view_image", {"regions": [{"path": "/a.png", "box": [0.5, 0, 0.5, 1]}]}),
             ("view_image", {"regions": [{"path": "/a.png", "box": [0, 0, 1]}]}),
-            ("view_image", {"path": "/a.png", "regions": [{"path": "/a.png", "box": [0, 0, 1, 1]}]}),
+            ("view_image", {"regions": [{"path": "/a.pdf", "page": 0, "box": [0, 0, 1, 1]}]}),
+            ("view_image", {"paths": ["/a.png"], "regions": [{"path": "/a.png", "box": [0, 0, 1, 1]}]}),
         ):
             with self.assertRaises(ToolArgumentsError, msg=args):
                 parse(name, **args)
@@ -288,6 +295,33 @@ class MultiImageTest(unittest.IsolatedAsyncioTestCase):
             part = cv2.imread(str(self.logs / name))
             self.assertEqual(part.shape[:2], (240, 1080))  # Six times larger.
             self.assertGreater(part.mean(), 250)
+
+    async def test_part_of_a_pdf_page_is_enlarged(self):
+        page = np.zeros((2400, 1700), np.uint8)
+        page[1200:1440] = 255
+        (self.root / "page.jpg").write_bytes(cv2.imencode(".jpg", page)[1].tobytes())
+        tools = self.root / "tools"
+        tools.mkdir()
+        executable(
+            tools, "pdftoppm",
+            "import shutil, sys\n"
+            "if sys.argv[2] != '2': sys.exit('no such page')\n"
+            f"shutil.copy({str(self.root / 'page.jpg')!r}, sys.argv[-1] + '.jpg')\n",
+        )
+        path = str(self.root / "scan file.pdf")
+        env = self.env(tools)
+        regions = [
+            {"path": path, "page": 2, "box": [0, 0.5, 1, 0.6]}, {"path": path, "page": 2, "box": [0, 0, 1, 0.1]},
+            {"path": path, "box": [0, 0, 1, 1]},
+        ]
+        feedback, observation = await self.run_tool("view_image", env, 7, regions=regions)
+        self.assertEqual(env.exec.await_count, 2)  # Each page is rendered once.
+        self.assertIn("Cannot show page 1", feedback[0]["text"])
+        self.assertEqual(feedback[1]["text"], f"[image: {path} page 2] Enlarged part [0, 0.5, 1, 0.6]")
+        logged = [part.source.path for part in observation.content if part.type == "image"]
+        means = [cv2.imread(str(self.logs / name)).mean() for name in logged]
+        self.assertGreater(means[0], 240)
+        self.assertLess(means[1], 10)
 
     async def test_read_pdf_images_reach_the_model_with_labels(self):
         source = self.root / "scan.pdf"

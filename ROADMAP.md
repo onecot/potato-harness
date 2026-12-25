@@ -524,7 +524,7 @@ Các lượt Public trên đây là smoke test dựa trên đầu ra quan sát �
 
 ### V4.4 · Kiểm tra chéo cho Public-100
 
-Lô `v43-20261226-c` (V4.3, commit `b50c0cc`, 4 bài song song) là lô Public-100 đầu tiên. Kết quả được đối chiếu tay với đáp án tính độc lập, không phải điểm của BTC. Mỗi nguyên nhân sai lặp lại được sửa ở phần dùng chung, không viết riêng cho đề nào:
+Lô `v43-20261226-c` (V4.3, commit `b50c0cc`, 4 bài song song, từ 04:07 tới 06:31 ngày 26-12-2026) là lô Public-100 đầu tiên. Đối chiếu tay với đáp án tính độc lập: 87 bài đúng, 11 bài sai, 2 bài chưa chắc. Đây không phải điểm của BTC. Mỗi nguyên nhân sai lặp lại được sửa ở phần dùng chung, không viết riêng cho đề nào:
 
 | Nguyên nhân thấy trong log | Cách sửa ở V4.4 |
 |---|---|
@@ -538,7 +538,8 @@ Lô `v43-20261226-c` (V4.3, commit `b50c0cc`, 4 bài song song) là lô Public-1
 | Bài web nhiều tệp hết giờ: in nội dung 24 tệp từng nhóm năm tệp, mở lại ảnh đã chép, đọc lại cùng một danh sách năm lần | Hiện đủ nội dung tệp tới 32.000 ký tự, ghi rõ khi hai model đọc giống nhau, chặn `web_get` trùng khi trang chưa đổi, soạn quy tắc song song với các lượt đầu |
 | Thử tên trường của biểu mẫu nhiều lượt trước khi gửi được | Nêu đúng tên trường lấy từ biểu mẫu và mã của trang |
 | Làm thêm việc ngoài đề, như gửi báo giá cho thư hỏi giá | Bản quy tắc nêu nghĩa của câu “không thao tác nào khác”: bản ghi không thuộc trường hợp nào thì để nguyên |
-| Phải cắt ảnh bằng nhiều lượt để xem một vùng nhỏ | `view_image` nhận `regions`: nhiều vùng của nhiều ảnh, phóng to trong một lượt |
+| Phải cắt ảnh bằng nhiều lượt để xem một vùng nhỏ | `view_image` nhận `regions`: nhiều vùng của nhiều ảnh hoặc trang PDF, phóng to trong một lượt |
+| Bản quy tắc chỉ áp dụng cách tính “theo ngày làm việc” cho thời hạn cuối câu, nên từ chối nhầm sản phẩm còn hạn | Lời dặn cho bản quy tắc: cách tính ghi ở cuối câu áp dụng cho mọi thời hạn trong câu |
 | Lỗi `KeyError: '_page'` ở danh sách dài, vì chỉ vài dòng có sẵn trang chi tiết | Trang chi tiết tự được đọc khi code dùng tới; sai tên cột thì lỗi nêu các cột có sẵn |
 | Import PIL, numpy, docx, fitz khi máy không có, mất một lượt mỗi lần | Tin nhắn đầu ghi các thư viện chưa cài |
 | Bốn bài D5 song song chạm trần 200.000 token mỗi phút, có bài chờ 159 giây | Chạy ba bài song song |
