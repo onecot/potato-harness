@@ -85,6 +85,8 @@ def compact_code(message: dict) -> dict:
 
 def compact_result(result: dict) -> str:
     """Keep exit codes and short output previews for older shell calls."""
+    for key in ("rule_review", "hint"):
+        result.pop(key, None)
     for key in ("stdout", "stderr"):
         text = result.get(key, "")
         if len(text) > OLD_TEXT_LIMIT:

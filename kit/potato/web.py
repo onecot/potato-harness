@@ -243,6 +243,17 @@ async def web_submit(
     return {"source": "web_submit", **unknown_outcome(url, "No result.")}
 
 
+def html_parsing_hint(code: str) -> str:
+    """Point hand-written HTML parsing to the data web_get has already extracted."""
+    if not re.search(r"re\.\w+\([^\n]*<|HTMLParser|BeautifulSoup|urllib\.request|requests\.get", code):
+        return ""
+    return (
+        "web_get already parses pages: json.load(open(data_path)) has text, links, forms and "
+        "tables as {headers, rows}, with every row kept. Prefer it over regex on HTML, which "
+        "easily drops rows. Check the number of rows for records with several items."
+    )
+
+
 def track_confirmations(pending: list[dict], arguments: dict, result: dict) -> None:
     """Keep the list of submits that still wait for their confirmation step."""
     status = result.get("http_status")

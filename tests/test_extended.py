@@ -10,6 +10,7 @@ import test_agent
 from harbor.environments.base import ExecResult
 from openai import APITimeoutError, BadRequestError
 from potato.agent import Potato, turns_within_time
+from potato.web import html_parsing_hint
 from potato.verify import MAX_RULE_CHARS, remember_rules
 from potato.context import EXTENDED_HISTORY_CHARS, RECENT_PAIRS, request_messages
 from test_agent import reply, tool
@@ -114,6 +115,44 @@ class ExtendedAgentTest(IsolatedAsyncioTestCase):
         self.create.side_effect = [read, finish]
         await self.run_extended()
         self.assertEqual(self.create.await_count, 2)
+
+
+class EarlyRuleReviewTest(IsolatedAsyncioTestCase):
+    asyncSetUp = test_agent.PotatoTest.asyncSetUp
+    read_trace = test_agent.PotatoTest.read_trace
+
+    async def test_first_output_triggers_the_review_and_finish_is_not_paused_again(self):
+        pdf = {"text_path": "/tmp/rules", "window": "Rule 5: break ties.", "render": {}}
+        self.create.side_effect = [
+            reply(tool('{"path":"/app/files/rules.pdf"}', "read_pdf")),
+            reply(tool('{"command":"write"}')),
+            reply(tool("{}", "finish")),
+        ]
+        self.agent.options = Potato.parse_options(
+            {"rule_check": True, "verify": True, "progress_checkpoints": False}
+        )
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=json.dumps(pdf))
+        missing = [{"path": "/app/output/a.json", "status": "missing", "fingerprint": "0", "complete": True}]
+        written = [{"path": "/app/output/a.json", "status": "file", "fingerprint": "1", "complete": True}]
+        with (
+            patch("potato.agent.inspect_output_snapshot", AsyncMock(side_effect=[missing, written])),
+            patch("potato.agent.inspect_files", AsyncMock(return_value=[])),
+            patch("potato.agent.verify_files", AsyncMock(return_value=[])),
+        ):
+            await self.agent.run("Write `/app/output/a.json`.", self.env, self.context)
+        trace = self.read_trace()
+        result = json.loads(trace.steps[3].observation.results[0].content)
+        self.assertIn("break ties", result["rule_review"])
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+        self.assertEqual(self.create.await_count, 3)
+
+
+class HtmlHintTest(TestCase):
+    def test_only_html_parsing_code_gets_the_hint(self):
+        self.assertIn("data_path", html_parsing_hint("rows = re.findall(r'<tr>(.*?)</tr>', html)"))
+        self.assertIn("data_path", html_parsing_hint("urllib.request.urlopen(url)"))
+        self.assertEqual(html_parsing_hint("data = json.load(open(path)); print(len(data))"), "")
+        self.assertEqual(html_parsing_hint("re.sub(r'\\s+', ' ', text)"), "")
 
 
 class RememberRulesTest(TestCase):

@@ -28,7 +28,7 @@ def remember_rules(rules: dict[str, str], arguments: dict, feedback: object) -> 
 def rule_review(rules: dict[str, str]) -> str:
     documents = "\n\n".join(f"[{path}]\n{text.strip()}" for path, text in rules.items())
     return (
-        "Finish paused once for a rule review. Below are the task documents you read. Go through "
+        "Rule review, shown once before the task can finish. Below are the task documents you read. Go through "
         "every numbered rule and compare it with what your code or actions really did: exclusions, "
         "tie-breaks, cutoff dates, rounding, priority order, and records with several items. In one "
         "run_python call print the evidence for each rule that applies, then correct the outputs if "

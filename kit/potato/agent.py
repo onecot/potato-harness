@@ -54,7 +54,7 @@ from .verify import (
     verify_files,
 )
 from .vision import VISION_MODEL, DocumentVision
-from .web import confirmation_issues, track_confirmations, web_origins
+from .web import confirmation_issues, html_parsing_hint, track_confirmations, web_origins
 
 MAX_TOKENS = 8192  # Shared by all trials, including those with thinking enabled.
 TIME_BUDGET = 570  # Leave 30 seconds before Harbor's 600-second cutoff.
@@ -642,6 +642,7 @@ class Potato(BaseAgent):
         unconfirmed: list[dict] = []
         rules: dict[str, str] = {}
         rules_reviewed = False
+        html_hinted = False
         pending_checkpoint = False
         checkpoint_statuses: list[dict[str, str]] | None = None
         checkpoint_issues: list[str] | None = None
@@ -915,6 +916,25 @@ class Potato(BaseAgent):
                                 if prompt_key != post_check_prompt_key:
                                     pending_post_write_check = record
                                     post_check_prompt_key = prompt_key
+                        notes = {}
+                        if extended and origins and not html_hinted and call.function_name == "run_python":
+                            if hint := html_parsing_hint(call.arguments["code"]):
+                                html_hinted = True
+                                notes["hint"] = hint
+                        if (
+                            self.options.rule_check and rules and not rules_reviewed
+                            and step.extra.get("post_write_verify", {}).get("status") == "changed"
+                            and not post_action_structural_issues
+                        ):
+                            # The first valid output leaves more time to correct it than finish.
+                            rules_reviewed = True
+                            step.extra["rule_review"] = sorted(rules)
+                            notes["rule_review"] = rule_review(rules)
+                        if notes and isinstance(feedback, str) and feedback.startswith("{"):
+                            feedback = json.dumps({**json.loads(feedback), **notes}, ensure_ascii=False)
+                            observation = ObservationResult(
+                                source_call_id=call.tool_call_id, content=feedback
+                            )
                     step.observation = Observation(results=[observation])
                     if vision is not None:
                         for record in vision.take_records():
