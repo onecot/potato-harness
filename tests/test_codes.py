@@ -3,6 +3,7 @@
 import gzip
 import json
 import tempfile
+import unicodedata
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ import test_audit
 from harbor.environments.base import ExecResult
 from harbor.models.trajectories import Trajectory
 from potato.agent import Potato
-from potato.codes import KnownCodes, closest, correct_codes, find_codes
+from potato.codes import KnownCodes, Spelling, closest, correct_codes, find_codes
 from test_agent import reply, tool
 from test_tools import run_local
 
@@ -25,6 +26,27 @@ RULES = """4. Phân loại.
 
 def python(code):
     return SimpleNamespace(function_name="run_python", arguments={"code": code})
+
+
+class SpellingTest(TestCase):
+    def test_other_accents_are_named_once(self):
+        spelling = Spelling()
+        spelling.add('{"stdout": "x\\nĐà  Nẵng 18.354 tỷ, Hà Nội"}', "Chi nhánh Đà Nẵng")
+        self.assertEqual(
+            spelling.differences(["Đà Nắng", "Hà Nội", "hà nội", "Nẵng", "da nang", "Cần Thơ"]),
+            ['"Đà Nắng" (seen: "Đà Nẵng")'],
+        )
+        self.assertEqual(spelling.differences(["Đà Nắng"]), [])
+
+    def test_a_phrase_that_a_source_has_is_right(self):
+        spelling = Spelling()
+        spelling.add("Phạm Đinh Mười", "Phạm Đình Mười", "Lê Thi Ngoc Anhs", "Le Thi Ngoc Anh")
+        self.assertEqual(spelling.differences(["Phạm Đình Mười", "Lê Thị Ngọc Anh"]), [])
+
+    def test_other_unicode_forms_are_the_same(self):
+        spelling = Spelling()
+        spelling.add(unicodedata.normalize("NFD", "văn phòng phẩm"))
+        self.assertEqual(spelling.differences(["Văn phòng phẩm", "văn phong phẩm"]), ['"văn phong phẩm" (seen: "văn phòng phẩm")'])
 
 
 class CodesTest(TestCase):

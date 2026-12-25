@@ -86,7 +86,7 @@ Các tuỳ chọn dưới đây mặc định tắt. Lô Public-100 bật chúng
 | `parallel_brief` | Bài web không chờ bản quy tắc: các lượt đầu đọc dữ liệu, quy tắc được đưa vào khi soạn xong |
 | `audit` | Một lượt rà soát độc lập trước thay đổi đầu tiên hoặc trước `finish` |
 | `second_solution` | Bài chỉ có tệp: V Pro viết một lời giải thứ hai bằng code, so từng giá trị trước `finish` |
-| `code_check` | Bắt mã (kiểu `TRONG_DINH_MUC`) không có trong tài liệu, trang hay dữ liệu nào của đề |
+| `code_check` | Bắt mã (kiểu `TRONG_DINH_MUC`) không có trong tài liệu, trang hay dữ liệu nào của đề, và cụm từ gõ lệch dấu so với nguồn |
 | `typed_hint` | Nhắc khi code chép tay dữ kiện của đề |
 
 ## Cấu trúc dự án

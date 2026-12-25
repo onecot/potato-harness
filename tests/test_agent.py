@@ -268,6 +268,19 @@ class PotatoTest(IsolatedAsyncioTestCase):
         await self.agent.run("Inspect", self.env, self.context)
         self.assertNotEqual(self.create.await_args.kwargs["model"], "x/v-pro")
 
+    async def test_text_typed_with_other_accents_is_held_once(self):
+        self.use_desktop(vouchers().run_program)
+        self.agent.options = Potato.parse_options({"code_check": True, "verify": False})
+        fill = tool('{"steps":[{"action":"fill","mark":77,"value":"Đà Nắng"}]}', "act", "fill")
+        self.create.side_effect = [reply(fill), reply(fill), reply(tool("{}", "finish", "done"))]
+        await self.agent.run(f"{WEB_DESKTOP}\nBranches: Hà Nội, Đà Nẵng", self.env, self.context)
+        held, sent = [s for s in self.read_trace().steps if s.tool_calls and s.tool_calls[0].function_name == "act"]
+        content = held.observation.results[0].content
+        self.assertTrue(content.startswith("Not sent yet. This call has other accents"), content)
+        self.assertIn('"Đà Nắng" (seen: "Đà Nẵng")', content)
+        self.assertIn("code_check", held.extra)
+        self.assertNotIn("Not sent yet", str(sent.observation.results[0].content))
+
     async def test_pressed_buttons_are_listed_beside_the_notes(self):
         self.use_desktop(vouchers().run_program)
         self.agent.options = Potato.parse_options({"planning": True, "verify": False})

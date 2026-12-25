@@ -880,7 +880,7 @@ class Potato(BaseAgent):
                     **({"web_python": True} if web_python else {}),
                     **({"site_data": True} if site_data else {}),
                     **({"typed_hint": True} if self.options.typed_hint else {}),
-                    **({"code_check": True} if self.options.code_check and desktop is None else {}),
+                    **({"code_check": True} if self.options.code_check else {}),
                     **({"audit": True} if self.options.audit and desktop is None else {}),
                     **(
                         {"second_solution": True}
@@ -910,7 +910,7 @@ class Potato(BaseAgent):
         rules_reviewed = False
         html_hinted = False
         typed_hints = 0
-        codes = KnownCodes(instruction) if self.options.code_check and desktop is None else None
+        codes = KnownCodes(instruction) if self.options.code_check else None
         pending_checkpoint = False
         checkpoint_statuses: list[dict[str, str]] | None = None
         checkpoint_issues: list[str] | None = None
@@ -1152,6 +1152,9 @@ class Potato(BaseAgent):
                     )
                     held = None
                     changing = is_state_change(call, web_post=web_post)
+                    if codes:
+                        notes_of_model = getattr(response.choices[0].message, "reasoning_content", None)
+                        codes.spelling.add(notes_of_model or "", str(call.arguments.get("plan", "")))
                     if brief_work and (changing or call.function_name == "finish"):
                         started = monotonic()
                         if add_brief(*await brief_work, BRIEF_LATE):
@@ -1161,8 +1164,8 @@ class Potato(BaseAgent):
                         overhead += monotonic() - started
                     if held:
                         pass
-                    elif codes and changing and (hint := codes.hint(call)):
-                        held = f"Not sent yet. {hint} Then send the change again."
+                    elif codes and (changing or desktop) and (hint := codes.hint(call)):
+                        held = f"Not sent yet. {hint} Then send {'the call' if desktop else 'the change'} again."
                         step.extra["code_check"] = hint
                     elif gate and changing:
                         held = await gate.check(
@@ -1191,7 +1194,7 @@ class Potato(BaseAgent):
                                     legacy=not (progress_checkpoints or self.options.post_write_verify),
                                 )
                             issues = [*issues, *confirmation_issues(unconfirmed, web_post=web_post)]
-                            if codes:
+                            if codes and desktop is None:  # Pictures can hold codes unknown here.
                                 issues += await codes.output_issues(
                                     instruction, environment, min(6, remaining_timeout(deadline))
                                 )

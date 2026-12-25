@@ -1,10 +1,13 @@
-"""Find codes that no input contains, such as a reason code copied with a wrong name."""
+"""Find typed codes that no input contains, and typed phrases with other accents than their source."""
 
 import ast
 import json
 import re
 import shlex
+import unicodedata
+from collections import Counter
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 from harbor.environments.base import BaseEnvironment
 
@@ -14,6 +17,7 @@ _PATTERN = r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_])"
 CODE = re.compile(_PATTERN)
 CLOSE = 0.6
 CLEAR_LEAD = 0.15  # The best match is this much better than the second one.
+PHRASE_WORDS = 12  # Longer texts are free text, not names or answers.
 SCAN_SECONDS = 4
 SCAN_BYTES = 20_000_000
 ROOT = "/app"
@@ -127,10 +131,66 @@ def _constants(code: str) -> list[str]:
     return [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
+@lru_cache(maxsize=4096)
+def _bare_letter(letter: str) -> str:
+    bare = unicodedata.normalize("NFD", letter)[0].lower()
+    return "d" if bare == "đ" else bare if len(bare) == 1 else letter
+
+
+def _one_line(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def without_accents(text: str) -> str:
+    """The same number of letters, small and without accents. The text must be in the form NFC."""
+    return "".join(map(_bare_letter, text))
+
+
+class Spelling:
+    """Phrases as the task, the pages and the notes of the model write them."""
+
+    def __init__(self) -> None:
+        self.sources: list[tuple[str, str]] = []
+        self.hinted: set[str] = set()
+
+    def add(self, *texts: str) -> None:
+        for text in texts:
+            if text and not text.isascii():
+                text = _one_line(re.sub(r"\\[nrt]", " ", text))  # Line breaks of JSON strings.
+                self.sources.append((text, without_accents(text)))
+
+    def _forms(self, phrase: str) -> Counter:
+        """How the sources write the words of the phrase."""
+        bare, forms = without_accents(phrase), Counter()
+        for source, plain in self.sources:
+            start = plain.find(bare)
+            while start >= 0:
+                end = start + len(bare)
+                if not (plain[start - 1 : start].isalnum() or plain[end : end + 1].isalnum()):
+                    forms[source[start:end]] += 1
+                start = plain.find(bare, end)
+        return Counter({form: count for form, count in forms.items() if not form.isascii()})
+
+    def differences(self, texts: list[str]) -> list[str]:
+        """Phrases that are only known with other accents. Each one is named once."""
+        found = []
+        for text in texts:
+            phrase = _one_line(text)
+            if phrase.isascii() or not 1 <= phrase.count(" ") < PHRASE_WORDS or phrase in self.hinted:
+                continue
+            forms = self._forms(phrase)
+            if forms and phrase.casefold() not in {form.casefold() for form in forms}:
+                self.hinted.add(phrase)
+                seen = " or ".join(f'"{form}"' for form, _ in forms.most_common(2))
+                found.append(f'"{phrase}" (seen: {seen})')
+        return found
+
+
 class KnownCodes:
     """Codes of the task, its documents, pages and data. What the model typed is no evidence."""
 
     def __init__(self, *texts: str) -> None:
+        self.spelling = Spelling()
         self.known: set[str] = set()
         self.typed: set[str] = set()
         self.hinted: set[str] = set()
@@ -140,6 +200,7 @@ class KnownCodes:
     def add(self, *texts: str) -> None:
         for text in texts:
             self.known |= find_codes(text) - self.typed
+        self.spelling.add(*texts)
 
     def read(self, call, feedback: object) -> None:
         """Learn the codes that a tool result shows for the first time."""
@@ -149,7 +210,7 @@ class KnownCodes:
             self.add(feedback)
 
     def hint(self, call) -> str:
-        """A note about codes in a call that look like a known code but differ from it."""
+        """A note about codes and phrases in a call that differ slightly from a known one."""
         if call.function_name == "run_python":
             texts = _constants(call.arguments.get("code", ""))
         else:
@@ -160,13 +221,19 @@ class KnownCodes:
             if names := closest(code, self.known):
                 self.hinted.add(code)
                 found.append(f"{code} (closest: {' or '.join(names)})")
-        if not found:
-            return ""
-        return (
-            f"This call uses codes that no document, page or input seen so far contains: {', '.join(found)}. "
-            "Compare them with the source text and correct a wrong name everywhere, also in saved files. "
-            "Ignore this for a label that only your code uses."
-        )
+        notes = []
+        if found:
+            notes.append(
+                f"This call uses codes that no document, page or input seen so far contains: {', '.join(found)}. "
+                "Compare them with the source text and correct a wrong name everywhere, also in saved files. "
+                "Ignore this for a label that only your code uses."
+            )
+        if other := self.spelling.differences(texts):
+            notes.append(
+                f"This call has other accents than the sources or your own notes: {', '.join(other)}. "
+                "Look at the source and type exactly what stands there."
+            )
+        return " ".join(notes)
 
     async def output_issues(
         self, instruction: str, environment: BaseEnvironment, timeout_sec: int
