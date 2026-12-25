@@ -1,11 +1,13 @@
 """Offline tool-boundary checks of a desktop session. No agent loop, browser, Docker or model."""
 
+import base64
 import json
 import tempfile
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 
+import cv2
 import numpy as np
 from fake_browser import FakeBrowser, FakePage, Item, still
 from openai.types.chat import ChatCompletion
@@ -71,6 +73,54 @@ class ToolSetTest(TestCase):
             "plan", tool_definitions(False, desktop)[0]["function"]["parameters"]["properties"]
         )
         self.assertNotIn("look", [t["function"]["name"] for t in tool_definitions(False)])
+
+
+def window(rows, selected=None):
+    image = np.full((800, 1280, 3), 217, np.uint8)
+    image[42:260, 20:400] = 255
+    for i, row in enumerate(rows):
+        color = (0, 0, 0)
+        if i == selected:
+            image[42 + 20 * i : 62 + 20 * i, 21:399] = (152, 105, 74)
+            color = (255, 255, 255)
+        cv2.putText(image, row, (24, 57 + 20 * i), 0, 0.42, color, 1)
+    cv2.putText(image, "Name  Date  Sign", (24, 37), 0, 0.42, (0, 0, 0), 1)
+    return image
+
+
+class ListTextTest(IsolatedAsyncioTestCase):
+    async def show(self, desktop, image, reader):
+        with tempfile.TemporaryDirectory() as folder, patch("potato.desktop.run_program", still(image)):
+            call = parse_call(response("look"), desktop=desktop)
+            feedback, _ = await execute_tool(
+                call, AsyncMock(), 60, Path(folder), 3, AsyncMock(), desktop, reader=reader
+            )
+            return feedback
+
+    async def test_a_new_list_is_read_once_as_text(self):
+        rows = [f"Nga {i} 2026-12-{28 + i // 3} {'TR' if i == 2 else 'N'}" for i in range(8)]
+        desktop, reader = Desktop("x11"), AsyncMock()
+        reader.read_pictures.return_value = "Name | Date | Sign"
+        feedback = await self.show(desktop, window(rows), reader)
+        self.assertIn("read by another model", feedback[-1]["text"])
+        self.assertTrue(feedback[-1]["text"].endswith("Name | Date | Sign"))
+        url = reader.read_pictures.await_args.args[0][0]
+        data = base64.b64decode(url.removeprefix("data:image/png;base64,"))
+        picture = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        self.assertGreater(picture.shape[0], 8 * 20)
+        self.assertLess(picture.shape[1], 420)
+        done = [rows[0] + " OK", *rows[1:]]  # One record was decided, another one is selected.
+        self.assertNotIn("another model", str(await self.show(desktop, window(done, selected=1), reader)))
+        self.assertEqual(reader.read_pictures.await_count, 1)
+        await self.show(desktop, window([f"Request {i} 3 days" for i in range(5)]), reader)
+        self.assertEqual(reader.read_pictures.await_count, 2)
+
+    async def test_short_lists_and_unreadable_ones_add_nothing(self):
+        reader = AsyncMock()
+        reader.read_pictures.return_value = ""
+        self.assertNotIn("another model", str(await self.show(Desktop("x11"), window(["A 1", "B 2"]), reader)))
+        reader.read_pictures.assert_not_awaited()
+        self.assertNotIn("another model", str(await self.show(Desktop("x11"), window(list("ABCDE")), reader)))
 
 
 class ExecuteTest(IsolatedAsyncioTestCase):

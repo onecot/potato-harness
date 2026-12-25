@@ -973,6 +973,21 @@ async def document_texts(pictures: list[tuple[str, bytes]], reader: DocumentRead
     return {parts[-1][0]: DOCUMENT_TEXT + text for parts, text in zip(documents.values(), texts) if text}
 
 
+LIST_TEXT = (
+    "The rows of the list in this window, read by another model. Compare them with your own reading. "
+    "Where a date, name, number or sign differs, look at that row again before you decide:\n"
+)
+
+
+async def list_text(pictures: list[tuple[str, bytes]], desktop: Desktop, reader: DocumentReader) -> dict[int, str]:
+    """The text of a list that a program window shows for the first time, by the number of the last picture."""
+    image = desktop.new_list()
+    if image is None:
+        return {}
+    text = await reader.read_pictures(["data:image/png;base64," + base64.b64encode(image).decode()])
+    return {len(pictures): LIST_TEXT + text} if text else {}
+
+
 def images_feedback(
     images: list[tuple[str, bytes]], summary: str, logs_dir: Path, step_id: int, call_id: str,
     texts: dict[int, str] | None = None,
@@ -1019,7 +1034,12 @@ async def execute_tool(
         args = {k: v for k, v in call.arguments.items() if k != "plan"}
         result = await desktop.run(call.function_name, args, environment, timeout_sec)
         if isinstance(result, Reply) and result.pictures:
-            texts = await document_texts(result.pictures, reader) if reader and desktop.kind == "http" else None
+            texts = None
+            if reader:
+                texts = await (
+                    document_texts(result.pictures, reader) if desktop.kind == "http"
+                    else list_text(result.pictures, desktop, reader)
+                )
             return images_feedback(
                 result.pictures, result.note, logs_dir, step_id, call.tool_call_id, texts
             )

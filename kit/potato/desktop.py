@@ -116,6 +116,9 @@ ACT_X11 = (
     "whole document is returned, including its hidden parts."
 )
 
+LIST_ROWS = 3  # Shorter lists are easy to read in the picture.
+LIST_HEADER = 24  # Pixels above the first row, with the names of the columns.
+
 _SAVE_REPORT = """
 import json, os, pathlib, sys, tempfile
 target = pathlib.Path('/app/output/answer.json')
@@ -216,6 +219,7 @@ class Desktop:
         self.repeated: set[tuple[int, int, int]] = set()  # Places of links to a file already opened.
         self.without_files = 0  # Records read in a row that link to no PDF file.
         self.pressed = False  # The last step pressed a button.
+        self.read_rows: set[bytes] = set()  # Rows of lists in windows that new_list has given out.
         self.error: tuple[str, int] = ("", 0)
         self.filled: tuple[Page | None, Target | None] = None, None  # The last input field and its page.
         self.environment: BaseEnvironment | None = None
@@ -1150,6 +1154,23 @@ class Desktop:
                 page.targets[number] = t
             else:
                 self.numbers.pop(number, None)
+
+    def new_list(self) -> bytes | None:
+        """The list in a program window with the names of its columns, if most of its rows are new."""
+        targets = self.page.targets.values() if self.kind == "x11" and self.page and not self.dialog else ()
+        rows = [target for target in targets if target.kind == "row"]
+        picture, shapes = self.page.picture if rows else None, set()
+        for t in rows:
+            drawn = screens.ink(picture[t.y : t.y + t.h, t.x : t.x + t.w])
+            if box := screens.bounds(drawn):
+                x, y, w, h = box
+                shapes.add(drawn[y : y + h, x : x + w].tobytes())
+        if len(shapes) < LIST_ROWS or 2 * len(shapes - self.read_rows) <= len(shapes):
+            return None
+        self.read_rows |= shapes
+        left, top = min(t.x for t in rows), min(t.y for t in rows)
+        right, bottom = max(t.x + t.w for t in rows), max(t.y + t.h for t in rows)
+        return screens.encode(picture[max(0, top - LIST_HEADER) : bottom + 2, max(0, left - 2) : right + 2])
 
     # Tools
 

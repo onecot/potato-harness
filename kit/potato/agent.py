@@ -1013,7 +1013,7 @@ class Potato(BaseAgent):
                     call = ToolCall(tool_call_id="first-look", function_name="look", arguments={})
                     screen, seen = await execute_tool(
                         call, environment, remaining_timeout(deadline), self.logs_dir,
-                        len(trajectory.steps) + 1, python, desktop,
+                        len(trajectory.steps) + 1, python, desktop, reader=reader,
                     )
                     overhead += monotonic() - started
                     trajectory.steps.append(
