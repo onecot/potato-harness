@@ -28,6 +28,11 @@ DONE_WORDS = re.compile(r"(đã|được) xác nhận|thành công|success|confi
 SESSION_PATH = "/app/.session"
 PAGE_TEXT_CHARS = 3000  # One page, when the web_python option is on.
 BATCH_TEXT_CHARS = 6000  # All inline texts of one batch together.
+PAGE_USAGE = (
+    "Next, in run_python: page = web_pages(url)[0]; rows = page['tables'][0]['rows'] has every row "
+    "as a list in header order; page['links'] has text and url. Read all needed records in one "
+    "call: pages = web_pages([url for ...]) with the URLs built in code."
+)
 MAX_SESSION_URLS = 200
 MAX_ATTACHMENT_TEXT = 256 * 1024
 SESSION_SECONDS = 40
@@ -1201,8 +1206,11 @@ def main():
                     )
                 )
                 return
-            text_chars = PAGE_TEXT_CHARS if sys.argv[3:] == ["--pages"] else 900
+            session = sys.argv[3:] == ["--pages"]
+            text_chars = PAGE_TEXT_CHARS if session else 900
             result = read_web(target, allowed, cookie, text_chars=text_chars)
+            if session and (result.get("table_count") or result.get("link_count")):
+                result["usage"] = PAGE_USAGE
     except WebReadError as exc:
         result = {"error": str(exc)}
     except (OSError, http.client.HTTPException, LookupError, ValueError):
