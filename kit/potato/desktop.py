@@ -46,6 +46,10 @@ DIALOG = (
     "the browser shows a message and waits for the answer. key Enter = its blue button, "
     "key Escape = Cancel."
 )
+NOT_SAVED = (
+    "What you entered on the open page is not saved, so the browser would lose it. The page is still open. "
+    "Save it with its button first. To throw it away, use back and then key Enter."
+)
 
 # Names the model may use -> xdotool key names and HTTP desktop keys.
 KEYS = {
@@ -654,12 +658,34 @@ class Desktop:
         await self._send([["act", leave], ["shot", 0.3, 2.0]])
         self.tabs = self._count_tabs()
 
-    async def _browser_result(self) -> tuple[str, list[tuple[str, bytes]], bool]:
-        """Compare the screen with the current page. (text, pictures, whether they show a document)"""
+    async def _see_message(self) -> None:
+        """Notice a message box of the browser.
+
+        Chromium fills in a form again when it comes back to it, and then asks "Leave site?" before it leaves.
+        If the model has entered nothing since its last change, there is nothing to lose.
+        """
         self.dialog = screens.dialog(self.screen)
+        if self.dialog and not self.entered and screens.asks_to_leave(self.screen, self.dialog):
+            await self._send([self._yes_op(), ["shot", 0.3, 2.5]])
+            self.dialog = screens.dialog(self.screen)
+
+    def _yes_op(self) -> list:
+        """Press the blue button of the message. Enter would press Cancel when a message comes again."""
+        place = screens.blue_button(self.screen, self.dialog)
+        return self._click_op(*place) if place else self._key_op("Enter")
+
+    def _message(self) -> tuple[str, list[tuple[str, bytes]], bool]:
+        x, y, w, h = self.dialog
+        return DIALOG, [("The browser's message", screens.encode(self.screen[y : y + h, x : x + w]))], False
+
+    async def _browser_result(self, follow: bool = False) -> tuple[str, list[tuple[str, bytes]], bool]:
+        """Compare the screen with the current page. (text, pictures, whether they show a document)
+
+        follow: a link was clicked to read what it leads to, so a small change is another page, too.
+        """
+        await self._see_message()
         if self.dialog:
-            x, y, w, h = self.dialog
-            return DIALOG, [("The browser's message", screens.encode(self.screen[y : y + h, x : x + w]))], False
+            return self._message()
         tabs = self._count_tabs()
         opened = tabs > self.tabs
         self.tabs = tabs
@@ -677,9 +703,12 @@ class Desktop:
             changed = self._changed_rows(offset)
             if not changed:
                 return UNCHANGED, [], False
-            if changed < 0.4 * (PAGE_BOTTOM - PAGE_TOP) and self._refresh(offset):
+            if changed < 0.4 * (PAGE_BOTTOM - PAGE_TOP) and not follow and self._refresh(offset):
                 return CHANGED, [], False
+        before = self.page
         pictures = await self._new_page()
+        if follow and self.page is before:
+            return UNCHANGED, [], False
         if not pictures:
             return "back on a page you have already seen. Its numbers are valid again.", [], False
         return "a new page.", pictures, False
@@ -728,11 +757,14 @@ class Desktop:
             await self._send([*self._wheel_ops(notches, *REST), ["shot", 0.05, 0.8]])
         raise StepError("This control is covered or no longer there. Call look and use the new numbers.")
 
-    async def _find(self, text: str, label: bool = False) -> tuple[Page | None, list[Target]]:
+    async def _find(
+        self, text: str, label: bool = False, skip: Page | None = None
+    ) -> tuple[Page | None, list[Target]]:
         """Locate visible text with the browser's own search. The match is highlighted exactly.
 
         Returns the places to try, the best one first. With label, the text belongs to a field, so all
-        places are returned. The search bar stays open, so the next program has to begin with Escape.
+        places are returned. Links that the page skip has at the same place, such as a menu, do not count.
+        The search bar stays open, so the next program has to begin with Escape.
         """
         await self._search(text)
         page = self.page
@@ -747,6 +779,8 @@ class Desktop:
                 return page, [short]
             await self._send([self._key_op("Enter"), ["shot", 0.3, 0.6]])
         page, found = await self._matches(page, label)
+        if skip and page:
+            found = [(score, match) for score, match in found if not self._on_both(page, skip, match)]
         if not found:
             await self._close_search()
             raise NotFound(
@@ -771,6 +805,39 @@ class Desktop:
             return page, choices[:1]
         # Plain text: a heading and a menu item can have the same words.
         return page, choices + [match for score, match in found if score < best]
+
+    @staticmethod
+    def _on_both(page: Page, other: Page, place: Target) -> bool:
+        """Whether this place is on a link that another page has at the same place."""
+        def controls(p: Page) -> list[Target]:
+            return [*p.links, *(t for t in p.targets.values() if t.kind in ("link", "button"))]
+
+        def crop(p: Page, t: Target, w: int, h: int) -> np.ndarray:
+            return p.picture[t.y : t.y + h, t.x : t.x + w]
+
+        link = next((t for t in controls(page) if t.contains(*place.center)), None)
+        return link is not None and any(
+            abs(t.x - link.x) <= 40 and abs(t.y - link.y) <= 3 and abs(t.w - link.w) <= 3 and abs(t.h - link.h) <= 3
+            and screens.similar(
+                crop(page, link, min(t.w, link.w), min(t.h, link.h)), crop(other, t, min(t.w, link.w), min(t.h, link.h))
+            ) >= 0.8
+            for t in controls(other)
+        )
+
+    async def _is_link(self, page: Page, button: Target) -> bool:
+        """Whether a control that looks like a button is a link. Chromium shows the address of a link in the
+        lower left corner while the pointer is on it."""
+        height = PAGE_BOTTOM - page.top
+        x, y = await self._show(page, button)
+        # Only the wheel moves the pointer without a click. Upwards it moves the page by one notch at most.
+        up = min(NOTCH, page.offset_of(self.screen, height) or 0)
+        await self._send([*self._wheel_ops(-1, x, min(y + up, PAGE_BOTTOM - 4)), ["shot", 0.6, 1.0]])
+        offset = page.offset_of(self.screen, height)
+        if offset is None:
+            return False
+        corner = slice(height - 20, height - 4), slice(4, 120)
+        now, usual = page.view(self.screen, height)[corner], page.picture[offset : offset + height][corner]
+        return now.shape == usual.shape and bool(screens.differs(usual, now).mean() > 0.5)
 
     @staticmethod
     def _same_link(page: Page, places: list[Target]) -> bool:
@@ -841,8 +908,9 @@ class Desktop:
                     return page, found
                 if label and page and any(self._field_beside(page, match) for _, match in found):
                     return page, found
-            if not screens.browser_scrollbar(self.screen):
-                break  # Every match was on this one screen.
+            lines = 1 + np.count_nonzero(np.diff(sorted(match.center[1] for _, match in found)) > 8)
+            if not screens.browser_scrollbar(self.screen) or page and screens.none_outside(self.screen, lines):
+                break  # All matches are known.
             images = await self._send([self._key_op("Enter"), ["shot", 0.3, 0.6]] * 4)
         return page, found
 
@@ -1093,6 +1161,10 @@ class Desktop:
             if screens.busy(self.screen[PAGE_TOP:PAGE_BOTTOM]):
                 break
             await self._send([["sleep", 0.4], ["shot", 0.1, 1.0]])
+        await self._see_message()
+        if self.dialog:
+            note, pictures, _ = self._message()
+            return Reply(note[0].upper() + note[1:], pictures)
         self.tabs = self._count_tabs()
         first = self.page is None and not self.stale
         self._forget()
@@ -1114,6 +1186,8 @@ class Desktop:
 
     def _controls(self, page: Page) -> str:
         """What the pink numbers are."""
+        if self.dialog or page is None:
+            return "The numbers of the page work again after the answer."
         kinds: dict[str, list[int]] = {}
         for number, target in page.targets.items():
             kinds.setdefault(target.kind, []).append(number)
@@ -1130,29 +1204,54 @@ class Desktop:
 
     async def _find_on_the_list(self, text: str, problem: NotFound) -> tuple[Page, list[Target]]:
         """Go back to the list from which the open record came, and look for the text there."""
-        page, parent, steps = self.page, self.page and self.page.parent, 1
-        while parent and len(parent.links) <= len(page.links):
-            parent, steps = parent.parent, steps + 1
-        if not parent or self.tabs > 1:
+        page, place, steps, gone = self.page, self.page and self.page.parent, 1, 0
+        if self.tabs > 1:
             raise problem
-        if await self._return_to(parent, steps):
+        while place:
+            if len(place.links) == len(page.links) and place.parent:
+                place, steps = place.parent, steps + 1  # The same record before the last change.
+                continue
+            back = await self._return_to(place, steps)
+            gone, steps, place = gone + steps, 1, place.parent
+            if not back:
+                break
             try:
-                _, places = await self._find(text)
-                if not any(t.kind == "button" and t.contains(*places[0].center) for t in parent.targets.values()):
-                    return parent, places
+                found, places = await self._find(text)
+                if found and not any(t.kind == "button" and t.contains(*places[0].center) for t in found.targets.values()):
+                    return found, places
                 await self._close_search()
             except StepError:
                 pass
-        forward = ["act", {"type": "key", "keys": ["alt", "Right"]}]
-        await self._send([*[forward, ["sleep", 0.4]] * steps, ["shot", 0.3, 2.5]])
-        await self._new_page()
+        for _ in range(gone):
+            await self._send([["act", {"type": "key", "keys": ["alt", "Right"]}], ["shot", 0.3, 2.5]])
+            await self._see_message()
+        if gone:
+            await self._new_page()
+            if self.page is not page:  # Its numbers are not those of the pictures any more.
+                problem.pictures = self._with_links() or self._pictures(self.page, "Current page")
         raise problem
 
-    async def _return_to(self, start: Page, steps: int = 1) -> bool:
-        """Go back from a record to the list. A long list that loads its rows late need not be read again."""
+    async def _back(self) -> bool:
+        """The browser's Back, or the end of a tab that was opened. False if the browser asks something."""
         keys = ["ctrl", "w"] if self.tabs > 1 else ["alt", "Left"]
-        back = ["act", {"type": "key", "keys": keys}]
-        await self._send([*[back, ["sleep", 0.4]] * (steps - 1), back, ["shot", 0.3, 2.5]])
+        await self._send([["act", {"type": "key", "keys": keys}], ["shot", 0.3, 2.5]])
+        await self._see_message()
+        return self.dialog is None
+
+    async def _return_to(self, start: Page, steps: int = 1) -> bool:
+        """Go back from a record to the list. A long list that loads its rows late need not be read again.
+
+        The list can have changed, for example the status of a record. Then it is read as a new page.
+        """
+        for _ in range(steps):
+            if await self._back():
+                continue
+            await self._send([self._key_op("Escape"), ["shot", 0.2, 1.0]])
+            self.dialog = None
+            if self.entered:
+                raise StepError(NOT_SAVED)
+            await self._new_page()
+            return False
         for _ in range(3):
             if start.offset_of(self.screen, PAGE_BOTTOM - start.top) is not None:
                 self.page, self.tabs = start, self._count_tabs()
@@ -1162,6 +1261,9 @@ class Desktop:
             await self._send([["shot", 0.7, 1.5]])
         self.tabs = self._count_tabs()
         await self._new_page()
+        if self.page is not start and np.array_equal(self.page.address, start.address):
+            self.page.parent = start.parent
+            return True
         return self.page is start
 
     def _record_steps(self, records) -> list[dict]:
@@ -1194,15 +1296,19 @@ class Desktop:
             raise StepError("links must be a list of link texts. Nothing was done.")
         return links
 
-    async def _open_links(self, texts: list[str], title: str, room: int) -> tuple[str, list[tuple[str, bytes]], bool]:
-        """Open links of the current record, one after the other, and come back to it each time."""
+    async def _open_links(
+        self, texts: list[str], title: str, room: int, start: Page
+    ) -> tuple[str, list[tuple[str, bytes]], bool]:
+        """Open links of the current record, one after the other, and come back to it each time.
+
+        start: the list that the record was opened from."""
         record, notes, pictures, document = self.page, [], [], False
         for text in texts:
             if len(pictures) >= room or self._left() < 15:
                 notes.append(f'"{text}": not opened, too much for one call')
                 continue
             try:
-                result, new, is_document = await self._step({"action": "click", "label": text}, False, True, inside=True)
+                result, new, is_document = await self._step({"action": "click", "label": text}, False, True, inside=start)
             except StepError as exc:
                 notes.append(f'"{text}": NOT opened. {exc}')
                 continue
@@ -1273,7 +1379,9 @@ class Desktop:
                         pictures += [(f"{title}: {label}", image) for label, image in files]
                         document, shown = True, None
                     if links and self.page is not start:
-                        inside, new, is_document = await self._open_links(links, title, MAX_PICTURES - len(pictures))
+                        inside, new, is_document = await self._open_links(
+                            links, title, MAX_PICTURES - len(pictures), start
+                        )
                         notes[-1] += f" Links inside it - {inside}."
                         pictures += new
                         document, shown = document or is_document, None
@@ -1298,7 +1406,10 @@ class Desktop:
         action = step["action"]
         if action == "fill" or action == "choose" and "option" in step:
             self.entered.append(name)
-        elif self.pressed or action == "key" and step["key"] in ("Enter", "Ctrl+S"):
+        elif self.dialog:
+            if self.pressed:  # It takes effect only after the answer.
+                self.entered.append(name)
+        elif self.pressed or self.entered and action == "key" and step["key"] in ("Enter", "Ctrl+S"):
             if result != UNCHANGED:
                 self.log.append(f"{self.opened or 'first page'}: {', '.join([*self.entered, name])}")
                 self.entered = []
@@ -1400,9 +1511,9 @@ class Desktop:
         return clean
 
     async def _step(
-        self, step: dict, last: bool, reading: bool = False, inside: bool = False
+        self, step: dict, last: bool, reading: bool = False, inside: Page | None = None
     ) -> tuple[str, list[tuple[str, bytes]], bool]:
-        """Carry out one step. inside: a link of the open record, which is not looked for on the list."""
+        """Carry out one step. inside: the click is on a link of a record that was opened from this list."""
         if step["action"] == "look":
             reply = await self._look()
             return "read again.", reply.pictures, reply.document
@@ -1412,15 +1523,19 @@ class Desktop:
         if self.dialog and step.get("key") not in ("Enter", "Escape"):
             raise StepError(f"First answer the browser's message: {DIALOG}")
         if action == "back":
-            keys = ["ctrl", "w"] if self.tabs > 1 else ["alt", "Left"]
-            await self._send([["act", {"type": "key", "keys": keys}], ["shot", 0.3, 2.5]])
+            await self._back()
             result = await self._browser_result()
             self.restored = self.page
             return result
         if action == "key":
             if step["key"] in ("Enter", "Ctrl+S"):
                 self._forget()
-            await self._send([self._key_op(step["key"]), ["shot", 0.25, 2.5]])
+            press = self._key_op(step["key"])
+            if self.dialog and step["key"] == "Enter":
+                press = self._yes_op()
+                if screens.asks_to_leave(self.screen, self.dialog):
+                    self.entered = []  # The model throws it away.
+            await self._send([press, ["shot", 0.25, 2.5]])
             if step["key"] in ("Enter", "Ctrl+S", "Space") or self.dialog:
                 return await self._settled()
             return await self._browser_result()
@@ -1437,7 +1552,9 @@ class Desktop:
         else:
             searching = True
             try:
-                page, (target, *others) = await self._find(step["label"], label=action in ("fill", "choose"))
+                page, (target, *others) = await self._find(
+                    step["label"], label=action in ("fill", "choose"), skip=inside
+                )
             except NotFound as problem:
                 if inside:
                     raise StepError("There is no such link on this page.") from None
@@ -1457,7 +1574,9 @@ class Desktop:
         if button and reading:
             if searching:
                 await self._close_search()
-            raise StepError("This is a button, not a record. read_records only opens links and rows.")
+            if not inside or not await self._is_link(page, button):
+                raise StepError("This is a button, not a record. read_records only opens links and rows.")
+            button, searching = None, False
         if button and searching:
             try:
                 target = button = self._right_button(page, button)
@@ -1483,7 +1602,7 @@ class Desktop:
             if page is not None:
                 page.clicked = [*page.clicked[-3:], place]
             await self._send([*ops, self._click_op(x, y), ["shot", 0.25, 3.0]])
-            result = await self._settled()
+            result = await self._settled(follow=reading)
             if result[0] != UNCHANGED:
                 break
             searching = False
@@ -1491,12 +1610,12 @@ class Desktop:
             self.sent = [*self.sent[-7:], (old, button)]
         return went_back + result[0], *result[1:]
 
-    async def _settled(self) -> tuple[str, list[tuple[str, bytes]], bool]:
+    async def _settled(self, follow: bool = False) -> tuple[str, list[tuple[str, bytes]], bool]:
         """The result of a step. Pages that load their data late get a second look."""
-        result = await self._browser_result()
+        result = await self._browser_result(follow)
         if result[0] in (UNCHANGED, CHANGED):
             await self._send([["shot", 0.7, 1.5]])
-            later = await self._browser_result()
+            later = await self._browser_result(follow)
             if later[0] != UNCHANGED:
                 return later
         return result

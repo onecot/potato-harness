@@ -354,6 +354,31 @@ def dialog(screen: np.ndarray) -> Box | None:
     return (415, top, 450, bottom - top) if bottom - top >= 60 else None
 
 
+def blue_button(screen: np.ndarray, box: Box) -> tuple[int, int] | None:
+    """Center of the blue button in a message box of the browser: OK or Leave."""
+    x, y, w, h = box
+    count, _, stats, centers = cv2.connectedComponentsWithStats(
+        cv2.inRange(screen[y : y + h, x : x + w], (150, 60, 0), (230, 110, 40)), connectivity=8
+    )
+    found = [(stats[i, cv2.CC_STAT_AREA], *centers[i]) for i in range(1, count) if stats[i, cv2.CC_STAT_AREA] > 800]
+    return (x + round(max(found)[1]), y + round(max(found)[2])) if found else None
+
+
+def asks_to_leave(screen: np.ndarray, box: Box) -> bool:
+    """Whether a message box of the browser says "Leave site? Changes you made may not be saved."
+
+    The two lines are told by their widths. A message of the application starts with its address.
+    """
+    x, y, w, h = box
+    area = screen[y : y + h, x + 4 : x + w - 4].astype(np.int16)
+    letters = (area.max(axis=2) < 110) & (np.ptp(area, axis=2) < 40)
+    widths = [
+        int(np.ptp(np.flatnonzero(letters[top:bottom].any(axis=0)))) + 1
+        for top, bottom in _runs(letters.any(axis=1)) if bottom - top >= 8
+    ]
+    return len(widths) >= 2 and abs(widths[0] - 90) <= 4 and abs(widths[1] - 267) <= 8
+
+
 def highlights(screen: np.ndarray) -> tuple[Box | None, list[Box]]:
     """Chromium's page search paints the current match orange and the other ones yellow."""
     page = screen[PAGE_TOP:PAGE_BOTTOM]
@@ -375,13 +400,33 @@ def highlights(screen: np.ndarray) -> tuple[Box | None, list[Box]]:
     return max(current, key=lambda box: box[2] * box[3], default=None), others
 
 
+def none_outside(screen: np.ndarray, lines: int) -> bool:
+    """Whether the browser's search has no match besides those in this many lines of text.
+
+    Chromium draws a tick on the scrollbar for every line with a match, hidden ones included.
+    """
+    clean = screen.copy()
+    track = clean[PAGE_TOP:PAGE_BOTTOM, -18:]
+    ticks = cv2.inRange(track, (0, 200, 200), (90, 255, 255)) > 0
+    track[ticks] = 250
+    bar = browser_scrollbar(clean)
+    if bar is None:
+        return True
+    if bar.center < screen.shape[1] - 18 or bar.content(PAGE_BOTTOM - PAGE_TOP) > 10 * (PAGE_BOTTOM - PAGE_TOP):
+        return False  # An inner list has no ticks. On a long page those of neighboring lines can fall together.
+    return 0 < np.count_nonzero(np.count_nonzero(ticks, axis=1) >= 5) <= lines
+
+
 def stands_alone(screen: np.ndarray, box: Box) -> bool:
     """No letters right before or after the match, so the search text is the whole label."""
     x, y, w, h = box
     reach = max(7, round(0.5 * h))
     for side in (screen[y : y + h, max(0, x - reach) : max(0, x - 1)], screen[y : y + h, x + w + 1 : x + w + reach]):
-        if side.size and np.count_nonzero(ink(side)) > 2:
-            return False
+        if side.size:
+            letters = ink(side)
+            letters[:, letters.all(axis=0)] = False  # The line of a table or a frame.
+            if np.count_nonzero(letters) > 2:
+                return False
     return True
 
 

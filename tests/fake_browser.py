@@ -4,6 +4,7 @@ It looks like the maximized Chromium window as far as potato.screens and potato.
 tabs, a scrollbar, underlined links, buttons, inputs, and a search bar that paints its matches.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import cv2
@@ -29,6 +30,15 @@ def with_colored_edges(page: np.ndarray) -> np.ndarray:
     return wide.astype(np.uint8)
 
 
+def put_line(image: np.ndarray, text: str, x: int, y: int, w: int, h: int) -> None:
+    """Black text of exactly this size."""
+    canvas = np.full((60, 900), 255, np.uint8)
+    cv2.putText(canvas, text, (10, 40), FONT, 1, 0, 2, cv2.LINE_AA)
+    left, top, wide, high = cv2.boundingRect((canvas < 128).astype(np.uint8))
+    line = cv2.resize(canvas[top : top + high, left : left + wide], (w, h), interpolation=cv2.INTER_AREA)
+    image[y : y + h, x : x + w] = np.where(line < 170, 20, 255)[:, :, None]
+
+
 @dataclass
 class Item:
     kind: str  # text, link, button, field or select
@@ -38,6 +48,7 @@ class Item:
     to: str = ""  # Page that a link or button opens.
     w: int = 0
     options: tuple[str, ...] = ()  # Of a drop-down list.
+    address: bool = False  # A link that is drawn as a button. The browser shows where it leads.
 
     @property
     def box(self) -> tuple[int, int, int, int]:
@@ -60,6 +71,7 @@ class FakePage:
     height: int = VIEW
     document: bool = False  # Opens in a tab of its own, like a PDF.
     header: int = 0  # Rows at the top that stay in place while the page scrolls.
+    guarded: bool = False  # Asks before it is left with input. Back fills the form in again.
 
 
 @dataclass
@@ -78,6 +90,10 @@ class FakeBrowser:
     fail_after: int | None = None  # Lose the connection after this many actions.
     colors_when_typing: bool = False  # Draw letters in another way as soon as something is typed.
     colored: bool = False
+    pointed: bool = False  # The pointer is on a link, whose address is shown in the lower left corner.
+    unsaved: bool = False  # The form of the current page has input that was not sent.
+    question: Callable | None = None  # "Leave site?" is on the screen. This happens after the answer Leave.
+    asked: int = 0
 
     async def run_program(self, kind, ops, environment, timeout_sec) -> Result:
         result = Result()
@@ -105,6 +121,24 @@ class FakeBrowser:
     def lowest(self) -> int:
         return max(0, self.current.height - VIEW)
 
+    def leave(self, then: Callable) -> None:
+        if self.current.guarded and self.unsaved:
+            self.question, self.asked = then, self.asked + 1
+        else:
+            then()
+
+    def answer(self, leave: bool) -> None:
+        then, self.question = self.question, None
+        if leave:
+            self.unsaved = False
+            then()
+
+    def go(self, places: list, others: list) -> None:
+        """Back or forward. Chromium fills in the form of a page again."""
+        others.append((self.page, self.offset))
+        self.page, self.offset = places.pop()
+        self.focus, self.unsaved = None, self.current.guarded
+
     def open(self, name: str) -> None:
         self.before.append((self.page, self.offset))
         self.after.clear()
@@ -113,8 +147,12 @@ class FakeBrowser:
 
     def do_click(self, action) -> None:
         x, y = action["x"], action["y"] - PAGE_TOP
+        if self.question:
+            if 84 <= y < 122 and 674 <= x < 842:
+                self.answer(x >= 763)
+            return
         y += self.offset if y >= self.current.header else 0
-        self.focus = None
+        self.focus, self.pointed = None, False
         if self.unfolded:
             item, self.unfolded = self.unfolded, None
             left, top, w, h = item.box
@@ -130,25 +168,39 @@ class FakeBrowser:
                     self.focus = item
                 elif item.kind == "select":
                     self.unfolded = item
-                elif item.to:
+                elif item.to and item.kind == "button":
+                    self.unsaved = False  # The form is sent.
                     self.open(item.to)
+                elif item.to:
+                    self.leave(lambda: self.open(item.to))
                 return
 
     def do_scroll(self, action) -> None:
+        assert action["dy"]  # The real desktop does not accept 0.
+        if self.question:
+            return
         self.offset = min(self.lowest, max(0, self.offset + 120 * action["dy"]))
+        x, y = action["x"], action["y"] - PAGE_TOP + self.offset
+        boxes = [item.box for item in self.current.items if item.address or item.kind == "link"]
+        self.pointed = any(left <= x < left + w and top <= y < top + h for left, top, w, h in boxes)
 
     def do_type(self, action) -> None:
+        if self.question:
+            return
         if self.find is not None:
             self.find, self.match = action["text"], 0
             self.show_match()
         elif self.focus:
             self.colored = self.colored or self.colors_when_typing
-            self.focus.text = action["text"]
+            self.focus.text, self.unsaved = action["text"], True
             self.log.append(("type", action["text"]))
 
     def do_key(self, action) -> None:
         keys = "+".join(action["keys"])
-        if keys == "ctrl+f":
+        if self.question:
+            if keys in ("Enter", "Escape"):
+                self.answer(keys == "Enter" and self.asked == 1)  # Later, Cancel has the focus.
+        elif keys == "ctrl+f":
             self.find = ""
         elif keys == "Escape":
             self.find = self.unfolded = None
@@ -159,13 +211,10 @@ class FakeBrowser:
             pass
         elif keys in ("alt+Left", "ctrl+w"):
             if self.before:
-                self.after.append((self.page, self.offset))
-                self.page, self.offset = self.before.pop()
-                self.focus = None
+                self.leave(lambda: self.go(self.before, self.after))
         elif keys == "alt+Right":
             if self.after:
-                self.before.append((self.page, self.offset))
-                self.page, self.offset = self.after.pop()
+                self.leave(lambda: self.go(self.after, self.before))
         else:
             self.log.append(("key", keys))
 
@@ -234,6 +283,8 @@ class FakeBrowser:
         image[PAGE_TOP : PAGE_TOP + self.current.header] = page[: self.current.header]
         if self.colored:
             image[PAGE_TOP:PAGE_BOTTOM] = with_colored_edges(image[PAGE_TOP:PAGE_BOTTOM])
+        if self.pointed:
+            image[PAGE_BOTTOM - 24 : PAGE_BOTTOM, :300] = (230, 225, 222)
         if self.current.document:
             image[PAGE_TOP : PAGE_TOP + 56] = 60
         if self.lowest:
@@ -241,11 +292,20 @@ class FakeBrowser:
             image[[PAGE_TOP + 6, PAGE_BOTTOM - 7], 1268:1276] = 90  # The arrows.
             start, end = PAGE_TOP + 15, PAGE_BOTTOM - 15
             scale = (end - start) / self.current.height
+            for _, row, _ in found:
+                image[start + round((row + 8) * scale), 1265:1280] = (0, 255, 255)
             top = start + round(self.offset * scale)
             image[top : top + round(VIEW * scale), 1268:1276] = 130
         if self.find is not None:
             image[80:134, 823:1195] = 255
             cv2.putText(image, self.find, (840, 112), FONT, SCALE, (30, 30, 30), 1, cv2.LINE_AA)
+        if self.question:
+            image = (image * 0.4).astype(np.uint8)
+            image[80:229, 415:865] = 255
+            put_line(image, "Leave site?", 438, PAGE_TOP + 20, 90, 14)
+            put_line(image, "Changes you made may not be saved.", 437, PAGE_TOP + 53, 267, 10)
+            image[PAGE_TOP + 84 : PAGE_TOP + 122, 674:755] = (253, 227, 211)
+            image[PAGE_TOP + 84 : PAGE_TOP + 122, 763:842] = (208, 87, 11)
         return image
 
 

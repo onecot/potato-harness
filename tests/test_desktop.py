@@ -193,6 +193,73 @@ class BrowserTest(IsolatedAsyncioTestCase):
         titles = [title for title, _ in reply.pictures]
         self.assertIn("Record KH-41, Payments of this customer: Current page", titles)
 
+    async def test_links_that_look_like_buttons_are_opened_and_the_menu_is_not(self):
+        menu = [Item("link", 500, 20, "Invoices", "all"), Item("link", 640, 20, "Payments", "all")]
+        inside = [
+            Item("button", 700, 90, "Invoices", "invoices", address=True),
+            Item("button", 820, 90, "Payments", "payments", address=True),
+            Item("button", 960, 90, "Lock", "locked"),
+        ]
+        self.browser.pages |= {
+            "start": FakePage([*menu, Item("link", 60, 100, "KH-41", "customer")]),
+            "customer": FakePage([*menu, Item("text", 60, 60, "Customer page"), *inside]),
+            "invoices": FakePage([*menu, Item("text", 60, 60, "Invoices of this customer: 2")]),
+            "payments": FakePage([*menu, Item("text", 60, 60, "Payments of this customer: 3")]),
+        }
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.desktop.run(
+            "read_records", {"records": ["KH-41"], "links": ["Invoices", "Payments", "Lock"]}, self.env, 90
+        )
+        opened = [name for what, name in self.browser.log if what == "open"]
+        self.assertEqual(opened, ["customer", "invoices", "payments"])
+        self.assertIn('"Lock": NOT opened. This is a button', reply.note)
+        self.assertEqual(self.browser.page, "start")
+
+    def mails(self):
+        """A mailbox. The form of a mail asks before it is left with input that was not sent."""
+        def mail(number):
+            return FakePage([
+                Item("text", 60, 40, f"Mail M-{number} from customer {number}"), Item("link", 60, 80, "Mailbox", "start"),
+                Item("text", 60, 183, "Answer"), Item("field", 200, 180, w=400),
+                Item("button", 60, 240, "Send", f"sent{number}"), Item("text", 60, 320, "Text of the mail " * 4),
+            ], guarded=True)
+
+        self.browser.pages |= {
+            "start": FakePage([
+                Item("text", 60, 30, "Mailbox"), *(Item("text", 200, 100 + 40 * i, "customer of ours") for i in range(6)),
+                *(Item("link", 60, 100 + 40 * i, f"M-{n}", f"mail{n}") for i, n in enumerate((61, 62, 73, 84, 95, 96))),
+            ]),
+            "mail61": mail(61), "mail62": mail(62), "sent61": FakePage([Item("text", 60, 200, "The answer was sent.")]),
+        }
+
+    async def test_a_form_that_was_sent_is_left_without_a_question(self):
+        self.mails()
+        steps = [
+            {"action": "click", "label": "M-61"}, {"action": "fill", "label": "Answer", "value": "yes"},
+            {"action": "click", "label": "Send"}, {"action": "click", "label": "M-62"},
+        ]
+        reply = await self.desktop.run("act", {"steps": steps}, self.env, 90)
+        self.assertEqual(self.browser.asked, 1)
+        self.assertEqual(self.browser.page, "mail62")
+        self.assertIn('4. click "M-62": went back to the list first, then a new page.', reply.note)
+
+    async def test_input_that_was_not_sent_is_not_lost(self):
+        self.mails()
+        steps = [{"action": "click", "label": "M-61"}, {"action": "fill", "label": "Answer", "value": "yes"}]
+        await self.desktop.run("act", {"steps": steps}, self.env, 90)
+        reply = await self.desktop.run("act", {"steps": [{"action": "click", "label": "M-62"}]}, self.env, 90)
+        self.assertIn("is not saved", reply)
+        self.assertEqual(self.browser.page, "mail61")
+        self.assertIsNone(self.browser.question)
+        for key, page in (("Escape", "mail61"), ("Enter", "start")):  # Enter works although Cancel has the focus.
+            reply = await self.desktop.run("act", {"steps": [{"action": "back"}]}, self.env, 90)
+            self.assertIn("the browser shows a message", reply.note)
+            looked = await self.desktop.run("look", {}, self.env, 60)
+            self.assertIn("The browser shows a message", looked.note)
+            await self.desktop.run("act", {"steps": [{"action": "key", "key": key}]}, self.env, 90)
+            self.assertEqual(self.browser.page, page)
+        self.assertEqual(self.browser.asked, 3)
+
     async def test_letters_drawn_in_another_way_are_not_a_new_page(self):
         await self.desktop.run("look", {}, self.env, 60)
         page = self.desktop.page
