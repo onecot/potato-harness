@@ -909,6 +909,7 @@ async def execute_tool(
     *,
     web_origins: tuple[tuple[str, str, int], ...] = (),
     web_batch: bool = True,
+    web_python: bool = False,
     pdf_render: bool = True,
     declared_outputs: list[str] | None = None,
     declared_inputs: list[str] | None = None,
@@ -962,6 +963,7 @@ async def execute_tool(
             timeout_sec,
             file=call.arguments.get("file"),
             web_batch=web_batch,
+            web_python=web_python,
         )
         feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "web_submit" and web_origins and desktop is None:

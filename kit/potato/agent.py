@@ -54,7 +54,13 @@ from .verify import (
     verify_files,
 )
 from .vision import VISION_MODEL, DocumentVision
-from .web import confirmation_issues, html_parsing_hint, track_confirmations, web_origins
+from .web import (
+    confirmation_issues,
+    html_parsing_hint,
+    page_setup,
+    track_confirmations,
+    web_origins,
+)
 
 MAX_TOKENS = 8192  # Shared by all trials, including those with thinking enabled.
 TIME_BUDGET = 570  # Leave 30 seconds before Harbor's 600-second cutoff.
@@ -111,6 +117,14 @@ For several independent pages, pass urls as an array or write a JSON list in the
 pass file. Batch calls return result_path; load it in run_python and use each item's
 data_path or file_path. Check the errors list and retry failed URLs without rereading pages
 that already succeeded.
+"""
+
+WEB_PYTHON_PROMPT = """
+In run_python, web_pages(urls) is already defined for the task site. It GETs up to 200 pages with the
+session cookie and returns one dict per URL: url, title, text, tables ([{headers, rows}]), forms, links;
+attachments have file_path; failures have error. When a task needs many records, select them in code
+from the list page, build their URLs in code and process them in the same call. Never type lists of IDs
+by hand. Keep the pages in a variable. Use web_submit for changes.
 """
 
 DESKTOP_PROMPT = """Complete the user's task using one tool per turn. Start with screenshot.
@@ -182,6 +196,7 @@ class PotatoOptions(AgentOptions):
     rule_check: bool = False
     web: bool = True
     web_batch: bool = False
+    web_python: bool = False
     web_submit: bool = True
     desktop: bool = True
     desktop_vision: Literal["off", "feedback", "targets"] = "targets"
@@ -488,6 +503,7 @@ class Potato(BaseAgent):
             if self.options.web and desktop is None and "/app/.gui_token" not in instruction
             else ()
         )
+        web_python = self.options.web_python and bool(origins)
         progress_checkpoints = self.options.progress_checkpoints
         paths = (
             output_paths(
@@ -540,7 +556,9 @@ class Potato(BaseAgent):
         elif origins:
             prompt += WEB_PROMPT
             prompt += WEB_SUBMIT_PROMPT if self.options.web_submit else WEB_SCRIPT_PROMPT
-            if self.options.web_batch:
+            if web_python:
+                prompt += WEB_PYTHON_PROMPT
+            elif self.options.web_batch:
                 prompt += WEB_BATCH_PROMPT
         copy_files_enabled = self.options.file_copy and bool(copy_paths) and desktop is None
         if self.options.pdf_render and (desktop is None or desktop.backend.name == "x11"):
@@ -620,6 +638,7 @@ class Potato(BaseAgent):
                         if origins and self.options.web_batch
                         else {}
                     ),
+                    **({"web_python": True} if web_python else {}),
                     **(
                         {
                             "desktop": desktop.backend.name,
@@ -650,7 +669,7 @@ class Potato(BaseAgent):
         latest_output_snapshot: list[dict] | None = None
         post_check_prompt_key = None
         deadline = monotonic() + TIME_BUDGET
-        python = PythonSession(environment)
+        python = PythonSession(environment, setup=page_setup(origins) if web_python else None)
 
         try:
             async with AsyncOpenAI(
@@ -863,6 +882,7 @@ class Potato(BaseAgent):
                             desktop,
                             web_origins=origins,
                             web_batch=self.options.web_batch,
+                            web_python=web_python,
                             pdf_render=self.options.pdf_render,
                             declared_outputs=copy_paths if copy_files_enabled else None,
                             declared_inputs=copy_inputs,

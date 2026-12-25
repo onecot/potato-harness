@@ -4,6 +4,7 @@ import http.client
 import json
 import mimetypes
 import re
+import signal
 import sys
 import tempfile
 import unicodedata
@@ -21,6 +22,11 @@ MAX_SUBMIT_BYTES = 64 * 1024
 SUBMIT_TEXT_CHARS = 3000
 CONFIRM_WORDS = re.compile(r"xác nhận|\bconfirm(ation)?\b", re.IGNORECASE)
 DONE_WORDS = re.compile(r"(đã|được) xác nhận|thành công|success|confirmed", re.IGNORECASE)
+SESSION_PATH = "/app/.session"
+PAGE_TEXT_CHARS = 3000  # One page, when the web_python option is on.
+BATCH_TEXT_CHARS = 6000  # All inline texts of one batch together.
+MAX_SESSION_URLS = 200
+SESSION_SECONDS = 40
 FILE_TYPES = {
     "application/pdf": ".pdf",
     "image/png": ".png",
@@ -338,13 +344,13 @@ def save(data: bytes, suffix: str) -> str:
         return file.name
 
 
-def preview(snapshot: dict) -> dict:
+def preview(snapshot: dict, text_chars: int = 900) -> dict:
     links = list(
         {(link["text"], link["url"]): link for link in snapshot["links"]}.values()
     )
     return {
         "title": snapshot["title"][:180],
-        "text": snapshot["text"][:900],
+        "text": snapshot["text"][:text_chars],
         "links": [
             {"text": link["text"][:100], "url": link["url"]}
             for link in links[:18]
@@ -421,6 +427,7 @@ def _read_web(
     *,
     max_bytes: int = MAX_BYTES,
     deadline: float | None = None,
+    text_chars: int = 900,
 ) -> tuple[dict, int]:
     if max_bytes == MAX_BYTES and deadline is None:
         url, headers, data = fetch(url, allowed, cookie)
@@ -438,7 +445,7 @@ def _read_web(
                 "kind": "html",
                 "url": snapshot["url"],
                 "data_path": save(encoded.encode(), ".json"),
-                **preview(snapshot),
+                **preview(snapshot, text_chars),
             },
             len(data),
         )
@@ -460,8 +467,10 @@ def _read_web(
     )
 
 
-def read_web(url: str, allowed: set[tuple[str, str, int]], cookie: str) -> dict:
-    return _read_web(url, allowed, cookie)[0]
+def read_web(
+    url: str, allowed: set[tuple[str, str, int]], cookie: str, *, text_chars: int = 900
+) -> dict:
+    return _read_web(url, allowed, cookie, text_chars=text_chars)[0]
 
 
 def _batch_urls(
@@ -516,6 +525,138 @@ def _batch_urls(
     return items
 
 
+def _load_snapshot(data_path: str) -> dict:
+    return json.loads(Path(data_path).read_text(encoding="utf-8"))
+
+
+def _error_message(exc: Exception) -> str:
+    if isinstance(exc, WebReadError):
+        return str(exc)
+    if isinstance(exc, TimeoutError):
+        return "Timed out reading this URL. Retry it in a smaller batch."
+    return "Could not read the authorized HTTP response."
+
+
+def inline_pages(results: list[dict]) -> list[dict]:
+    """Page contents short enough to return directly from a batch."""
+    pages = []
+    for entry in results:
+        if entry.get("kind") == "html":
+            pages.append(
+                {
+                    "url": entry["url"],
+                    "title": entry["title"][:180],
+                    "text": entry["text"].split("\n"),
+                }
+            )
+        elif entry.get("kind") == "file":
+            pages.append({key: entry[key] for key in ("url", "file_path", "content_type")})
+    texts = [page for page in pages if "text" in page]
+    # Leading lines shared by every page are site navigation.
+    if len({tuple(page["text"]) for page in texts}) > 1:
+        common = 0
+        for lines in zip(*(page["text"] for page in texts)):
+            if len(set(lines)) > 1:
+                break
+            common += 1
+        for page in texts:
+            page["text"] = page["text"][common:]
+    for page in texts:
+        page["text"] = "\n".join(page["text"])
+    # Short pages leave their unused share to the longer ones.
+    budget = BATCH_TEXT_CHARS
+    for left, page in zip(
+        range(len(texts), 0, -1), sorted(texts, key=lambda page: len(page["text"]))
+    ):
+        share = budget // left
+        if len(page["text"]) > share:
+            page.update(text=page["text"][:share], shortened=True)
+        budget -= len(page["text"])
+    return pages
+
+
+def page_reader(allowed: list, session_path: str = SESSION_PATH):
+    """Build the web_pages function that is predefined in run_python."""
+    origins = {tuple(item) for item in allowed}
+
+    def web_pages(urls) -> list[dict]:
+        items = [urls] if isinstance(urls, str) else list(urls)
+        if len(items) > MAX_SESSION_URLS:
+            raise ValueError(f"web_pages reads at most {MAX_SESSION_URLS} URLs per call.")
+        try:
+            cookie = Path(session_path).read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            cookie = ""
+        if not cookie or any(ord(char) < 32 for char in cookie):
+            cookie = ""
+        seconds = SESSION_SECONDS
+        # Stop before the run_python alarm would end the whole interpreter.
+        if hasattr(signal, "getitimer"):
+            left = signal.getitimer(signal.ITIMER_REAL)[0]
+            if left:
+                seconds = min(seconds, left - 2)
+        deadline = monotonic() + seconds
+        done: dict[str, dict] = {}
+        total_bytes = 0
+        for item in items:
+            url = item if isinstance(item, str) else str(item)
+            if url in done:
+                continue
+            try:
+                if not cookie:
+                    raise WebReadError("The task session cookie is missing or invalid.")
+                if not isinstance(item, str) or not url or len(url) > 4096:
+                    raise WebReadError("Each URL must be an absolute HTTP(S) URL string.")
+                try:
+                    origin(url)
+                except ValueError as exc:
+                    raise WebReadError(str(exc)) from None
+                if monotonic() >= deadline:
+                    raise WebReadError("Time limit reached. Call web_pages again for this URL.")
+                remaining = MAX_BATCH_BYTES - total_bytes
+                if remaining <= 0:
+                    raise WebReadError("Byte limit reached. Call web_pages again for this URL.")
+                payload, size = _read_web(
+                    url,
+                    origins,
+                    cookie,
+                    max_bytes=min(MAX_BYTES, remaining),
+                    deadline=deadline,
+                )
+                total_bytes += size
+                if payload["kind"] == "html":
+                    done[url] = _load_snapshot(payload["data_path"])
+                    Path(payload["data_path"]).unlink()
+                else:
+                    done[url] = {
+                        "url": url,
+                        **{key: payload[key] for key in ("file_path", "content_type", "size")},
+                    }
+            except (
+                WebReadError,
+                OSError,
+                http.client.HTTPException,
+                LookupError,
+                ValueError,
+            ) as exc:
+                message = _error_message(exc)
+                if monotonic() >= deadline:
+                    message = "Time limit reached. Call web_pages again for this URL."
+                done[url] = {"url": url, "error": message}
+        results = [done[item if isinstance(item, str) else str(item)] for item in items]
+        if cookie:
+            results = json.loads(redact({"results": results}, cookie))["results"]
+        errors = [page for page in results if "error" in page]
+        if errors:
+            first = "; ".join(
+                f"{page['url'][:120]}: {page['error']}" for page in errors[:3]
+            )
+            print(f"web_pages: {len(errors)} of {len(results)} URLs failed. {first}")
+        return results
+
+    return web_pages
+
+
 def read_batch(
     urls: list[str] | None,
     file_path: str | None,
@@ -523,6 +664,7 @@ def read_batch(
     cookie: str,
     *,
     budget_sec: float = BATCH_SECONDS,
+    full_pages: bool = False,
 ) -> dict:
     items = _batch_urls(urls, file_path)
     deadline = monotonic() + max(0.1, budget_sec)
@@ -583,6 +725,11 @@ def read_batch(
                         "size": payload["size"],
                     }
                 )
+            if full_pages:
+                if payload["kind"] == "html":
+                    entry.update(_load_snapshot(payload["data_path"]))
+                else:
+                    entry["url"] = item
             results.append(entry)
         except (
             WebReadError,
@@ -592,12 +739,7 @@ def read_batch(
             LookupError,
             ValueError,
         ) as exc:
-            if isinstance(exc, WebReadError):
-                message = str(exc)
-            elif isinstance(exc, TimeoutError):
-                message = "Timed out reading this URL. Retry it in a smaller batch."
-            else:
-                message = "Could not read the authorized HTTP response."
+            message = _error_message(exc)
             error = {"index": index, "error": message}
             errors.append(error)
             results.append({**error, "ok": False})
@@ -608,10 +750,17 @@ def read_batch(
         "failed": len(results) - ok,
     }
     batch_doc = {**summary, "results": results}
-    summary["result_path"] = save(
-        json.dumps(batch_doc, ensure_ascii=False).encode("utf-8"), ".json"
-    )
+    encoded = json.dumps(batch_doc, ensure_ascii=False)
+    if full_pages:
+        encoded = redact(batch_doc, cookie)
+    summary["result_path"] = save(encoded.encode("utf-8"), ".json")
     summary["errors"] = errors
+    if full_pages:
+        summary["pages"] = inline_pages(json.loads(encoded)["results"])
+        summary["usage"] = (
+            "pages = json.load(open(result_path))['results']; "
+            "pages[0]['text'], pages[0]['tables'][0]['rows']"
+        )
     return summary
 
 
@@ -757,7 +906,7 @@ def main():
         if sys.argv[1] == "--submit":
             request = json.loads(sys.argv[2])
             allowed = {tuple(item) for item in json.loads(sys.argv[3])}
-            cookie = Path("/app/.session").read_text(encoding="utf-8").strip()
+            cookie = Path(SESSION_PATH).read_text(encoding="utf-8").strip()
             if not cookie or any(ord(char) < 32 for char in cookie):
                 print(
                     json.dumps(
@@ -773,7 +922,7 @@ def main():
             allowed = {tuple(item) for item in json.loads(sys.argv[3])}
             if not isinstance(payload, dict):
                 raise WebReadError("Invalid batch request.")
-            cookie = Path("/app/.session").read_text(encoding="utf-8").strip()
+            cookie = Path(SESSION_PATH).read_text(encoding="utf-8").strip()
             if not cookie or any(ord(char) < 32 for char in cookie):
                 print(
                     json.dumps(
@@ -787,13 +936,14 @@ def main():
                 allowed,
                 cookie,
                 budget_sec=float(sys.argv[4]),
+                full_pages=bool(payload.get("pages")),
             )
         else:
             target = sys.argv[1]
             allowed = {tuple(item) for item in json.loads(sys.argv[2])}
             if origin(target) not in allowed:
                 raise WebReadError("Use an origin named in the task.")
-            cookie = Path("/app/.session").read_text(encoding="utf-8").strip()
+            cookie = Path(SESSION_PATH).read_text(encoding="utf-8").strip()
             if not cookie or any(ord(char) < 32 for char in cookie):
                 print(
                     json.dumps(
@@ -801,7 +951,8 @@ def main():
                     )
                 )
                 return
-            result = read_web(target, allowed, cookie)
+            text_chars = PAGE_TEXT_CHARS if sys.argv[3:] == ["--pages"] else 900
+            result = read_web(target, allowed, cookie, text_chars=text_chars)
     except WebReadError as exc:
         result = {"error": str(exc)}
     except (OSError, http.client.HTTPException, LookupError, ValueError):

@@ -61,6 +61,22 @@ class ContextTest(TestCase):
         for i in range(2, len(messages), 2):
             self.assertEqual(messages[i]["tool_calls"][0]["id"], messages[i + 1]["tool_call_id"])
 
+    def test_old_web_results_drop_inline_pages(self):
+        for result in (
+            {"source": "web_get", "count": 1, "result_path": "/tmp/b.json",
+             "pages": [{"text": "x" * 3000}], "usage": "load it"},
+            {"source": "web_get", "data_path": "/tmp/p.json", "text": "x" * 3000},
+        ):
+            self.add_pair(json.dumps(result))
+        for _ in range(RECENT_PAIRS):
+            self.add_pair("OK")
+        messages = request_messages(self.history, 10)
+        self.assertEqual(
+            json.loads(messages[3]["content"]),
+            {"source": "web_get", "count": 1, "result_path": "/tmp/b.json"},
+        )
+        self.assertNotIn("text", json.loads(messages[5]["content"]))
+
     def test_latest_image_is_retained_even_when_old(self):
         for url in ["first", "second"]:
             self.add_pair([{"type": "image_url", "image_url": {"url": url}}])
