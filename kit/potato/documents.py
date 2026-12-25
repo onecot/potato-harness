@@ -42,7 +42,7 @@ READ_DOCUMENTS = {
     "function": {
         "name": "read_documents",
         "description": (
-            "Read many documents in one call: PDF (text or scanned), PNG/JPEG, DOCX, text files. "
+            "Read many documents in one call: PDF (text or scanned), PNG/JPEG, DOCX, XLSX, text files. "
             "Folders are read recursively. Scans and images are transcribed. Returns each file's "
             "text (long ones shortened) and result_path, a JSON object mapping each path to its "
             "full text."
@@ -71,7 +71,7 @@ USAGE = (
 
 # Runs in the task container. Texts stay there; only the manifest is printed.
 _PROCESS = r"""
-import codecs, json, os, re, shutil, subprocess, sys, tempfile, time, zipfile
+import codecs, datetime, json, os, re, shutil, subprocess, sys, tempfile, time, zipfile
 import xml.etree.ElementTree as ET
 
 paths = json.loads(sys.argv[1])
@@ -239,6 +239,156 @@ def read_docx(entry, index, source):
     entry["pages"] = 1 + len(entry["images"])
     save(entry, index, "--- page 1 ---\n" + text if entry["images"] else text)
 
+S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+MAX_ROWS, MAX_COLUMNS = 5000, 100
+DATE_FORMATS = set(range(14, 23)) | set(range(27, 37)) | set(range(45, 48)) | set(range(50, 59))
+
+def column_number(letters):
+    number = 0
+    for letter in letters:
+        number = number * 26 + ord(letter) - 64
+    return number
+
+def column_letters(number):
+    letters = ""
+    while number:
+        number, rest = divmod(number - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+def shift_formula(formula, rows, columns):
+    # A shared formula is stored once; move its relative references to this cell.
+    def move(found):
+        fixed_column, column, fixed_row, row = found.groups()
+        if not fixed_column:
+            column = column_letters(max(1, column_number(column) + columns))
+        if not fixed_row:
+            row = str(max(1, int(row) + rows))
+        return fixed_column + column + fixed_row + row
+
+    pieces = re.split("(\"[^\"]*\"|'[^']*')", formula)
+    for i in range(0, len(pieces), 2):
+        pieces[i] = re.sub(r"(?<![\w.])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![\w(!])", move, pieces[i])
+    return "".join(pieces)
+
+def cell_date(number, epoch):
+    moment = epoch + datetime.timedelta(seconds=round(number * 86400))
+    if 0 <= number < 1:
+        return moment.strftime("%H:%M:%S")
+    return moment.date().isoformat() if moment.time() == datetime.time() else moment.isoformat(" ")
+
+def rich_text(node):
+    # Phonetic runs (rPh) are not part of the visible string.
+    return "".join(
+        t.text or ""
+        for child in node if child.tag in (S + "t", S + "r")
+        for t in ([child] if child.tag == S + "t" else child.iter(S + "t")))
+
+def workbook_text(archive):
+    names = set(archive.namelist())
+
+    def part(name):
+        if archive.getinfo(name).file_size > 50 * 1024 * 1024:
+            raise ValueError("Workbook part is too large.")
+        return ET.fromstring(archive.read(name))
+
+    book = part("xl/workbook.xml")
+    properties = book.find(S + "workbookPr")
+    old = properties is not None and properties.get("date1904") in ("1", "true")
+    epoch = datetime.datetime(1904, 1, 1) if old else datetime.datetime(1899, 12, 30)
+    targets = {r.get("Id"): r.get("Target") for r in part("xl/_rels/workbook.xml.rels")}
+    shared = []
+    if "xl/sharedStrings.xml" in names:
+        shared = [rich_text(item) for item in part("xl/sharedStrings.xml")]
+    dates = []  # Per cell style: is it a date format?
+    if "xl/styles.xml" in names:
+        styles = part("xl/styles.xml")
+        custom = {}
+        for item in styles.iter(S + "numFmt"):
+            code = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.|[_*].', "", item.get("formatCode", ""))
+            custom[int(item.get("numFmtId"))] = bool(re.search("[ymdhs]", code, re.I))
+        formats = styles.find(S + "cellXfs")
+        for item in formats if formats is not None else []:
+            number = int(item.get("numFmtId", 0))
+            dates.append(custom.get(number, number in DATE_FORMATS))
+    out, count = [], 0
+    for sheet in book.iter(S + "sheet"):
+        count += 1
+        target = targets[sheet.get(R + "id")]
+        target = target.lstrip("/") if target.startswith("/") else "xl/" + target
+        root = part(target)
+        dimension = root.find(S + "dimension")
+        head = 'Sheet "%s"' % sheet.get("name")
+        if dimension is not None:
+            head += " | " + dimension.get("ref", "")
+        if sheet.get("state", "visible") != "visible":
+            head += " | hidden"
+        out.append("[%s]" % head)
+        merged = [m.get("ref") for m in root.iter(S + "mergeCell")]
+        if merged:
+            out.append("merged: " + ", ".join(merged[:20]) + (" ..." if len(merged) > 20 else ""))
+        masters, rows, cut_columns, number = {}, 0, False, 0
+        for row in root.iter(S + "row"):
+            number = int(row.get("r", number + 1))
+            cells, column = [], 0
+            for cell in row.findall(S + "c"):
+                found = re.match(r"([A-Z]+)", cell.get("r", ""))
+                column = column_number(found[1]) if found else column + 1
+                kind, value = cell.get("t", "n"), cell.findtext(S + "v")
+                formula = cell.find(S + "f")
+                if kind == "s" and value is not None:
+                    value = shared[int(value)]
+                elif kind == "inlineStr":
+                    inline = cell.find(S + "is")
+                    value = rich_text(inline) if inline is not None else None
+                elif kind == "b" and value is not None:
+                    value = "TRUE" if value == "1" else "FALSE"
+                elif kind == "n" and value is not None:
+                    style = int(cell.get("s", 0))
+                    if style < len(dates) and dates[style]:
+                        try:
+                            value = cell_date(float(value), epoch)
+                        except (ValueError, OverflowError):
+                            pass
+                if formula is not None:
+                    text = formula.text
+                    if formula.get("t") == "shared":
+                        key = formula.get("si")
+                        if text:
+                            masters[key] = (text, number, column)
+                        elif key in masters:
+                            master, top, left = masters[key]
+                            text = shift_formula(master, number - top, column - left)
+                    value = "=%s -> %s" % (text or "?", "" if value is None else value)
+                if value is None or value == "":
+                    continue
+                if column > MAX_COLUMNS:
+                    cut_columns = True
+                    continue
+                value = value.replace("\r", "").replace("\n", "\\n")
+                cells.append("%s=%s" % (column_letters(column), value))
+            if cells:
+                if rows >= MAX_ROWS:
+                    out.append("[rows after %d left out]" % MAX_ROWS)
+                    break
+                rows += 1
+                out.append("%d: %s" % (number, " | ".join(cells)))
+        if cut_columns:
+            out.append("[columns after %s left out]" % column_letters(MAX_COLUMNS))
+    return "\n".join(out), count
+
+def read_xlsx(entry, index, source):
+    try:
+        with zipfile.ZipFile(source) as archive:
+            text, entry["pages"] = workbook_text(archive)
+    except Exception:
+        entry["note"] = "Not a readable document. Open it in run_python."
+        return
+    entry["kind"] = "xlsx"
+    entry["note"] = "Edit with openpyxl; keep other cells and formats unchanged."
+    save(entry, index, text)
+
 def read_file(entry, index):
     source = entry["path"]
     info = os.stat(source)
@@ -246,10 +396,11 @@ def read_file(entry, index):
     with open(source, "rb") as f:
         head = f.read(TEXT_LIMIT + 1)
     name = source.lower()
-    is_docx = False
+    is_docx = is_xlsx = False
     if head.startswith(b"PK") and zipfile.is_zipfile(source):
         with zipfile.ZipFile(source) as archive:
             is_docx = "word/document.xml" in archive.namelist()
+            is_xlsx = "xl/workbook.xml" in archive.namelist()
     if head.startswith(b"%PDF"):
         return read_pdf(entry, index, source)
     if image_kind(head):
@@ -258,6 +409,8 @@ def read_file(entry, index):
             raise ValueError("Image exceeds 4 MiB. Resize it and use view_image.")
         entry["images"] = [{"page": 1, "path": source, "size": info.st_size}]
         return
+    if is_xlsx or name.endswith((".xlsx", ".xlsm")):
+        return read_xlsx(entry, index, source)
     if is_docx:
         return read_docx(entry, index, source)
     if name.endswith(".pdf"):
@@ -312,6 +465,7 @@ _ASSEMBLE = r"""
 import base64, json, os, sys
 
 folder, budget = sys.argv[1], int(sys.argv[2])
+first = sys.argv[3]
 with open(os.path.join(folder, "manifest.json")) as f:
     manifest = json.load(f)
 with open(os.path.join(folder, "pages.b64")) as f:
@@ -339,12 +493,33 @@ with open(result_path, "w", encoding="utf-8") as f:
 
 # Short files are shown in full; the long ones share what is left equally.
 take, left = [0] * len(texts), budget
-order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+whole, rules = set(), 0
+for i, (entry, text) in enumerate(zip(manifest["files"], texts)):
+    # Short rule documents directly in the task folder are never cut, if they fit.
+    path = entry["path"]
+    if (first and path.startswith(first) and "/" not in path[len(first):]
+            and entry["kind"] in ("pdf", "scan", "docx") and rules + len(text) <= min(8000, budget)):
+        whole.add(i)
+        take[i] = len(text)
+        rules += len(text)
+        left -= len(text)
+order = sorted((i for i in range(len(texts)) if i not in whole), key=lambda i: len(texts[i]))
 for position, i in enumerate(order):
     take[i] = min(len(texts[i]), left // (len(order) - position))
     left -= take[i]
+
+def cut(entry, text, size):
+    if size >= len(text):
+        return text
+    if entry["kind"] != "xlsx" or size < 40:
+        return text[:size]
+    # Totals are often at the bottom of a sheet: keep both ends.
+    head = (size - 7) * 2 // 3
+    return text[:head] + "\n[...]\n" + text[-(size - 7 - head):]
+
 print(json.dumps({"result_path": result_path, "files": [
-    {"text": t[:n], "shortened": n < len(t)} for t, n in zip(texts, take)]}))
+    {"text": cut(e, t, n), "shortened": n < len(t)}
+    for e, t, n in zip(manifest["files"], texts, take)]}))
 """
 
 _HEADER = re.compile(r"^[ \t]*===[ \t]*(.+?)[ \t]*===[ \t]*$", re.M)
@@ -405,9 +580,17 @@ class DocumentReader:
         records, self.records = self.records, []
         return records
 
-    async def read(self, paths: list[str], environment: BaseEnvironment) -> dict:
+    async def read(
+        self,
+        paths: list[str],
+        environment: BaseEnvironment,
+        *,
+        inline_chars: int = INLINE_CHARS,
+        limit: float = CALL_LIMIT,
+        first: str = "",
+    ) -> dict:
         start = self.clock()
-        budget = min(CALL_LIMIT, self.deadline - start - TIME_RESERVE)
+        budget = min(CALL_LIMIT, limit, self.deadline - start - TIME_RESERVE)
         if budget < 10:
             return {"error": "Not enough time left for read_documents. Use what you have."}
         end = start + budget
@@ -437,7 +620,9 @@ class DocumentReader:
                 else:
                     pending.append(page)
         await self._transcribe_all(pending, environment, end - ASSEMBLE_RESERVE, texts, failures)
-        return await self._assemble(manifest, texts, pending, failures, environment, end)
+        return await self._assemble(
+            manifest, texts, pending, failures, environment, end, inline_chars, first
+        )
 
     async def _transcribe_all(self, pages, environment, end, texts, failures) -> None:
         limit = asyncio.Semaphore(PARALLEL)
@@ -473,9 +658,11 @@ class DocumentReader:
         tasks = [asyncio.create_task(run(group)) for group in page_groups(pages)]
         if not tasks:
             return
-        _, late = await asyncio.wait(tasks, timeout=max(0, end - self.clock()))
-        for task in late:
-            task.cancel()
+        try:
+            await asyncio.wait(tasks, timeout=max(0, end - self.clock()))
+        finally:  # Also when the caller gives up on the whole read.
+            for task in tasks:
+                task.cancel()
         for result in await asyncio.gather(*tasks, return_exceptions=True):
             if isinstance(result, Exception):
                 raise result
@@ -551,7 +738,9 @@ class DocumentReader:
             except Exception as exc:  # noqa: BLE001 - one failed request must not fail the call
                 return None, type(exc).__name__
 
-    async def _assemble(self, manifest, texts, pending, failures, environment, end) -> dict:
+    async def _assemble(
+        self, manifest, texts, pending, failures, environment, end, inline_chars, first
+    ) -> dict:
         folder = manifest["folder"]
         store = shlex.quote(f"{folder}/pages.b64")
         data = base64.b64encode(json.dumps(texts).encode("ascii")).decode("ascii")
@@ -569,7 +758,7 @@ class DocumentReader:
                 return failed
         output = await _run_json(
             environment,
-            _command(_ASSEMBLE, folder, str(INLINE_CHARS)),
+            _command(_ASSEMBLE, folder, str(inline_chars), first),
             max(10, min(30, end - self.clock())),
         )
         if not isinstance(output, dict):

@@ -1,0 +1,249 @@
+"""Opt-in prefetch: list and read the task inputs before the first model call."""
+
+import asyncio
+import json
+import re
+import shlex
+from time import monotonic
+
+from harbor.environments.base import BaseEnvironment
+
+from .documents import DocumentReader
+from .outputs import output_paths
+from .verify import rule_documents
+from .web import origin, web_get
+
+APP_ROOT = "/app"
+TIME_LIMIT = 75
+INLINE_CHARS = 24_000
+OTHER_LIMIT = 40  # Files and pages beyond which only /app/files is read.
+PAGE_CHARS = 2500
+MAX_LINKS = 40
+MAX_URLS = 2
+HEADER = "Inputs read by the harness before your first call. Do not read them again"
+WORKBOOKS = (".xlsx", ".xlsm")
+
+# Lists the input files without opening them, except to count PDF pages.
+_LIST = r"""
+import json, os, re, shutil, subprocess, sys, time
+
+root, count_limit = sys.argv[1], int(sys.argv[2])
+deadline = time.monotonic() + 10
+folders, total = [], 0
+for folder, subfolders, names in os.walk(root):
+    subfolders[:] = sorted(
+        n for n in subfolders
+        if not n.startswith(".") and not (folder == root and n == "output"))
+    files = []
+    for name in sorted(names):
+        path = os.path.join(folder, name)
+        if not name.startswith(".") and not os.path.islink(path) and os.path.isfile(path):
+            files.append({"name": name, "size": os.path.getsize(path), "pages": 0})
+    if files:
+        folders.append({"path": folder, "files": files})
+        total += len(files)
+    if total >= 1000:
+        break
+if total <= count_limit:
+    for folder in folders:
+        for item in folder["files"]:
+            lower = item["name"].lower()
+            if lower.endswith((".png", ".jpg", ".jpeg")):
+                item["pages"] = 1
+            elif lower.endswith(".pdf") and shutil.which("pdfinfo") and time.monotonic() < deadline:
+                try:
+                    info = subprocess.run(
+                        ["pdfinfo", os.path.join(folder["path"], item["name"])],
+                        capture_output=True, timeout=3)
+                    found = re.search(rb"^Pages:\s+(\d+)", info.stdout, re.M)
+                    item["pages"] = int(found.group(1)) if found else 0
+                except subprocess.TimeoutExpired:
+                    pass
+print(json.dumps({"folders": folders, "total": total,
+                  "session": os.path.isfile(os.path.join(root, ".session"))}))
+"""
+
+_LINKS = r"""
+import json, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    links = json.load(f)["links"]
+unique = list({(l["text"], l["url"]): l for l in links}.values())
+print(json.dumps([{"text": l["text"][:100], "url": l["url"]}
+                  for l in unique[:int(sys.argv[2])] if len(l["url"]) <= 500], ensure_ascii=False))
+"""
+
+
+async def _script(environment, script: str, *args: str, timeout: int = 15):
+    command = shlex.join(["python3", "-I", "-c", script, *args])
+    result = await environment.exec(command, timeout_sec=timeout)
+    if result.return_code:
+        raise RuntimeError("Container step failed")
+    return json.loads(result.stdout or "")
+
+
+def _size(size: int) -> str:
+    return f"{size} B" if size < 1024 else f"{size / 1024:.0f} KB"
+
+
+def file_list(listing: dict) -> str:
+    lines, entries = ["Files:"], 0
+    for folder in listing["folders"]:
+        files = folder["files"]
+        if entries >= 150:
+            break
+        lines.append(f"{folder['path']}/ ({len(files)} files)")
+        visible = files[:10] if len(files) > 25 else files
+        for item in visible[: 150 - entries]:
+            lines.append(f"  {item['name']} ({_size(item['size'])})")
+            entries += 1
+        if len(files) > 25:
+            lines.append(f"  ... {len(files)} files in total")
+    if entries >= 150 and listing["total"] > entries:
+        lines.append(f"List cut at 150 entries; {listing['total']} files in total.")
+    if listing["session"]:
+        lines.append(f"{APP_ROOT}/.session (session cookie: use it in requests, never print it)")
+    return "\n".join(lines)
+
+
+def documents_to_read(listing: dict) -> tuple[list[str], list[str]]:
+    """Paths to read now, and the folders left for the model."""
+    task = f"{APP_ROOT}/files"
+    folders = listing["folders"]
+    pages = sum(item["pages"] for folder in folders for item in folder["files"])
+    everything = listing["total"] <= OTHER_LIMIT and pages <= OTHER_LIMIT
+    paths, unread = [], []
+    for folder in folders:
+        if everything or folder["path"] == task:
+            paths += [f"{folder['path']}/{item['name']}" for item in folder["files"]]
+        else:
+            unread.append(folder["path"])
+    return paths, unread
+
+
+def document_text(result: dict) -> str:
+    rules = rule_documents(result)
+    lines = ["Documents:"]
+    for item in sorted(result["files"], key=lambda item: item["path"] not in rules):
+        head = f"[{item['path']} | {item['kind']} | pages: {item['pages']}"
+        head += " | shortened]" if item.get("shortened") else "]"
+        lines.append(head)
+        if item["text"]:
+            lines.append(item["text"])
+        if "note" in item:
+            lines.append(f"Note: {item['note']}")
+    for error in result["errors"]:
+        lines.append(f"Error: {error.get('path', '')} {error['error']}".replace("  ", " "))
+    lines.append("Transcriptions can contain small reading errors; check a doubtful page.")
+    return "\n".join(lines)
+
+
+async def _entry_page(url, origins, environment) -> str:
+    result = await web_get(url, origins, environment, 30, web_batch=False, web_python=True)
+    if "error" in result:
+        return f"Entry page {url}: {result['error']}"
+    if "text" in result:
+        result["text"] = result["text"][:PAGE_CHARS]
+    if result.get("kind") == "html" and "data_path" in result:
+        try:
+            result["links"] = await _script(
+                environment, _LINKS, result["data_path"], str(MAX_LINKS)
+            )
+        except (RuntimeError, TimeoutError, ValueError):
+            pass  # The shorter link list from web_get remains.
+    return f"Entry page {url}:\n{json.dumps(result, ensure_ascii=False)}"
+
+
+async def _openpyxl(environment) -> str:
+    command = 'python3 -c "import openpyxl" || pip install -q openpyxl'
+    result = await environment.exec(command, timeout_sec=45)
+    return f"openpyxl: {'not available' if result.return_code else 'available'}"
+
+
+def entry_urls(instruction: str, origins: tuple) -> list[str]:
+    urls = []
+    for url in re.findall(r"https?://[^\s`<>\"'()]+", instruction):
+        url = url.rstrip(".,;")
+        try:
+            if origin(url) in origins and url not in urls:
+                urls.append(url)
+        except ValueError:
+            continue
+    return urls[:MAX_URLS]
+
+
+async def read_inputs(
+    instruction: str,
+    environment: BaseEnvironment,
+    reader: DocumentReader | None,
+    origins: tuple,
+) -> tuple[str, dict | None]:
+    """The extra first message, and the read_documents result if one was made.
+
+    A part that fails or runs out of time becomes one line. It never fails the trial."""
+    end = monotonic() + TIME_LIMIT
+    documents = None
+
+    async def part(name: str, work) -> str:
+        try:
+            return await asyncio.wait_for(work, max(0.01, end - monotonic()))
+        except TimeoutError:
+            return f"{name}: timed out."
+        except Exception as exc:  # noqa: BLE001 - prefetch is optional help
+            return f"{name}: failed ({type(exc).__name__})."
+
+    async def read(paths: list[str]) -> str:
+        nonlocal documents
+        result = await reader.read(
+            paths,
+            environment,
+            inline_chars=INLINE_CHARS,
+            limit=end - monotonic() - 1,
+            first=f"{APP_ROOT}/files/",
+        )
+        if "error" in result:
+            return f"Documents: {result['error']}"
+        documents = result
+        return document_text(result)
+
+    async def inputs() -> list[str]:
+        listing = None
+
+        async def list_files() -> str:
+            nonlocal listing
+            found = await _script(environment, _LIST, APP_ROOT, str(OTHER_LIMIT))
+            listing = found
+            return file_list(found)
+
+        sections = [await part("File list", list_files())]
+        names = [
+            item["name"].lower()
+            for folder in (listing or {}).get("folders", [])
+            for item in folder["files"]
+        ] + [path.lower() for path in output_paths(instruction)]
+        work = []
+        if any(name.endswith(WORKBOOKS) for name in names):
+            work.append(part("openpyxl", _openpyxl(environment)))
+        if reader is not None and listing is not None:
+            paths, unread = documents_to_read(listing)
+            if unread:
+                sections.append(
+                    f"Not read yet: {', '.join(unread)}. Use read_documents for them."
+                )
+            if paths:
+                work.append(part("Documents", read(paths)))
+        return sections + await asyncio.gather(*work)
+
+    listed, *pages = await asyncio.gather(
+        inputs(),
+        *(
+            part(f"Entry page {url}", _entry_page(url, origins, environment))
+            for url in entry_urls(instruction, origins)
+        ),
+    )
+    first = (
+        f"{HEADER}; full texts are in {documents['result_path']} (JSON path -> text)."
+        if documents
+        else f"{HEADER}."
+    )
+    return "\n\n".join([first, *listed, *pages]), documents
