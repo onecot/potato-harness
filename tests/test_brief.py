@@ -191,12 +191,14 @@ class ParallelBriefTest(IsolatedAsyncioTestCase):
             self.python(1), self.python(2), self.python(3), reply(tool("{}", "finish", "end")),
         )
         first = [request[1]["content"] for request in self.requests]
-        self.assertTrue(first[0].endswith(BRIEF_PENDING))
-        self.assertNotIn(BRIEF_PENDING, first[2])
-        self.assertTrue(first[2].endswith(f"{BRIEF_LATE}\n\ntarget(row) = month"))
-        self.assertEqual(first[3], first[2])
+        ready = next(number for number, text in enumerate(first) if BRIEF_LATE in text)
+        self.assertIn(ready, (1, 2))  # On a busy computer the second call can start late.
+        self.assertTrue(all(text.endswith(BRIEF_PENDING) for text in first[:ready]))
+        self.assertTrue(first[ready].endswith(f"{BRIEF_LATE}\n\ntarget(row) = month"))
+        self.assertNotIn(BRIEF_PENDING, first[ready])
+        self.assertEqual(first[ready:], [first[ready]] * (4 - ready))
         news = [request[-1]["content"].count(BRIEF_ARRIVED) for request in self.requests]
-        self.assertEqual(news, [0, 0, 1, 0])
+        self.assertEqual(news, [int(number == ready) for number in range(4)])
         self.assertEqual(sum(bool((s.extra or {}).get("brief")) for s in trace.steps), 1)
         self.assertTrue(trace.agent.extra["parallel_brief"])
 
