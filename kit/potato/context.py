@@ -308,6 +308,12 @@ def request_messages(
                     )
                     if key in result
                 }
+                if app := result.get("app"):  # Still needed to read and change records.
+                    summary["app"] = {
+                        "scripts": app.get("scripts"),
+                        "send": app.get("send"),
+                        "lists": [item["url"] for item in app.get("lists", [])],
+                    }
                 messages[i] = {**message, "content": json.dumps(summary, ensure_ascii=False)}
             elif i < recent_start:
                 messages[i] = {**message, "content": compact_result(result)}

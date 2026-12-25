@@ -11,7 +11,7 @@ from harbor.environments.base import BaseEnvironment
 from .documents import DocumentReader
 from .outputs import output_paths
 from .verify import rule_documents
-from .web import origin, web_get
+from .web import map_site, origin, web_get
 
 APP_ROOT = "/app"
 TIME_LIMIT = 75
@@ -20,6 +20,8 @@ OTHER_LIMIT = 40  # Files and pages beyond which only /app/files is read.
 PAGE_CHARS = 2500
 MAX_LINKS = 40
 MAX_URLS = 2
+SITE_MAP = "Site pages (each with one sample record):"
+READ_ALL = "Read all records you need with web_pages(urls) in run_python."
 HEADER = "Inputs read by the harness before your first call. Do not read them again"
 WORKBOOKS = (".xlsx", ".xlsm")
 
@@ -138,8 +140,19 @@ def document_text(result: dict) -> str:
     return "\n".join(lines)
 
 
-async def _entry_page(url, origins, environment) -> str:
-    result = await web_get(url, origins, environment, 30, web_batch=False, web_python=True)
+def _only_navigation(result: dict) -> bool:
+    labels = sum(len(link["text"]) for link in result.get("links", []))
+    return (
+        not result.get("table_count")
+        and not result.get("form_count")
+        and len(result.get("text", "")) - labels < 200
+    )
+
+
+async def _entry_page(url, origins, environment, web_post: bool = True) -> str:
+    result = await web_get(
+        url, origins, environment, 30, web_batch=False, web_python=True, web_post=web_post
+    )
     if "error" in result:
         return f"Entry page {url}: {result['error']}"
     if "text" in result:
@@ -151,7 +164,16 @@ async def _entry_page(url, origins, environment) -> str:
             )
         except (RuntimeError, TimeoutError, ValueError):
             pass  # The shorter link list from web_get remains.
-    return f"Entry page {url}:\n{json.dumps(result, ensure_ascii=False)}"
+    sections = []
+    if result.get("kind") == "html" and "app" not in result:
+        sections = await map_site(url, origins, environment)
+    if sections and _only_navigation(result):  # The map says where its links lead.
+        result = {key: result[key] for key in ("url", "title", "data_path") if key in result}
+    text = f"Entry page {url}:\n{json.dumps(result, ensure_ascii=False)}"
+    if sections:
+        lines = (json.dumps(s, ensure_ascii=False, separators=(",", ":")) for s in sections)
+        text += "\n" + "\n".join([SITE_MAP, *lines])
+    return text
 
 
 async def _openpyxl(environment) -> str:
@@ -177,6 +199,7 @@ async def read_inputs(
     environment: BaseEnvironment,
     reader: DocumentReader | None,
     origins: tuple,
+    web_post: bool = True,
 ) -> tuple[str, dict | None]:
     """The extra first message, and the read_documents result if one was made.
 
@@ -237,7 +260,7 @@ async def read_inputs(
     listed, *pages = await asyncio.gather(
         inputs(),
         *(
-            part(f"Entry page {url}", _entry_page(url, origins, environment))
+            part(f"Entry page {url}", _entry_page(url, origins, environment, web_post))
             for url in entry_urls(instruction, origins)
         ),
     )
@@ -246,4 +269,6 @@ async def read_inputs(
         if documents
         else f"{HEADER}."
     )
+    if any(SITE_MAP in page for page in pages):
+        pages.append(READ_ALL)
     return "\n\n".join([first, *listed, *pages]), documents
