@@ -10,7 +10,7 @@ RECENT_PAIRS = 5
 OLD_TEXT_LIMIT = 500
 # Extended mode keeps results by size instead of a fixed number of calls. The budget
 # leaves room in a 64K-token context for the prompt, tools, images and 8,192 output tokens.
-EXTENDED_HISTORY_CHARS = 45_000
+EXTENDED_HISTORY_CHARS = 20_000
 OLD_CODE_LIMIT = 1200
 
 
