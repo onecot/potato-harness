@@ -33,6 +33,7 @@ from pydantic import Field
 
 from .audit import AUDIT_RULE_CHARS, AuditGate, Auditor, is_state_change
 from .brief import BRIEF_HEADER, common_meanings, needs_brief, write_brief
+from .codes import KnownCodes, correct_codes
 from .context import request_messages
 from .desktop import CALL_TIMEOUT, desktop_for
 from .documents import DocumentReader
@@ -355,6 +356,7 @@ class PotatoOptions(AgentOptions):
     desktop: bool = True
     vision_facts: bool = False
     typed_hint: bool = False
+    code_check: bool = False
     audit: bool = False
     documents: bool = False
     prefetch: bool = False
@@ -859,6 +861,7 @@ class Potato(BaseAgent):
                     **({"web_python": True} if web_python else {}),
                     **({"site_data": True} if site_data else {}),
                     **({"typed_hint": True} if self.options.typed_hint else {}),
+                    **({"code_check": True} if self.options.code_check and desktop is None else {}),
                     **({"audit": True} if self.options.audit and desktop is None else {}),
                     **(
                         {"desktop": desktop.kind}
@@ -883,6 +886,7 @@ class Potato(BaseAgent):
         rules_reviewed = False
         html_hinted = False
         typed_hints = 0
+        codes = KnownCodes(instruction) if self.options.code_check and desktop is None else None
         pending_checkpoint = False
         checkpoint_statuses: list[dict[str, str]] | None = None
         checkpoint_issues: list[str] | None = None
@@ -933,6 +937,8 @@ class Potato(BaseAgent):
                     )
                     # One message with the task, so every chat template accepts it.
                     messages[1]["content"] = f"{instruction}\n\n{text}"
+                    if codes:
+                        codes.add(text)
                     inputs = {"Inputs read before the work": text}
                     if self.options.rule_check and found:
                         remember_rules(rules, {"paths": []}, json.dumps(found))
@@ -949,6 +955,8 @@ class Potato(BaseAgent):
                             record_audit_step(trajectory, record, context, kind="brief")
                             self._save(trajectory)
                         if rules_text:
+                            if codes:
+                                rules_text = correct_codes(rules_text, f"{instruction}\n{text}")
                             messages[1]["content"] += f"\n\n{BRIEF_HEADER}\n\n{rules_text}"
                             if gate:
                                 gate.brief = rules_text
@@ -965,6 +973,8 @@ class Potato(BaseAgent):
                             )
                         overhead += monotonic() - started
                         messages[1]["content"] += f"\n\n{note}"
+                        if codes:
+                            codes.add(note)
                         for record in reader.take_records():
                             record_vision_step(trajectory, record, context)
                         trajectory.steps.append(
@@ -1095,7 +1105,11 @@ class Potato(BaseAgent):
                         and call.function_name in ("run_python", "run_shell", "copy_files")
                     )
                     held = None
-                    if gate and is_state_change(call, web_post=web_post):
+                    changing = is_state_change(call, web_post=web_post)
+                    if codes and changing and (hint := codes.hint(call)):
+                        held = f"Not sent yet. {hint} Then send the change again."
+                        step.extra["code_check"] = hint
+                    elif gate and changing:
                         held = await gate.check(
                             call, steps=trajectory.steps, documents=inputs or rules,
                             turns_left=turns_left, extra=step.extra,
@@ -1122,6 +1136,10 @@ class Potato(BaseAgent):
                                     legacy=not (progress_checkpoints or self.options.post_write_verify),
                                 )
                             issues = [*issues, *confirmation_issues(unconfirmed, web_post=web_post)]
+                            if codes:
+                                issues += await codes.output_issues(
+                                    instruction, environment, min(6, remaining_timeout(deadline))
+                                )
                         if issues:
                             verify_blocks += 1
                             step.extra["verify_blocked"] = issues
@@ -1270,6 +1288,11 @@ class Potato(BaseAgent):
                             if hint and feedback.startswith("{"):
                                 typed_hints += 1
                                 notes["hint"] = " ".join(filter(None, (notes.get("hint"), hint)))
+                        if codes:
+                            codes.read(call, feedback)
+                            if hint := codes.hint(call):
+                                step.extra["code_check"] = hint
+                                notes["code_check"] = hint
                         if (
                             self.options.rule_check and not gate and rules and not rules_reviewed
                             and step.extra.get("post_write_verify", {}).get("status") == "changed"
