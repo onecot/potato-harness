@@ -204,6 +204,8 @@ def site_text(summary: dict) -> str:
             del section["sample"]
         if "record" in item:
             section["record"] = item["record"]
+        if "forms" in item:
+            section["forms on the list page"] = item["forms"]
         if item["documents"]:
             section["documents"] = item["documents"]
         if "text" in item:
@@ -221,6 +223,7 @@ def site_text(summary: dict) -> str:
     name, column = _dump(first["name"]), _dump(first["columns"][0] if first["columns"] else "id")
     kept = _fit_map(sections)
     lines = [SITE_DATA, *(_dump(section) for section in kept)]
+    lines += [_dump(page) for page in summary.get("form_pages", ())]
     if dropped := [item["name"] for item in summary["lists"][len(kept):]]:
         lines.append(f"Also in site: {_dump(dropped)}")
     lines += [f"Not read: {problem}" for problem in summary.get("problems", [])]

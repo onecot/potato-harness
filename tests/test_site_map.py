@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 from harbor.environments.base import ExecResult
 from potato.context import RECENT_PAIRS, request_messages
 from potato.prefetch import READ_ALL, SITE_MAP, read_inputs
-from potato.web_reader import map_site, read_web
+from potato.web_reader import _short_forms, map_site, read_web
 
 NAV = (
     '<nav><a href="/">Home</a> <a href="/orders">Orders</a> <a href="/stock">Stock</a> '
@@ -119,8 +119,13 @@ class SiteTest(TestCase):
     def test_grid_entry_is_the_first_section(self):
         sections = self.map("/grid")
         self.assertEqual(sections[0]["title"], "Grid")
-        fields = sections[0]["forms"][0]["fields"]
-        self.assertEqual((len(fields), fields[-1]), (13, "... 8 more"))
+        self.assertEqual(sections[0]["forms"][0]["fields"], ["q0 (one per row)"])
+
+    def test_long_forms_are_cut(self):
+        fields = [{"type": "text", "name": name} for name in "abcdefghijklmnopqrst"]
+        form = {"method": "POST", "action": "/x", "fields": fields}
+        shown = _short_forms([form])[0]["fields"]
+        self.assertEqual((len(shown), shown[-1]), (13, "... 8 more"))
 
     def test_size_limit_shortens_samples_first(self):
         full = self.map("/")

@@ -99,6 +99,7 @@ SITE_PATH = "/tmp/potato-site.json"
 SITE_TEXTS = "/tmp/potato-site-texts.json"  # URL -> document text, written after the read.
 SITE_SECONDS = 20
 SITE_SECTIONS = 12
+SITE_MORE_SECTIONS = 8  # Parts that only a list page links to.
 SITE_RECORDS = 600  # Record pages in total.
 SITE_ROWS_ONLY = 300  # Longer lists keep their rows only.
 SITE_WORKERS = 4
@@ -993,21 +994,41 @@ def _lines(parts: list[str]) -> list[str]:
     return list(filter(None, (clean([line]) for line in "".join(parts).splitlines())))
 
 
+def _once_per_row(fields: list[dict]) -> list[tuple[dict, str]]:
+    """(field, note): of the fields that an editable list repeats for every row only the first."""
+    kinds: dict[tuple, list] = {}
+    for field in fields:
+        kind = re.sub(r"\[[^\]]*\]|\d+", "*", field["name"])
+        kinds.setdefault((kind, field["type"].lower()), []).append(field)
+    result = []
+    for field in fields:
+        alike = kinds[re.sub(r"\[[^\]]*\]|\d+", "*", field["name"]), field["type"].lower()]
+        rows = len(alike) > 3 and (
+            len({item["name"] for item in alike}) == 1
+            or sum(bool(re.search(r"\d", item["name"])) for item in alike) * 2 > len(alike)
+        )
+        if not rows:
+            result.append((field, ""))
+        elif field is alike[0]:
+            result.append((field, " (one per row)"))
+    return result
+
+
 def _short_forms(forms: list[dict]) -> list[dict]:
     result = []
     for form in forms:
         fields, inputs = [], []
-        for field in form["fields"]:
+        for field, note in _once_per_row(form["fields"]):
             kind, name = field["type"].lower(), field["name"]
             if kind not in BUTTON_TYPES:
                 inputs.append(kind)
             if kind == "hidden":
-                fields.append(f"{name}={field.get('value', '')[:40]}")
+                fields.append(f"{name}={field.get('value', '')[:40]}{note}")
             elif "options" in field:
                 values = [option["value"][:30] for option in field["options"][:8]]
-                fields.append(f"{name}={'|'.join(values)}")
+                fields.append(f"{name}={'|'.join(values)}{note}")
             else:
-                fields.append(name)
+                fields.append(name + note)
         if form["method"] == "GET" and inputs in (["text"], ["search"]):
             continue
         if len(fields) > 12:
@@ -1067,6 +1088,28 @@ def _module_links(url: str, home: dict, cells: list) -> list[str]:
         ):
             targets.append(target)
     return targets
+
+
+def _section_links(target: str, page: dict, inside: set[str]) -> list[str]:
+    """Links beside the list at target that lead to other parts of the site, not to its rows."""
+    path, base = _query(target)
+    found = []
+    for link in page.get("links", []):
+        address = urldefrag(link["url"]).url
+        there, query = _query(address)
+        part = there == path and all(query.get(key) == value for key, value in base.items())
+        if (
+            address not in inside
+            and not part  # A page, a filter or a record of this list.
+            and not link.get("image")
+            and not ARROWS.fullmatch(link["text"])
+            and not re.search(r"\d", link["text"])
+            and _usable(target, address)
+            and not DOCUMENT_PATH.search(there)
+            and address not in found
+        ):
+            found.append(address)
+    return found
 
 
 def map_site(url: str, allowed: set[tuple[str, str, int]], cookie: str) -> dict:
@@ -1442,6 +1485,10 @@ def _failed_page(url, message: str) -> dict:
     }
 
 
+# The column with the title of the table, where a page has several tables with the same headers.
+HEADING = "table heading"
+
+
 def _column_names(headers: list[str], width: int) -> list[str]:
     """One distinct name per column, so that no cell is lost in a dict."""
     names: list[str] = []
@@ -1610,16 +1657,23 @@ def _list_tables(read, url: str, deadline: float, column: str | None = None) -> 
                 problems.append(f"page {number}: {page['error']}")
     # A page can hold several tables, and the page links belong to only one of them.
     groups: dict[tuple, list] = {}
+    several: set[tuple] = set()  # Headers that tables of one page share, such as one per warehouse.
     for number in sorted(fetched):
         page, found = fetched[number], set()
         for index, table in enumerate(page.get("tables", [])):
             key = tuple(table["headers"])
-            if table["headers"] and key not in found:
+            if table["headers"]:
+                if key in found:
+                    several.add(key)
                 found.add(key)
                 groups.setdefault(key, []).append((page, index, table["rows"]))
     for key, parts in groups.items():
-        if len(parts) > 1 and all(part[2] == parts[0][2] for part in parts):
-            groups[key] = parts[:1]  # The same rows on every page: not the paged table.
+        of_page: dict[int, list] = {}
+        for page, _, table_rows in parts:
+            of_page.setdefault(id(page), []).append(table_rows)
+        same = list(of_page.values())
+        if len(same) > 1 and all(item == same[0] for item in same):
+            groups[key] = parts[: len(same[0])]  # The same rows on every page: not the paged table.
     sizes = {key: sum(len(part[2]) for part in parts) for key, parts in groups.items()}
     if column is not None:
         sizes = {key: size for key, size in sizes.items() if column in key}
@@ -1629,7 +1683,13 @@ def _list_tables(read, url: str, deadline: float, column: str | None = None) -> 
     tables = []
     for key in sorted(groups, key=lambda key: -sizes.get(key, -1)):
         headers, columns, rows = list(key), [], []
-        for page, index, table_rows in groups[key]:
+        titles = [
+            (heads.get(page["url"], [])[index : index + 1] or [""])[0]
+            for page, index, _ in groups[key]
+        ]
+        if key in several and len(set(titles)) < 2:
+            titles = [f"table {index + 1}" for _, index, _ in groups[key]]
+        for (page, index, table_rows), title in zip(groups[key], titles):
             records = {}
             for (at, row), target in links.get(page["url"], []):
                 if at == index and _usable(url, target):
@@ -1640,18 +1700,19 @@ def _list_tables(read, url: str, deadline: float, column: str | None = None) -> 
                 names = _column_names(headers, max(len(headers), len(cells)))
                 columns = names if len(names) > len(columns) else columns
                 record = {n: cells[i] if i < len(cells) else "" for i, n in enumerate(names)}
+                if key in several:
+                    record[HEADING] = title
                 if row in records:
                     record["_url"] = records[row]
                 rows.append(record)
-        page, index, _ = groups[key][0]
-        captions = heads.get(page["url"], [])
+        columns = columns or _column_names(headers, len(headers))
         tables.append(
             {
                 "headers": headers,
-                "columns": columns or _column_names(headers, len(headers)),
+                "columns": [*columns, HEADING] if key in several else columns,
                 "rows": rows,
-                "pages": len(groups[key]),
-                "heading": captions[index] if index < len(captions) else "",
+                "pages": len({id(page) for page, _, _ in groups[key]}),
+                "heading": "" if key in several else titles[0],
             }
         )
     return tables[0]["pages"], problems, tables
@@ -1964,8 +2025,12 @@ def read_site(
         if home["tables"]:
             targets.insert(0, url)
 
-    lists, seen, problems = [], [], []
-    for target in targets[: SITE_SECTIONS + 1]:
+    lists, seen, problems, form_pages = [], [], [], []
+    complete = len(targets) <= SITE_SECTIONS + 1
+    targets = targets[: SITE_SECTIONS + 1]
+    known = {urldefrag(link).url for link in (url, home["url"], home["final_url"], *targets)}
+    room = SITE_MORE_SECTIONS
+    for target in targets:  # Grows while the lists name more parts of the site.
         if monotonic() >= deadline:
             problems.append(f"time limit: {target} not read")
             continue
@@ -1980,7 +2045,18 @@ def read_site(
 
         _, issues, tables = _list_tables(reader, target, deadline)
         page = found.get("page")
-        if not tables or not page:
+        if not page or not page["ok"]:
+            continue
+        forms = [form for form in page.get("forms", []) if form["method"] != "GET"]
+        if not app:
+            more = [link for link in _section_links(target, page, found["inside"]) if link not in known]
+            complete = complete and len(more) <= room
+            targets += more[:room]
+            known.update(more[:room])
+            room -= len(more[:room])
+            if forms and not tables:
+                form_pages.append((page.get("title") or "", target, forms))
+        if not tables:
             continue
         # Links outside the data cells are navigation.
         navigation |= {
@@ -2016,10 +2092,12 @@ def read_site(
                     "columns": columns,
                     "rows": rows,
                     "incomplete": "; ".join(issues[:2]),
+                    "forms": [] if number or app else forms,
                 }
             )
     if not app:
-        names = _list_names([home["title"], *(item["title"] for item in lists)])[1:]
+        titles = [home["title"], *(item["title"] for item in lists), *(page[0] for page in form_pages)]
+        names = _list_names(titles)[1:]
         for item, name in zip(lists, names):
             heading = item["heading"]
             item["name"] = heading if heading and heading != name else name or "List"
@@ -2115,6 +2193,8 @@ def read_site(
             entry["values"] = dict(list(item["states"].items())[:6])
         if item["incomplete"]:
             entry["incomplete"] = item["incomplete"][:200]
+        if item["forms"]:
+            entry["forms"] = _short_forms(item["forms"])
         if text := next((f["text"] for r in rows for f in r["_files"] if f["text"]), ""):
             entry["text"] = text[:500]
         if page and "json" not in page:
@@ -2147,7 +2227,11 @@ def read_site(
              "text": shown[item["name"]]}
             for item in lists if item["name"] in shown
         ],
-        "complete": not problems and len(targets) <= SITE_SECTIONS + 1,
+        "complete": not problems and complete,
+        "form_pages": [
+            {"form page": name, "url": target, "forms": _short_forms(forms)}
+            for name, (_, target, forms) in zip(names[len(lists):] if not app else (), form_pages)
+        ],
         "documents": pending[:SITE_FILES],
         "left_out": max(0, len(pending) - SITE_FILES),
         "links": [

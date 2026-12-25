@@ -92,6 +92,23 @@ class Handler(BaseHTTPRequestHandler):
                 f"<dt>Mã</dt><dd>{query['id'][0]}-x</dd></dl>"
                 "<table><tr><th>Khoản<th>Tiền<tr><td>Phòng<td>800.000</table>"
             )
+        elif path == "/start":
+            body = '<title>Home - ACME</title><a href="/stock">Kho</a>'
+        elif path == "/stock":
+            table = "<h2>Kho {0}</h2><table><tr><th>Mã<th>SL<tr><td>{0}1<td>5<tr><td>{0}2<td>7</table>"
+            cells = "".join(f'<input name="DC[X{i}]">' for i in range(1, 6))
+            body = (
+                "<title>Kho - ACME</title><a href='/start'>Home</a><a href='/slips'>Phiếu kho</a>"
+                "<a href='/count'>Kiểm kê</a><a href='/stock?tu=2'>Tiếp</a><a href='/help.pdf'>Trợ giúp</a>"
+                f"{table.format('A')}{table.format('B')}<form method=post>{cells}<input name=GHI_CHU></form>"
+            )
+        elif path == "/slips":
+            body = "<title>Phiếu - ACME</title><table><tr><th>Số<th>Ngày<tr><td>PN-1<td>01/12/2026</table>"
+        elif path == "/count":
+            body = (
+                "<title>Kiểm kê - ACME</title><form method=post action='/count'><select name=kho>"
+                "<option value=A><option value=B></select><input name=sl></form>"
+            )
         elif path.startswith("/data"):
             kind, body = "application/xml", "<hoadon/>"
         elif path == "/app":
@@ -155,6 +172,26 @@ class SiteTest(TestCase):
         self.assertIn('site["Tickets"] is a list of dicts: row["Id"]', text)
         self.assertIn('row["_files"][0]["text"]', text)
         self.assertNotIn("secretvalue", text + self.saved.read_text(encoding="utf-8"))
+
+    def test_equal_tables_and_parts_that_only_a_list_links_to(self):
+        summary, site = self.site("/start")
+        self.assertEqual(list(site), ["Kho", "Phiếu"])
+        self.assertEqual(
+            [(row["Mã"], row["table heading"]) for row in site["Kho"]],
+            [("A1", "Kho A"), ("A2", "Kho A"), ("B1", "Kho B"), ("B2", "Kho B")],
+        )
+        self.assertEqual(site["Phiếu"][0]["Số"], "PN-1")
+        self.assertTrue(summary["complete"])
+        text = site_text(summary)
+        self.assertIn('"DC[X1] (one per row)", "GHI_CHU"', text)
+        self.assertNotIn("DC[X2]", text)
+        self.assertIn('"form page": "Kiểm kê"', text)
+        self.assertIn('"kho=A|B", "sl"', text)
+
+    def test_more_parts_than_the_limit_are_not_called_complete(self):
+        with patch("potato.web_reader.SITE_MORE_SECTIONS", 1):
+            summary, site = self.site("/start")
+        self.assertFalse(summary["complete"])
 
     def test_limits_keep_the_rows(self):
         with patch("potato.web_reader.SITE_ROWS_ONLY", 1), patch("potato.web_reader.SITE_OPEN_ROWS", 1):
