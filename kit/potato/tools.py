@@ -11,6 +11,8 @@ from copy import deepcopy
 from pathlib import Path
 from time import monotonic
 
+import cv2
+import numpy as np
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.models.trajectories import (
     ContentPart,
@@ -37,6 +39,8 @@ from .web import (
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024  # Also the total for all images of one call.
 MAX_BATCH_IMAGES = 6
+ZOOM_SIDE = 1400  # Pixels of the longer side of an enlarged part.
+MAX_ZOOM = 6
 PDF_CHARS = 8000
 OUTPUT_CHARS = 2000
 EXTENDED_OUTPUT_CHARS = 8000  # Used with --ak extended=true.
@@ -80,7 +84,8 @@ VIEW_IMAGE = {
         "name": "view_image",
         "description": (
             "View PNG or JPEG files in the task container by absolute path. "
-            "Use paths to view several images in one call."
+            "Use paths to view several images in one call, and regions to see enlarged parts, "
+            "such as handwriting or small print. No code is needed to crop or enlarge."
         ),
         "parameters": {
             "type": "object",
@@ -92,6 +97,30 @@ VIEW_IMAGE = {
                     "minItems": 1,
                     "maxItems": MAX_BATCH_IMAGES,
                     "description": "Use instead of path for several images.",
+                },
+                "regions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "box": {
+                                "type": "array",
+                                "items": {"type": "number"},
+                                "minItems": 4,
+                                "maxItems": 4,
+                                "description": (
+                                    "[left, top, right, bottom] as fractions of the width and height, "
+                                    "such as [0, 0.4, 1, 0.55]."
+                                ),
+                            },
+                        },
+                        "required": ["path", "box"],
+                        "additionalProperties": False,
+                    },
+                    "minItems": 1,
+                    "maxItems": MAX_BATCH_IMAGES,
+                    "description": "Use instead of path for enlarged parts of one or several images.",
                 },
             },
             "required": [],
@@ -345,8 +374,8 @@ def parse_call(
                 "run_shell": "command", "run_python": "code", "web_get": "url",
                 "copy_files": "files",
             }.get(name, "path")
-            if name == "view_image" and "paths" in args:
-                key = "paths"  # Passing both path and paths is rejected below.
+            if name == "view_image":  # Passing two of them is rejected below.
+                key = next((k for k in ("regions", "paths") if k in args), key)
             allowed = {key, "offset"} if name == "read_pdf" else {key}
             if name == "read_pdf" and pdf_render:
                 allowed.update(("page", "pages"))
@@ -364,6 +393,14 @@ def parse_call(
             if key == "paths":
                 if not isinstance(value, list) or not 1 <= len(value) <= MAX_BATCH_IMAGES or not all(
                     isinstance(item, str) and item.strip() and "\x00" not in item for item in value
+                ):
+                    raise ToolArgumentsError(tool_call)
+            elif key == "regions":
+                if not isinstance(value, list) or not 1 <= len(value) <= MAX_BATCH_IMAGES or not all(
+                    isinstance(item, dict) and set(item) == {"path", "box"}
+                    and isinstance(item["path"], str) and item["path"].strip() and "\x00" not in item["path"]
+                    and _valid_box(item["box"])
+                    for item in value
                 ):
                     raise ToolArgumentsError(tool_call)
             elif name == "copy_files":
@@ -420,6 +457,16 @@ def parse_call(
     else:
         raise ToolArgumentsError(tool_call)
     return tool_call
+
+
+def _valid_box(box: object) -> bool:
+    return (
+        isinstance(box, list)
+        and len(box) == 4
+        and all(type(side) in (int, float) and side >= 0 for side in box)
+        and box[0] < box[2]
+        and box[1] < box[3]
+    )
 
 
 def _valid_pages(pages: object) -> bool:
@@ -479,6 +526,50 @@ async def view_image(
     if data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"):
         return data
     return "Expected a complete PNG or JPEG. Convert the file with run_shell first."
+
+
+def enlarged(image: bytes, box: list[float]) -> bytes | str:
+    """A part of a picture, larger. The box holds fractions of its size, or pixels."""
+    picture = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_COLOR)
+    if picture is None:
+        return "Cannot decode the image."
+    height, width = picture.shape[:2]
+    if max(box) <= 1:
+        box = [box[0] * width, box[1] * height, box[2] * width, box[3] * height]
+    left, top, right, bottom = (int(round(side)) for side in box)
+    part = picture[top : min(bottom, height), left : min(right, width)]
+    if min(part.shape[:2], default=0) < 4:
+        return f"This part is empty or too small. The image has {width} x {height} pixels."
+    factor = min(MAX_ZOOM, ZOOM_SIDE / max(part.shape[:2]))
+    if factor > 1:
+        part = cv2.resize(part, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
+    return cv2.imencode(".jpg", part, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()
+
+
+async def view_regions(
+    regions: list[dict], environment: BaseEnvironment, timeout_sec: int
+) -> tuple[list[tuple[str, bytes]], list[dict]]:
+    """Enlarged parts of images. Each file is read once."""
+    paths = list(dict.fromkeys(region["path"] for region in regions))
+    deadline = monotonic() + timeout_sec
+    files: dict[str, bytes | str] = {}
+    for path in paths:
+        left = int(deadline - monotonic())
+        try:
+            files[path] = await view_image(path, environment, left) if left >= 1 else "Time limit reached."
+        except (RuntimeError, TimeoutError):
+            files[path] = "Image read timed out or the container command failed."
+    images, errors = [], []
+    for region in regions:
+        path, box = region["path"], region["box"]
+        part = files[path]
+        if isinstance(part, bytes):
+            part = enlarged(part, box)
+        if isinstance(part, str):
+            errors.append({"path": path, "box": box, "error": part})
+        else:
+            images.append((f"[image: {path}] Enlarged part {box}", part))
+    return images, errors
 
 
 async def view_images(
@@ -1135,10 +1226,13 @@ async def execute_tool(
             declared_inputs=declared_inputs,
         )
         feedback = json.dumps(payload, ensure_ascii=False)
-    elif call.function_name == "view_image" and "paths" in call.arguments:
-        images, errors = await view_images(
-            call.arguments["paths"], environment, timeout_sec, pdf_render=pdf_render
-        )
+    elif call.function_name == "view_image" and "path" not in call.arguments:
+        if "regions" in call.arguments:
+            images, errors = await view_regions(call.arguments["regions"], environment, timeout_sec)
+        else:
+            images, errors = await view_images(
+                call.arguments["paths"], environment, timeout_sec, pdf_render=pdf_render
+            )
         feedback = json.dumps({"errors": errors}, ensure_ascii=False) if errors else ""
         if images:
             return images_feedback(images, feedback, logs_dir, step_id, call.tool_call_id)

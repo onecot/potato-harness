@@ -1348,7 +1348,8 @@ class Potato(BaseAgent):
                                 html_hinted = True
                                 notes["hint"] = hint
                         if self.options.typed_hint and typed_hints < 2 and call.function_name == "run_python":
-                            hint = typed_hint(call.arguments["code"], instruction)
+                            stored = next(iter(reader.complete.values()), "") if reader else ""
+                            hint = typed_hint(call.arguments["code"], instruction, stored)
                             if hint and feedback.startswith("{"):
                                 typed_hints += 1
                                 notes["hint"] = " ".join(filter(None, (notes.get("hint"), hint)))

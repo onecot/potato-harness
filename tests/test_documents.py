@@ -19,6 +19,7 @@ from openai import APITimeoutError, RateLimitError
 from potato.agent import DOCUMENTS_PROMPTS, SYSTEM_PROMPT, WEB_PROMPT, Potato
 from potato.context import RECENT_PAIRS, request_messages
 from potato.documents import (
+    ALIKE,
     DOUBLE_PAGES,
     FALLBACK_MODEL,
     INLINE_CHARS,
@@ -372,10 +373,10 @@ class DoubleReadTest(Base):
         again = await self.read([path], reader)
         self.assertEqual((again["files"], self.create.await_count), (result["files"], 2))
 
-    async def test_equal_readings_add_nothing(self):
+    async def test_equal_readings_say_that_no_check_is_needed(self):
         result = await self.read([self.write("a.png", PNG)], self.reader(double=True))
         self.assertEqual(self.create.await_count, 2)
-        self.assertNotIn("note", result["files"][0])
+        self.assertEqual(result["files"][0]["note"], ALIKE)
 
     async def test_large_sets_and_downloads_are_read_once(self):
         path = self.write("a.pdf", f"%PDF scan pages={DOUBLE_PAGES + 1}".encode())

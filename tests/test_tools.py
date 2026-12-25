@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import cv2
+import numpy as np
 from harbor.environments.base import ExecResult
 from harbor.models.trajectories import ToolCall
 from potato.tools import (
@@ -223,6 +225,7 @@ class MultiImageTest(unittest.IsolatedAsyncioTestCase):
 
         parse("read_pdf", path="/a.pdf", pages=[1, 2])
         parse("view_image", paths=["/a.png"])
+        parse("view_image", regions=[{"path": "/a.png", "box": [0, 0.4, 1, 0.55]}])
         for name, args in (
             ("read_pdf", {"path": "/a.pdf", "pages": []}),
             ("read_pdf", {"path": "/a.pdf", "pages": [1], "page": 1}),
@@ -231,6 +234,11 @@ class MultiImageTest(unittest.IsolatedAsyncioTestCase):
             ("view_image", {"paths": "/a.png"}),
             ("view_image", {"path": "/a.png", "paths": ["/b.png"]}),
             ("view_image", {}),
+            ("view_image", {"regions": []}),
+            ("view_image", {"regions": [{"path": "/a.png"}]}),
+            ("view_image", {"regions": [{"path": "/a.png", "box": [0.5, 0, 0.5, 1]}]}),
+            ("view_image", {"regions": [{"path": "/a.png", "box": [0, 0, 1]}]}),
+            ("view_image", {"path": "/a.png", "regions": [{"path": "/a.png", "box": [0, 0, 1, 1]}]}),
         ):
             with self.assertRaises(ToolArgumentsError, msg=args):
                 parse(name, **args)
@@ -257,6 +265,29 @@ class MultiImageTest(unittest.IsolatedAsyncioTestCase):
 
         feedback, observation = await self.run_tool("view_image", self.env(), 4, paths=paths[:1])
         self.assertEqual(observation.content[1].source.path, "step-4.jpeg")
+
+    async def test_regions_are_cut_out_and_enlarged_without_code(self):
+        picture = np.zeros((400, 300, 3), np.uint8)
+        picture[200:240, 60:240] = 255
+        path = str(self.root / "photo.png")
+        Path(path).write_bytes(cv2.imencode(".png", picture)[1].tobytes())
+        env = self.env()
+        regions = [
+            {"path": path, "box": [0.2, 0.5, 0.8, 0.6]}, {"path": path, "box": [60, 200, 240, 240]},
+            {"path": path, "box": [2, 0, 3, 1]}, {"path": str(self.root / "missing.png"), "box": [0, 0, 1, 1]},
+        ]
+        feedback, observation = await self.run_tool("view_image", env, 6, regions=regions)
+        self.assertEqual(env.exec.await_count, 2)  # Each file is read once.
+        errors = json.loads(feedback[0]["text"])["errors"]
+        self.assertIn("300 x 400 pixels", errors[0]["error"])
+        self.assertIn("missing.png", errors[1]["path"])
+        self.assertEqual(feedback[1]["text"], f"[image: {path}] Enlarged part [0.2, 0.5, 0.8, 0.6]")
+        logged = [part.source.path for part in observation.content if part.type == "image"]
+        self.assertEqual(len(logged), 2)
+        for name in logged:
+            part = cv2.imread(str(self.logs / name))
+            self.assertEqual(part.shape[:2], (240, 1080))  # Six times larger.
+            self.assertGreater(part.mean(), 250)
 
     async def test_read_pdf_images_reach_the_model_with_labels(self):
         source = self.root / "scan.pdf"

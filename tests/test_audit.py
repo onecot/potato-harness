@@ -201,6 +201,7 @@ class TypedHintTest(TestCase):
         self.assertEqual(typed_literals(ignored, "Check PC-2100."), [])
         self.assertEqual(typed_literals("def (", ""), [])
         self.assertIn("contains 8 dates", typed_hint(code, ""))
+        self.assertIn(" /tmp/r.json has the text of every document", typed_hint(code, "", "/tmp/r.json"))
         self.assertEqual(typed_hint("x = ['PC-2100', 'PC-2101']", ""), "")
 
 

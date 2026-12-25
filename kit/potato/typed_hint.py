@@ -51,7 +51,7 @@ def typed_literals(code: str, instruction: str) -> list[str]:
     ]
 
 
-def typed_hint(code: str, instruction: str) -> str:
+def typed_hint(code: str, instruction: str, texts_path: str = "") -> str:
     literals = typed_literals(code, instruction)
     if len(literals) < TYPED_LIMIT:
         return ""
@@ -60,4 +60,9 @@ def typed_hint(code: str, instruction: str) -> str:
         f"({', '.join(literals[:5])}...). Typed facts have caused wrong results. Build them in "
         "code from the source file, page or document text, or compare every typed value with its "
         "source in code before using the result."
+        + (
+            f" {texts_path} has the text of every document that was read, also of scans (JSON, path -> text)."
+            if texts_path
+            else ""
+        )
     )

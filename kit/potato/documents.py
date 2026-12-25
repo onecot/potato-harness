@@ -36,6 +36,7 @@ CHUNK_CHARS = 60_000  # One exec argument is limited to about 128 KB.
 DOUBLE_PAGES = 10  # Up to this many pages are read by a second model too: one more request.
 DOUBLE_PATIENCE = 12  # Seconds to wait for the second reading when the first one is there.
 MAX_DIFFERENCES = 15
+ALIKE = "Two models read this file alike. Do not open it again to check the text."
 
 TRANSCRIBE_PROMPT = """Transcribe every page image exactly for a text-only reader. Return plain text only, no commentary.
 Start each page with a line "=== <label> ===" using the label given before the image.
@@ -717,7 +718,7 @@ class DocumentReader:
             pending, environment, end - ASSEMBLE_RESERVE, texts, failures, parallel, double
         )
         for entry in manifest["files"]:
-            if note := self._doubts(entry):
+            if note := self._second_opinion(entry):
                 entry["note"] = " ".join(filter(None, [entry.get("note"), note]))
         result = await self._assemble(
             manifest, texts, pending, failures, environment, end, inline_chars, first, aliases
@@ -743,20 +744,21 @@ class DocumentReader:
         texts = [self.cache.get(page["key"], "") for page in pages]
         return "\n".join(texts).strip() if all(texts) else ""
 
-    def _doubts(self, entry: dict) -> str:
-        """Where the second reading of a file differs from the first one."""
-        found = []
-        for image in entry["images"]:
-            key = (entry["path"], entry.get("size"), entry.get("mtime_ns"), image["page"])
-            if key in self.other and key in self.cache:
-                found += reading_differences(self.cache[key], self.other[key])
+    def _second_opinion(self, entry: dict) -> str:
+        """What the second reading of a file says about the first one."""
+        keys = [
+            (entry["path"], entry.get("size"), entry.get("mtime_ns"), image["page"])
+            for image in entry["images"]
+        ]
+        read_twice = [key for key in keys if key in self.other and key in self.cache]
+        found = [d for key in read_twice for d in reading_differences(self.cache[key], self.other[key])]
         if not found:
-            return ""
+            return ALIKE if keys and read_twice == keys else ""
         more = f"; and {len(found) - MAX_DIFFERENCES} more" if len(found) > MAX_DIFFERENCES else ""
         return (
             "Two models read this file. Its text here is the first reading. They differ here, "
-            f"[first] or [second]: {'; '.join(found[:MAX_DIFFERENCES])}{more}. Where it matters, look at an "
-            "enlarged crop of that place and decide. What both read alike needs no check."
+            f"[first] or [second]: {'; '.join(found[:MAX_DIFFERENCES])}{more}. Where it matters, look at "
+            "that place once with view_image and regions. The rest needs no check."
         )
 
     async def _read_twice(self, ready, end, keep, failures) -> None:
