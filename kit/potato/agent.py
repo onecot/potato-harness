@@ -1158,6 +1158,8 @@ class Potato(BaseAgent):
                     )
                     held = None
                     changing = is_state_change(call, web_post=web_post)
+                    if page_guard and changing:
+                        page_guard.changed()
                     if codes:
                         notes_of_model = getattr(response.choices[0].message, "reasoning_content", None)
                         codes.spelling.add(notes_of_model or "", str(call.arguments.get("plan", "")))

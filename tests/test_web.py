@@ -691,8 +691,14 @@ class PageGuardTest(IsolatedAsyncioTestCase):
         self.assertEqual(env.exec.await_count, sent)
         # Other pages, and pages without an ID, stay available.
         self.assertNotIn("error", await call("web_get", {"urls": [SITE + "/kho/K-1"]}))
-        for _ in range(SIMILAR_PAGE_CALLS + 1):
-            self.assertNotIn("error", await call("web_get", {"urls": [SITE + "/don"]}))
+        # The same page again without a change in between is refused once.
+        answers = [await call("web_get", {"urls": [SITE + "/don"]}) for _ in range(SIMILAR_PAGE_CALLS + 1)]
+        self.assertEqual(["error" in answer for answer in answers], [False, True, False, False])
+        self.assertIn("nothing was sent since", answers[1]["error"])
+        self.assertNotIn("error", await call("web_get", {"urls": [SITE + "/don", SITE + "/kho"]}))
+        await call("web_submit", {"url": f"{SITE}/ghi-chu", "fields": {}})
+        self.assertNotIn("error", await call("web_get", {"urls": [SITE + "/don", SITE + "/kho"]}))
+        self.assertIn("error", await call("web_get", {"urls": [SITE + "/kho"]}))
         sent = env.exec.await_count
         many = await call("web_get", {"urls": [f"{SITE}/list?page={n}" for n in range(6)]})
         self.assertIn("web_pages(urls)", many["error"])

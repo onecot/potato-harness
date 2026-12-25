@@ -155,11 +155,18 @@ def page_shape(url: str) -> str:
 
 
 class PageGuard:
-    """Moves a loop that opens similar pages one call at a time into run_python. One per trial."""
+    """Stops loops that open similar pages one call at a time, or the same pages again. One per trial."""
 
     def __init__(self):
         self.reads: dict[str, int] = {}
         self.submits: dict[str, int] = {}
+        self.seen: set[str] = set()  # Read since the last change.
+        self.refused: set[str] = set()
+
+    def changed(self) -> None:
+        """Something was sent: every page can be different now."""
+        self.seen.clear()
+        self.refused.clear()
 
     def before_read(self, target) -> str | None:
         """The reason not to run this web_get, or None."""
@@ -169,6 +176,15 @@ class PageGuard:
                 "pages = web_pages(urls) (up to 200 URLs) with a list built in code from the rows "
                 "of the list page. Do not type IDs by hand."
             )
+        urls = {url for url in (target if isinstance(target, list) else [target]) if isinstance(url, str)}
+        if urls and urls <= self.seen and not urls <= self.refused:
+            self.refused |= urls
+            return (
+                "Not opened: you read this before and nothing was sent since, so it is the same. Use the "
+                'data you have. How the site sends a change: web_code("<path part>") in run_python, or the '
+                "forms of the page. If you must see it once more, repeat this call."
+            )
+        self.seen |= urls
         url = target[0] if isinstance(target, list) and target else target
         shape = page_shape(url) if isinstance(url, str) else ""
         if "#" not in shape:
@@ -185,6 +201,7 @@ class PageGuard:
 
     def after_submit(self, url: str) -> str | None:
         """Advice for the next similar change, or None."""
+        self.changed()
         shape = page_shape(url)
         self.submits[shape] = self.submits.get(shape, 0) + 1
         if self.submits[shape] < SIMILAR_PAGE_CALLS:
