@@ -41,7 +41,7 @@ from .context import request_messages
 from .desktop import CALL_TIMEOUT, desktop_for
 from .documents import DocumentReader
 from .helpers import HELPERS_SETUP
-from .model_calls import create
+from .model_calls import THINK_CHARS, create, thoughts
 from .outputs import (
     checkpoint_turns,
     compare_output_snapshots,
@@ -630,6 +630,7 @@ async def ask_model(
     rate_limits = 0
     failures = 0
     notes: list[str] = []  # Each kind of unusable answer is asked for again once.
+    unusable: list[str] = []  # Their response ids.
     call_thinking = thinking
     call_messages = messages
     request_limit = PRO_REQUEST_TIMEOUT if model.rsplit("/", 1)[-1] == "v-pro" else 60
@@ -644,6 +645,7 @@ async def ask_model(
                 parallel_tool_calls=False,
                 max_tokens=MAX_TOKENS,
                 stream=stream,
+                think_chars=THINK_CHARS if call_thinking else None,
                 timeout=remaining_timeout(deadline, request_limit),
                 **thinking_params(model, call_thinking),
             )
@@ -654,7 +656,10 @@ async def ask_model(
                 if choice and choice.finish_reason == "length":
                     call_thinking = False
                 system = "\n".join(filter(None, [messages[0]["content"], note]))
-                call_messages = [{**messages[0], "content": system}, *messages[1:]]
+                call_messages = [
+                    {**messages[0], "content": system}, *messages[1:], *thoughts(response)
+                ]
+                unusable.append(response.id)
                 await asyncio.sleep(1)
                 waited += 1
                 continue
@@ -664,7 +669,7 @@ async def ask_model(
                 **({"first_sec": first} if (first := getattr(response, "first_piece_sec", None)) else {}),
                 **({"request_copies": copies} if copies > 1 else {}),
                 **({"length_recovery": True} if any("length limit" in n for n in notes) else {}),
-                **({"asked_again": len(notes)} if notes else {}),
+                **({"asked_again": len(notes), "unusable_ids": unusable} if notes else {}),
             }
         except RateLimitError as exc:
             rate_limits += 1
@@ -979,8 +984,8 @@ class Potato(BaseAgent):
                     if self.options.rule_check and found:
                         remember_rules(rules, {"paths": []}, json.dumps(found))
                     if (
-                        self.options.second_solution and gate and gate.paths
-                        and not origins and len(text) <= INPUT_CHARS
+                        self.options.second_solution and gate and gate.paths and not origins
+                        and len(text) <= INPUT_CHARS and "\nNot read yet: " not in text
                     ):
                         second = gate.second = SecondSolution(
                             client, environment, instruction, text, gate.paths, deadline, clock=monotonic

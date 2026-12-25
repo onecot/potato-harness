@@ -79,8 +79,8 @@ class HedgeTest(FakeGateway, IsolatedAsyncioTestCase):
 
 
 class PatienceTest(FakeGateway, IsolatedAsyncioTestCase):
-    async def ask(self, client, timeout):
-        return await model_calls.create_patiently(client, model="x/v-flash", timeout=timeout)
+    async def ask(self, client, timeout, **more):
+        return await model_calls.create_patiently(client, model="x/v-flash", timeout=timeout, **more)
 
     def busy(self):
         request = httpx.Request("POST", "https://example.invalid")
@@ -98,6 +98,11 @@ class PatienceTest(FakeGateway, IsolatedAsyncioTestCase):
         with self.assertRaises(RateLimitError):
             await self.ask(self.client((0, self.busy()), (0, "a")), timeout=20)
         self.assertEqual(len(self.sent), 1)
+
+    async def test_spare_time_is_for_waiting_only(self):
+        client = self.client((0, self.busy()), (0, "a"))
+        self.assertEqual(await self.ask(client, timeout=20, spare=30), ("a", 1))
+        self.assertEqual([request["timeout"] for request in self.sent], [20, 20])
 
 
 def piece(finish=None, usage=None, **delta) -> ChatCompletionChunk:
@@ -139,13 +144,15 @@ class StreamTest(IsolatedAsyncioTestCase):
         limits.start()
         self.addCleanup(limits.stop)
 
-    async def ask(self, *answers):
+    async def ask(self, *answers, **more):
         async def create(**request):
             self.sent.append(request)
             return answers[len(self.sent) - 1]
 
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-        return await model_calls.create(client, model="x/v-flash", timeout=5, stream=True, max_tokens=7)
+        return await model_calls.create(
+            client, model="x/v-flash", timeout=5, stream=True, max_tokens=7, **more
+        )
 
     async def test_the_pieces_become_one_normal_answer(self):
         usage = {"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13}
@@ -171,6 +178,22 @@ class StreamTest(IsolatedAsyncioTestCase):
         )
         self.assertEqual(answer.choices[0].finish_reason, "tool_calls")
         self.assertEqual(self.sent[0]["stream_options"], {"include_usage": True})
+
+    async def test_long_thinking_is_stopped_and_given_back(self):
+        words = [(0, piece(reasoning_content="row ")) for _ in range(9)]
+        endless = Pieces(words)
+        answer, _ = await self.ask(endless, think_chars=10)
+        self.assertEqual((answer.choices[0].finish_reason, answer.usage), ("length", None))
+        self.assertTrue(endless.closed)
+        self.assertNotIn("think_chars", self.sent[0])
+        [message] = model_calls.thoughts(answer)
+        self.assertEqual(message["role"], "user")
+        self.assertIn("<thinking>\nrow row row\n</thinking>", message["content"])
+        self.sent.clear()
+        begun = Pieces([(0, piece(content="It is")), *words, (0, piece(finish="stop"))])
+        answer, _ = await self.ask(begun, think_chars=10)
+        self.assertEqual(answer.choices[0].finish_reason, "stop")
+        self.assertEqual(model_calls.thoughts(answer), [])
 
     async def test_a_long_answer_that_keeps_coming_is_not_sent_twice(self):
         words = [(0.05, piece(content="a")) for _ in range(12)]

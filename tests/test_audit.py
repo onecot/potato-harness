@@ -100,6 +100,7 @@ class CaseTest(TestCase):
             with self.assertRaises((ValueError, KeyError, TypeError)):
                 parse_findings(bad)
         self.assertEqual(parse_findings('{"problems": []}'), [])
+        self.assertEqual(parse_findings("[]"), [])
         self.assertEqual(
             parse_findings('{"problems": [{"item": "q4", "verdict": "Unsure", "mine": null}]}'),
             [{"item": "q4", "verdict": "Unsure", "mine": "None"}],
@@ -142,6 +143,30 @@ class AuditorTest(IsolatedAsyncioTestCase):
             self.assertEqual([c["timeout"] for c in calls], timeouts)
             self.assertEqual({c["model"] for c in calls}, {FALLBACK_MODEL} if timeouts else set())
             self.assertEqual(result is None, not timeouts)
+
+    async def test_thinking_that_was_cut_off_is_not_lost(self):
+        def cut():
+            response = answer(None, "cut")
+            response.choices[0].finish_reason = "length"
+            response.choices[0].message.reasoning_content = "Order 7 is missing."
+            return response
+
+        for left, count in ((600, 2), (100, 1)):
+            self.create.reset_mock()
+            self.create.side_effect = [cut(), answer(verdict(WRONG), "b")]
+            auditor = Auditor(self.client, left, worker=AUDIT_MODEL, clock=lambda: 0)
+            auditor._ask_flash = lambda case, timeout: auditor._ask(FALLBACK_MODEL, case, 40, extra_body={})
+            result = await auditor._ask_flash("case", 40)
+            self.assertEqual((len(self.create.await_args_list), result is None), (count, count == 1))
+            self.assertEqual([r["response"].id for r in auditor.take_records()], ["cut", "b"][:count])
+        self.create.side_effect = [cut(), cut()]
+        auditor = Auditor(self.client, 600, worker=AUDIT_MODEL, clock=lambda: 0)
+        self.assertIsNone(await auditor.review("case"))
+        first, second = [c.kwargs for c in self.create.await_args_list[-2:]]
+        self.assertIn("extra_body", first)
+        self.assertNotIn("extra_body", second)
+        self.assertEqual((len(second["messages"]), second["timeout"]), (3, 40))
+        self.assertIn("Order 7 is missing.", second["messages"][-1]["content"])
 
     async def test_time_limits(self):
         for left, models in ((189, [FALLBACK_MODEL]), (190, [AUDIT_MODEL]), (99, [])):

@@ -14,6 +14,7 @@ from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories import Trajectory
 from potato import second
 from potato.agent import Potato
+from potato.model_calls import create_patiently
 from potato.second import SecondSolution, program_of
 from test_agent import reply, tool
 from test_audit import answer
@@ -134,6 +135,17 @@ class CompareTest(Folders):
 
 
 class SolutionTest(Folders):
+    def setUp(self):
+        super().setUp()
+        patcher = patch.object(second, "create_patiently", self.whole_answers)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def whole_answers(self, client, *, stream, think_chars, **request):
+        self.assertTrue(stream)
+        self.assertEqual(think_chars is None, "reasoning_effort" not in request)
+        return await create_patiently(client, **request)
+
     def solution(self, *responses, seconds=500):
         self.client = AsyncMock()
         self.create = self.client.chat.completions.create
@@ -180,6 +192,23 @@ class SolutionTest(Folders):
         )
         self.assertEqual(await solution.check({}), "")
         self.assertEqual(solution.folder, f"{self.root}/work/1")
+
+    async def test_too_much_thinking_ends_with_the_program(self):
+        (self.mine / "answer.json").write_text('{"total": 7}')
+        cut = answer(None, "cut")
+        cut.choices[0].finish_reason = "length"
+        cut.choices[0].message.reasoning_content = "Row 3 is late."
+        solution = self.solution(cut, answer(self.path(program(7)), "s2"), answer("OK", "s3"))
+        self.assertEqual(await solution.check({}), "")
+        self.assertEqual(
+            [(r["response"].id, r["error"]) for r in solution.take_records()],
+            [("cut", "Incomplete"), ("s2", None), ("s3", None)],
+        )
+        first, second_call, third = [c.kwargs for c in self.create.await_args_list]
+        self.assertIn("reasoning_effort", first)
+        self.assertNotIn("reasoning_effort", second_call)
+        self.assertIn("Row 3 is late.", second_call["messages"][2]["content"])
+        self.assertNotIn("Row 3 is late.", str(third["messages"]))
 
     async def test_no_result(self):
         cut = answer(program(1))

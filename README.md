@@ -66,13 +66,28 @@ Từ thư mục gốc, chạy `python3 scripts/vnpt_quota.py`. Lệnh tự cộn
 |---|---|---|
 | `model_id` | Model đầu tiên trong `.env.team` | Chọn model (VD `vnptai-hackathon-2026/v-swift`, `.../v-pro`) |
 | `thinking` | `false` | Bật chế độ suy luận (`enable_thinking` / `reasoning_effort`) |
-| `max_turns` | `30` | Số lượt phản hồi tối đa (`1–40`, giới hạn thời gian 570s) |
-| `desktop_vision` | `targets` | Phân tích màn hình GUI: `off`, `feedback`, hoặc `targets` |
+| `max_turns` | `30` | Số lượt phản hồi tối đa (`1–80`, giới hạn thời gian 570s) |
 | `web` / `web_batch` | `true` / `false` | Bật `web_get` và chế độ đọc nhiều URL theo lô |
 | `progress_checkpoints` | `true` | Nhắc tiến độ và kiểm tra đầu ra ở các mốc ngân sách |
 | `post_write_verify` | `true` | Kiểm tra metadata & cấu trúc đầu ra sau mỗi lệnh code |
 | `delivery_planning` | `true` | Gắn kế hoạch ngắn theo đầu ra ngay trên tool call |
 | `pdf_render` / `file_copy` | `true` / `true` | Render trang PDF không có text và bật `copy_files` |
+
+Các tuỳ chọn dưới đây mặc định tắt. Lô Public-100 bật chúng cùng nhau:
+
+| Tùy chọn | Mô tả |
+|---|---|
+| `desktop_model` | Model riêng cho bài có màn hình |
+| `extended` | Lịch sử dài hơn và số lượt tính theo thời gian còn lại |
+| `python_state` / `stream` | Nhắc tên biến đang có trong `run_python`; nhận câu trả lời theo dòng để phát hiện yêu cầu bị treo |
+| `prefetch` + `documents` | Đọc sẵn tệp, trang và bản quét của đề trước lượt đầu; thêm tool `read_documents` |
+| `web_python` + `site_data` | Hàm đọc trang trong `run_python`; đọc sẵn cả trang nội bộ, form và tệp đính kèm |
+| `brief` | V Pro soạn quy tắc làm việc từ các điều khoản trước lượt đầu |
+| `parallel_brief` | Bài web không chờ bản quy tắc: các lượt đầu đọc dữ liệu, quy tắc được đưa vào khi soạn xong |
+| `audit` | Một lượt rà soát độc lập trước thay đổi đầu tiên hoặc trước `finish` |
+| `second_solution` | Bài chỉ có tệp: V Pro viết một lời giải thứ hai bằng code, so từng giá trị trước `finish` |
+| `code_check` | Bắt mã (kiểu `TRONG_DINH_MUC`) không có trong tài liệu, trang hay dữ liệu nào của đề |
+| `typed_hint` | Nhắc khi code chép tay dữ kiện của đề |
 
 ## Cấu trúc dự án
 

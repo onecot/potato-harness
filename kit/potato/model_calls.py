@@ -15,7 +15,26 @@ HEDGE_AFTER = {"v-flash": 15, "v-swift": 30, "v-pro": 50}
 # A streamed answer shows when it begins, so a hang is noticed sooner and a long answer is not sent twice.
 SILENCE = {"v-flash": 13, "v-swift": 15, "v-pro": 22}
 MAX_COPIES = 3
+# About 5,000 tokens. Hardly any good answer has more thinking. The model then works through the data
+# by hand, for 100 seconds, until the length limit ends it without an answer.
+THINK_CHARS = 14_000
 WORTH_WAITING = 25  # Seconds that must be left for the answer after waiting for a new minute.
+
+
+THOUGHTS = """You have thought about this long enough and were stopped. Your thinking so far:
+<thinking>
+{text}
+</thinking>
+Do not go through it again. Give the answer that it leads to now, in the form that was asked for. Leave open arithmetic and long lists to code, not to more thinking."""
+
+
+def thoughts(response) -> list[dict]:
+    """The thinking of an answer that was cut off, as a message for the next request."""
+    choice = response.choices[0] if response.choices else None
+    text = getattr(choice.message, "reasoning_content", None) if choice else None
+    if not isinstance(text, str) or not text.strip() or choice.finish_reason != "length":
+        return []
+    return [{"role": "user", "content": THOUGHTS.format(text=text.strip())}]
 
 
 def rate_limit_delay(exc, now: float) -> int:
@@ -27,10 +46,13 @@ def rate_limit_delay(exc, now: float) -> int:
     return 60 - int(now) % 60 + 2
 
 
-async def create_patiently(client, *, timeout: float, **request):
-    """Like create, for a single important request: after an HTTP 429 it waits once for the next minute."""
+async def create_patiently(client, *, timeout: float, spare: float = 0, **request):
+    """Like create, for a single important request: after an HTTP 429 it waits once for the next minute.
+
+    This wait can take up to spare seconds more than timeout.
+    """
     loop = asyncio.get_running_loop()
-    end = loop.time() + timeout
+    end = loop.time() + timeout + spare
     try:
         return await create(client, timeout=timeout, **request)
     except RateLimitError as exc:
@@ -38,13 +60,17 @@ async def create_patiently(client, *, timeout: float, **request):
         if end - loop.time() - delay < WORTH_WAITING:
             raise
         await asyncio.sleep(delay)
-        return await create(client, timeout=end - loop.time(), **request)
+        return await create(client, timeout=min(timeout, end - loop.time()), **request)
 
 
 async def create(
-    client, *, model: str, timeout: float, hedge: bool = True, stream: bool = False, **request
+    client, *, model: str, timeout: float, hedge: bool = True, stream: bool = False,
+    think_chars: int | None = None, **request
 ):
-    """(response, copies sent). timeout covers all copies. Raises the first error if all fail."""
+    """(response, copies sent). timeout covers all copies. Raises the first error if all fail.
+
+    A streamed answer is stopped, with the finish reason "length", after think_chars of thinking.
+    """
     after = (SILENCE if stream else HEDGE_AFTER).get(model.rsplit("/", 1)[-1], 60)
     loop = asyncio.get_running_loop()
     end = loop.time() + timeout
@@ -59,7 +85,7 @@ async def create(
         alive()
         left = max(1, round(end - loop.time()))
         if stream:
-            call = _streamed(client, alive, model=model, timeout=left, **request)
+            call = _streamed(client, alive, think_chars, model=model, timeout=left, **request)
         else:
             call = client.chat.completions.create(model=model, timeout=left, **request)
         tasks.append(asyncio.ensure_future(call))
@@ -93,7 +119,9 @@ async def create(
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _streamed(client, alive: Callable[[], None], **request) -> ChatCompletion:
+async def _streamed(
+    client, alive: Callable[[], None], think_chars: int | None, **request
+) -> ChatCompletion:
     """The complete answer of a streamed request, in the same form as without streaming."""
     loop = asyncio.get_running_loop()
     started, first = loop.time(), None
@@ -103,7 +131,7 @@ async def _streamed(client, alive: Callable[[], None], **request) -> ChatComplet
     answer = {"object": "chat.completion", "usage": None}
     text: dict[str, list[str]] = {"content": [], "reasoning_content": []}
     calls: dict[int, dict] = {}
-    finish = None
+    finish, thought = None, 0
     async with pieces:
         async for piece in pieces:
             alive()
@@ -114,6 +142,7 @@ async def _streamed(client, alive: Callable[[], None], **request) -> ChatComplet
                 answer["usage"] = piece.usage.model_dump()
             for choice in piece.choices[:1]:
                 finish = choice.finish_reason or finish
+                thought += len(getattr(choice.delta, "reasoning_content", None) or "")
                 for key, parts in text.items():
                     if part := getattr(choice.delta, key, None):
                         parts.append(part)
@@ -125,6 +154,9 @@ async def _streamed(client, alive: Callable[[], None], **request) -> ChatComplet
                     if part.function:
                         call["function"]["name"] = call["function"]["name"] or part.function.name or ""
                         call["function"]["arguments"] += part.function.arguments or ""
+            if think_chars and thought > think_chars and not (finish or calls or text["content"]):
+                finish = "length"
+                break
     if finish is None:  # The connection ended in the middle of the answer.
         raise APITimeoutError(httpx.Request("POST", "https://gateway/chat/completions"))
     message = {"role": "assistant", "content": "".join(text["content"]) or None}

@@ -7,12 +7,14 @@ import shlex
 from time import monotonic as _monotonic
 
 from .helpers import HELPERS_SETUP
-from .model_calls import create_patiently
+from .model_calls import THINK_CHARS, create_patiently, thoughts
 
 SECOND_MODEL = "vnptai-hackathon-2026/v-pro"
-SECOND_MAX_TOKENS = 16384
+SECOND_MAX_TOKENS = 12288
+# With more thinking the models work out all values in their head, for minutes, before any code.
+THINKING = {"reasoning_effort": "low"}
 SECOND_CALLS = 3  # The program, then corrections after an error or after reading its log.
-CALL_TIMEOUT = 110
+CALL_TIMEOUT = 130  # 25 to 70 seconds are usual.
 MIN_CALL = 30
 RUN_SECONDS = 45
 COMPARE_SECONDS = 60
@@ -26,6 +28,7 @@ WORK = "/tmp/potato-second"
 SECOND_PROMPT = """You solve an office task with one Python program. A colleague solves the same task without seeing your work, and both results are compared at the end. So work only from the task and its documents.
 
 You get the task and the text of its input files as a program read them. Answer with one complete Python 3 program in one ```python block and nothing else. It runs once, without questions.
+- The program does all the arithmetic. Do not work out any value, date or total by hand, neither in your thoughts nor in the answer. Think only about how each rule becomes code, then write the program at once.
 - Read data files by their paths in code. Only what a program cannot read, such as text of scanned pages and pictures, may be typed into the code.
 - Predefined: the usual imports of the standard library, and number(text), which turns "1.250.000 đ" into 1250000 and returns None without digits. openpyxl is installed.
 - Write every requested output file under the path, with the names, order and format that the task states. Write values, not formulas. Leave everything else as it is.
@@ -331,7 +334,7 @@ class SecondSolution:
             left = self.deadline - RESERVE - self.clock()
             if left < MIN_CALL:
                 return
-            answer = await self._ask(min(CALL_TIMEOUT, left))
+            answer = await self._ask(left)
             program = program_of(answer)
             if program is None:
                 return
@@ -340,22 +343,38 @@ class SecondSolution:
                 {"role": "user", "content": await self._run(program, f"{WORK}/{number}")},
             ]
 
-    async def _ask(self, timeout: float) -> str:
-        response, _ = await create_patiently(
-            self.client,
-            model=SECOND_MODEL,
-            messages=self.messages,
-            max_tokens=SECOND_MAX_TOKENS,
-            stream=False,
-            timeout=timeout,
-            reasoning_effort="medium",
-        )
-        choice = response.choices[0] if response.choices else None
-        complete = bool(choice and choice.finish_reason == "stop" and choice.message.content)
-        self.records.append(
-            {"response": response, "model": SECOND_MODEL, "error": None if complete else "Incomplete"}
-        )
-        return choice.message.content if complete else ""
+    async def _ask(self, left: float) -> str:
+        """One answer. After too much thinking the model must answer with what it has."""
+        end = self.clock() + left
+        messages = self.messages
+        for thinking in (THINKING, {}):
+            left = end - self.clock()
+            if left < MIN_CALL:
+                break
+            timeout = min(CALL_TIMEOUT, left)
+            response, _ = await create_patiently(
+                self.client,
+                model=SECOND_MODEL,
+                messages=messages,
+                max_tokens=SECOND_MAX_TOKENS,
+                stream=True,  # A long answer is normal. Silence shows a request that hangs.
+                think_chars=THINK_CHARS if thinking else None,
+                timeout=timeout,
+                spare=left - timeout,
+                **thinking,
+            )
+            choice = response.choices[0] if response.choices else None
+            complete = bool(choice and choice.finish_reason == "stop" and choice.message.content)
+            self.records.append({
+                "response": response, "model": SECOND_MODEL, "error": None if complete else "Incomplete",
+            })
+            if complete:
+                return choice.message.content
+            more = thoughts(response)
+            if not more:
+                break
+            messages = [*messages, *more]
+        return ""
 
     async def _run(self, program: str, folder: str) -> str:
         """Run a program. Returns what its author needs to see next."""

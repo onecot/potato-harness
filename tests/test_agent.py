@@ -1282,7 +1282,9 @@ class PotatoTest(IsolatedAsyncioTestCase):
                     {
                         "index": 0,
                         "finish_reason": "length",
-                        "message": {"role": "assistant", "content": ""},
+                        "message": {
+                            "role": "assistant", "content": "", "reasoning_content": "Row 3 is late.",
+                        },
                     }
                 ],
                 "usage": {"prompt_tokens": 100, "completion_tokens": 8192, "total_tokens": 8292},
@@ -1299,10 +1301,13 @@ class PotatoTest(IsolatedAsyncioTestCase):
             self.assertIn("extra_body", first_call.kwargs)
             self.assertNotIn("extra_body", second_call.kwargs)
             self.assertIn("length limit", second_call.kwargs["messages"][0]["content"])
+            self.assertIn("Row 3 is late.", second_call.kwargs["messages"][-1]["content"])
+            self.assertEqual(second_call.kwargs["messages"][1:-1], first_call.kwargs["messages"][1:])
             sleep.assert_awaited_once_with(1)
             trace = self.read_trace()
             self.assertEqual(trace.extra["stop_reason"], "finish")
             self.assertTrue(trace.steps[-1].extra["length_recovery"])
+            self.assertEqual(trace.steps[-1].extra["unusable_ids"], ["response-length"])
             self.assertEqual(trace.steps[-1].extra["retry_wait_sec"], 1)
 
             self.create.reset_mock(side_effect=True)

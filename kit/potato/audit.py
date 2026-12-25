@@ -5,7 +5,7 @@ import re
 import shlex
 from time import monotonic as _monotonic
 
-from .model_calls import create_patiently
+from .model_calls import create_patiently, thoughts
 
 AUDIT_MODEL = "vnptai-hackathon-2026/v-pro"
 FALLBACK_MODEL = "vnptai-hackathon-2026/v-flash"
@@ -16,8 +16,10 @@ AUDIT_RESERVE = 90  # Left for the agent to act on the findings.
 FALLBACK_TIMEOUT = 45
 FALLBACK_MIN_LEFT = 100
 FLASH_TIMEOUT = 75  # 17 to 45 seconds are usual.
-FLASH_MAX_TOKENS = 24576  # 16384 were used up by the thinking in half of the spreadsheet tasks.
+FLASH_MAX_TOKENS = 12288  # Longer thinking is cut off, then the answer is asked for with what it has.
 FLASH_MIN_TIMEOUT = 40
+ANSWER_TIMEOUT = 40  # For the answer after thinking that was cut off. 5 to 15 seconds are usual.
+ANSWER_MIN_TIMEOUT = 15
 AUDIT_MIN_TURNS = 4
 CODE_CHARS = 3500
 RESULT_CHARS = 3000
@@ -187,7 +189,9 @@ def parse_findings(content: str) -> list[dict]:
     """Items judged wrong or unsure. Raises on an unusable answer."""
     text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", content.strip())
     result = json.loads(text)
-    items = result["problems"] if "problems" in result else result["items"]
+    items = result
+    if isinstance(result, dict):
+        items = result["problems"] if "problems" in result else result["items"]
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise ValueError("Missing items")
     return [
@@ -216,13 +220,16 @@ class Auditor:
         records, self.records = self.records, []
         return records
 
+    def _left(self) -> float:
+        return self.deadline - self.clock() - AUDIT_RESERVE
+
     async def review(self, case: str) -> list[dict] | None:
         if self.flash_only:
-            timeout = min(FLASH_TIMEOUT, self.deadline - self.clock() - AUDIT_RESERVE)
+            timeout = min(FLASH_TIMEOUT, self._left())
             if timeout < FLASH_MIN_TIMEOUT:
                 return None
             return await self._ask_flash(case, timeout)
-        timeout = min(AUDIT_TIMEOUT, self.deadline - self.clock() - AUDIT_RESERVE)
+        timeout = min(AUDIT_TIMEOUT, self._left())
         if timeout >= AUDIT_MIN_TIMEOUT:
             findings = await self._ask(AUDIT_MODEL, case, timeout, reasoning_effort="medium")
             if findings is not None:
@@ -241,26 +248,34 @@ class Auditor:
         self, model: str, case: str, timeout: float, max_tokens: int = AUDIT_MAX_TOKENS, **thinking
     ) -> list[dict] | None:
         self.model = model
-        response, findings, error = None, None, None
-        try:
-            response, _ = await create_patiently(
-                self.client,
-                model=model,
-                messages=[
-                    {"role": "system", "content": AUDIT_PROMPT},
-                    {"role": "user", "content": case},
-                ],
-                max_tokens=max_tokens,
-                stream=False,
-                timeout=timeout,
-                hedge=False,  # A long review is normal and costs many tokens.
-                **thinking,
-            )
-            findings = parse_findings(response.choices[0].message.content)
-        except Exception as exc:  # noqa: BLE001 - the review is optional
-            error = type(exc).__name__
-        if response is not None:
-            self.records.append({"response": response, "model": model, "error": error})
+        messages = [
+            {"role": "system", "content": AUDIT_PROMPT},
+            {"role": "user", "content": case},
+        ]
+        for options in (thinking, {}):  # The second time only if the thinking was cut off.
+            response, findings, error = None, None, None
+            try:
+                response, _ = await create_patiently(
+                    self.client,
+                    model=model,
+                    messages=messages,
+                    max_tokens=max_tokens,
+                    stream=False,
+                    timeout=timeout,
+                    spare=max(0, self._left() - timeout),
+                    hedge=False,  # A long review is normal and costs many tokens.
+                    **options,
+                )
+                findings = parse_findings(response.choices[0].message.content)
+            except Exception as exc:  # noqa: BLE001 - the review is optional
+                error = type(exc).__name__
+            if response is not None:
+                self.records.append({"response": response, "model": model, "error": error})
+            more = thoughts(response) if response is not None and findings is None else []
+            timeout = min(ANSWER_TIMEOUT, self._left())
+            if not more or timeout < ANSWER_MIN_TIMEOUT:
+                break
+            messages = [*messages, *more]
         return findings
 
 
