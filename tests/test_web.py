@@ -13,7 +13,7 @@ from urllib.parse import parse_qs
 
 from potato.desktop import desktop_for
 from potato.tools import tool_definitions
-from potato.web import web_get, web_origins, web_submit
+from potato.web import track_confirmations, web_get, web_origins, web_submit
 from potato.web_reader import (
     MAX_BATCH_FILE_BYTES,
     MAX_BATCH_URLS,
@@ -588,3 +588,30 @@ class WebSubmitWrapperTest(IsolatedAsyncioTestCase):
         result = await web_submit(SITE + "/x", {"a": "1"}, ORIGINS, env, 10)
         self.assertEqual((result["source"], result["outcome"]), ("web_submit", "unknown"))
         env.exec.assert_awaited_once()
+
+
+class ConfirmationTrackingTest(TestCase):
+    def test_same_url_confirmation_keeps_each_record_separate(self):
+        url = "http://shop.local/approve"
+
+        def waiting(record):
+            fields = [
+                {"name": "id", "type": "hidden", "value": record},
+                {"name": "ok", "type": "hidden", "value": "1"},
+            ]
+            return {
+                "http_status": 200,
+                "needs_confirmation": True,
+                "confirm_actions": [url],
+                "forms": [{"action": url, "method": "POST", "fields": fields}],
+            }
+
+        done = {"http_status": 200, "needs_confirmation": False}
+        pending = []
+        track_confirmations(pending, {"url": url, "fields": {"id": "A"}}, waiting("A"))
+        track_confirmations(pending, {"url": url, "fields": {"id": "B"}}, waiting("B"))
+        self.assertEqual(len(pending), 2)
+        track_confirmations(pending, {"url": url, "fields": {"id": "B", "ok": "1"}}, done)
+        self.assertEqual([item["request"][1] for item in pending], [{("id", "A")}])
+        track_confirmations(pending, {"url": url, "fields": {"id": "A", "ok": 1}}, done)
+        self.assertEqual(pending, [])

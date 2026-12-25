@@ -255,7 +255,8 @@ def track_confirmations(pending: list[dict], arguments: dict, result: dict) -> N
     # operations sharing one action, the hidden values tell them apart.
     same_action = [item for item in pending if url in item["forms"]]
     done = [item for item in same_action if item["forms"][url] <= sent]
-    if not done and len(same_action) == 1:
+    # A form that posts back to the first URL looks the same as a new record. Do not guess.
+    if not done and len(same_action) == 1 and url != same_action[0]["request"][0]:
         done = same_action
     done += [item for item in pending if item["request"] == (url, sent)]
     pending[:] = [item for item in pending if item not in done]
