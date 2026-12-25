@@ -425,7 +425,12 @@ def shell_output(text: str | None, limit: int = 2000) -> str:
     text = re.sub(r"(?i)\bsession=[^;\s]+", "session=[redacted]", text)
     if len(text) > limit:
         half = limit // 2
-        return text[:half] + "\n[truncated]\n" + text[-half:]
+        missing = text[half:-half]
+        return (
+            f"{text[:half]}\n[truncated]\n{text[-half:]}\n[harness] Too long: {len(missing)} characters "
+            f"({missing.count(chr(10)) + 1} lines) are missing at [truncated]. Print that part before you "
+            "decide about anything in it, with fewer words for each item."
+        )
     return text
 
 

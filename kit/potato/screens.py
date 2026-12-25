@@ -15,6 +15,8 @@ PAGE_TOP, PAGE_BOTTOM = 87, 691
 TOOLBAR = (60, 60, 60)  # Chromium's PDF viewer.
 DARK = (14, 14, 14)  # Chromium shows a single image on this background.
 MAX_FIXED = 120  # Largest bar that stays at the top while a page scrolls.
+TILE = 64  # Width of the pieces of a row that are compared when text has moved.
+MAX_MOVE = 300
 _WEIGHTS = np.random.default_rng(0).integers(1, 1 << 30, (4096, 3), dtype=np.int64)
 
 Box = tuple[int, int, int, int]  # x, y, width, height
@@ -115,6 +117,47 @@ def _match(old: np.ndarray, new: np.ndarray, telling: np.ndarray) -> tuple[int, 
     if total[lowest] >= 0:
         return max(0, int(total[-1])), 0
     return max(0, int(total[-1] - total[lowest])), lowest + 1
+
+
+def _text_cells(picture: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """One number for each row of every 64 pixels, and which of them are a part of letters."""
+    height, count = len(picture), picture.shape[1] // TILE
+    tiles = picture[:, : count * TILE].reshape(height, count, TILE, 3)
+    numbers = (tiles.astype(np.int64) * _WEIGHTS[:TILE]).sum(axis=(2, 3))
+    letters = np.ptp(tiles.min(axis=3).astype(np.int16), axis=2) > 60
+    letters[1:] &= numbers[1:] != numbers[:-1]
+    return numbers, letters
+
+
+def moved_text(before: np.ndarray, after: np.ndarray, inputs: list[Box]) -> tuple[int, np.ndarray]:
+    """How far text moved down (up if negative) because rows came or went above it, and where it was.
+
+    Such text has left its place and stands where something else was before. The content of inputs
+    does not count: a new value can hold the same lines at another height. The second result has one
+    column for every 64 pixels.
+    """
+    (old, letters), (new, _) = _text_cells(before), _text_cells(after)
+    changed = old != new
+    gone = changed & letters
+    for x, y, w, h in inputs:
+        gone[max(0, y) : y + h, max(0, x) // TILE : (x + w - 1) // TILE + 1] = False
+    best, count, place = 0, 19, np.zeros_like(gone)
+    rows = np.flatnonzero(gone.any(axis=1))
+    if not len(rows):
+        return best, place
+    old, gone = old[rows], gone[rows]
+    for step in range(-MAX_MOVE, MAX_MOVE + 1):
+        there = rows + step
+        fits = (there >= 0) & (there < len(new))
+        if not step or not fits.any():
+            continue
+        same = gone[fits] & changed[there[fits]] & (old[fits] == new[there[fits]])
+        found = np.count_nonzero(same)
+        if found > count:
+            best, count = step, found
+            place[:] = False
+            place[rows[fits]] = same
+    return best, place
 
 
 def moved_by(
@@ -268,6 +311,16 @@ def same_frame(before: np.ndarray, after: np.ndarray, x: int, y: int, w: int, h:
     return bool(edge.mean() >= 0.9)
 
 
+def same_text(before: np.ndarray, after: np.ndarray) -> bool:
+    """Whether a button still has its text, even if its color or its width has changed."""
+    box = bounds(ink(before[4:-4, 4:-4])) if min(before.shape[:2]) > 12 else None
+    if box is None or before.shape != after.shape:
+        return False
+    x, y, w, h = box
+    part = slice(y + 4, y + 4 + h), slice(x + 4, x + 4 + w)
+    return similar(before[part], after[part]) >= 0.6
+
+
 def dialog(screen: np.ndarray) -> Box | None:
     """A message box of the browser itself. It darkens the whole window, the address bar too."""
     if np.median(screen[50:76, 300:1000]) > 160:
@@ -346,6 +399,7 @@ class Page:
     parent: "Page | None" = None  # The page before this one in the browser's history.
     address: np.ndarray | None = None  # The browser's address bar.
     names_files: bool = False  # Names a PDF file in plain text, such as the attachment of a record.
+    fits: bool = False  # The whole page was visible at once when it was read.
 
     def view(self, screen: np.ndarray, height: int) -> np.ndarray:
         return screen[self.top : self.top + height, self.left : self.left + self.picture.shape[1]]

@@ -215,6 +215,79 @@ class BrowserTest(IsolatedAsyncioTestCase):
         self.assertIn("Its numbers are valid again", reply.note)
         self.assertEqual(self.browser.log[-1], ("type", "PC-4402"))
 
+    async def test_numbers_move_with_the_form_when_a_row_comes_above_it(self):
+        def mailbox(sent: int) -> FakePage:
+            top = 170 + 24 * sent
+            return FakePage(
+                [
+                    Item("text", 60, 20, "Inbox of the sales department"),
+                    *[Item("link", 60, 50 + 24 * i, f"M-{101 + i}", "mail") for i in range(3)],
+                    Item("text", 60, 140, "Mails sent so far"),
+                    *[Item("text", 60, 165 + 24 * i, f"{i + 1}  reply to M-{101 + i}  customer{i}") for i in range(sent)],
+                    Item("text", 60, top, "Write a new mail here"),
+                    Item("text", 60, top + 36, "To"),
+                    Item("field", 100, top + 30),
+                    Item("text", 360, top + 36, "Answer to"),
+                    Item("field", 460, top + 30),
+                    Item("button", 720, top + 29, "Send", f"mail{sent + 1}"),
+                ]
+            )
+
+        self.browser.pages.update({f"mail{sent}": mailbox(sent) for sent in range(4)}, mail=FakePage([Item("text", 60, 60, "Mail")]))
+        self.browser.page = "mail0"
+        look = await self.desktop.run("look", {}, self.env, 60)
+        self.assertIn("input fields: 2-3; buttons: 1.", look.note)
+        reply = [
+            {"action": "fill", "mark": 2, "value": "an@a.vn"},
+            {"action": "fill", "mark": 3, "value": "M-101"},
+            {"action": "click", "mark": 1},
+        ]
+        after = await self.act(*reply, *reply, *reply)
+        self.assertIn("9. click 1: the page changed in one place.", after.note)
+        self.assertIn("input fields: 2-3; buttons: 1.", after.note)  # No second set of numbers.
+        self.assertEqual(self.browser.page, "mail3")
+        self.assertEqual(sum(event == ("type", "an@a.vn") for event in self.browser.log), 3)
+        self.assertEqual(sum(event == ("type", "M-101") for event in self.browser.log), 3)
+
+    async def test_a_button_that_only_gets_a_longer_text_keeps_its_number(self):
+        def form(text: str) -> FakePage:
+            return FakePage([
+                Item("text", 60, 20, "Edit the rows, then save them"), Item("button", 60, 60, text, "same"),
+                Item("text", 60, 140, "Reason"), Item("field", 200, 136),
+            ])
+
+        self.browser.pages.update(form=form("Save"), same=form("Save (4)"), other=form("Undo"))
+        for after, kept in (("same", True), ("other", False)):
+            with self.subTest(after=after):
+                self.browser.page = "form"
+                self.browser.pages["form"].items[1].to = after
+                await self.desktop.run("look", {}, self.env, 60)
+                number = next(n for n, t in self.desktop.page.targets.items() if t.kind == "button")
+                reply = await self.act({"action": "click", "mark": number})
+                self.assertIn("the page changed in one place", reply.note)
+                buttons = [n for n, t in self.desktop.page.targets.items() if t.kind == "button"]
+                self.assertEqual(len(buttons), 1)
+                self.assertEqual(buttons == [number], kept)
+
+    async def test_a_number_never_goes_over_to_another_record(self):
+        def inbox(ids) -> FakePage:
+            items = [Item("text", 60, 20, "Requests that wait for a decision")]
+            for row, number in enumerate(ids):
+                items.append(Item("text", 60, 66 + 30 * row, f"PC-{number}  department {number % 7}  {number * 317}.000"))
+                items.append(Item("button", 500, 60 + 30 * row, "OK", f"without{number}"))
+            return FakePage(items)
+
+        ids = [11, 12, 13, 14]
+        self.browser.pages["list"] = inbox(ids)
+        self.browser.pages.update({f"without{n}": inbox([i for i in ids if i != n]) for n in ids})
+        self.browser.page = "list"
+        await self.desktop.run("look", {}, self.env, 60)
+        self.assertEqual(sorted(self.desktop.page.targets), [1, 2, 3, 4])
+        after = await self.act({"action": "click", "mark": 2})
+        numbers = {n: t.y for n, t in self.desktop.page.targets.items()}
+        self.assertNotIn(2, numbers, after.note)
+        self.assertEqual((numbers[1], numbers[3], numbers[4]), (60, 90, 120))
+
     async def test_every_pressed_button_is_logged_with_its_record(self):
         await self.act(
             {"action": "click", "label": "PC-4401"},

@@ -432,7 +432,8 @@ class Desktop:
             old = next(
                 (
                     n for n, t in page.targets.items()
-                    if abs(t.center[0] - target.center[0]) <= 6 and abs(t.center[1] - target.center[1]) <= 6
+                    if abs(t.center[1] - target.center[1]) <= 6
+                    and (abs(t.center[0] - target.center[0]) <= 6 or abs(t.x - target.x) <= 3 and t.kind == target.kind)
                 ),
                 None,
             )
@@ -445,17 +446,60 @@ class Desktop:
             page.targets[old] = target
             self.numbers[old] = page, target
 
-    def _refresh(self, offset: int) -> None:
-        """Take over a small change of the current page."""
+    def _refresh(self, offset: int) -> bool:
+        """Take over a small change of the current page. False if the page has to be read again.
+
+        A new row, such as the mail just sent, pushes the controls below it down. They keep their numbers.
+        """
         page, height = self.page, PAGE_BOTTOM - self.page.top
-        before = page.picture.copy()
+        part = slice(offset, offset + height)
+        before = page.picture[part].copy()
+        visible = {n: t for n, t in page.targets.items() if offset <= t.y and t.y + t.h <= offset + height}
+        inputs = [(t.x, t.y - offset, t.w, t.h) for t in visible.values() if t.kind in ("field", "select")]
+        after = page.view(self.screen, height)[: len(before)]
+        step, text = screens.moved_text(before, after, inputs)
+        if step and len(page.picture) > height or page.fits and self._scrolls():
+            return False
         page.paste(self.screen, height, offset)
+        after = page.picture[part]
+
+        def stays(t: Target, step: int = 0) -> bool:
+            """Whether this control was here and is now so many rows further down."""
+            top, across = t.y - offset, slice(t.x, t.x + t.w)
+            old = before[top : top + t.h, across].copy()
+            new = after[max(0, top + step) : top + step + t.h, across].copy()
+            for x, y in self.pointers:  # The arrow hides a part of a button that was just clicked.
+                x, y = x - page.left - t.x, y - page.top - top
+                for row in {y, y - step}:
+                    hidden = slice(max(0, row - 12), max(0, row + 26)), slice(max(0, x - 9), max(0, x + 20))
+                    for crop in filter(np.size, (old, new)):
+                        crop[hidden] = np.median(crop, axis=(0, 1))
+            if t.kind in ("field", "select"):
+                return screens.same_frame(old, new, 0, 0, t.w, t.h)
+            return screens.similar(old, new) >= 0.5 or t.kind == "button" and screens.same_text(old, new)
+
+        pushed = {}
+        for number, t in visible.items():
+            top = t.y - offset
+            beside = slice(max(0, t.x - 320) // screens.TILE, (t.x + t.w + 320) // screens.TILE + 1)
+            if step and (
+                np.count_nonzero(text[max(0, top - 30) : top + t.h + 4, beside]) >= 3 or stays(t, step) and not stays(t)
+            ):
+                pushed[number] = Target(t.kind, t.x, t.y + step, t.w, t.h)
+            elif (step or t.kind == "button") and not stays(t):
+                del page.targets[number], self.numbers[number]
         for number, t in list(page.targets.items()):
-            if offset <= t.y and t.y + t.h <= offset + height:
-                area = slice(t.y, t.y + t.h), slice(t.x, t.x + t.w)
-                if screens.similar(before[area], page.picture[area]) < 0.5 and t.kind == "button":
-                    del page.targets[number], self.numbers[number]
+            if number not in pushed and any(abs(t.x - p.x) <= 6 and abs(t.y - p.y) <= 6 for p in pushed.values()):
+                del page.targets[number], self.numbers[number]  # Another record has moved to this place.
+        for number, t in pushed.items():
+            page.targets[number] = t
+            self.numbers[number] = page, t
         self._number(page, offset, height)
+        return True
+
+    def _scrolls(self) -> bool:
+        bar = screens.browser_scrollbar(self.screen)
+        return bool(bar and (bar.before or bar.after))
 
     def _pictures(self, page: Page, title: str) -> list[tuple[str, bytes]]:
         """The whole page with its numbers, in parts of a readable size."""
@@ -488,6 +532,7 @@ class Desktop:
         before = self.page
         self.page = await self._read_page()
         self.page.address = self.screen[ADDRESS].copy()
+        self.page.fits = not self._scrolls()
         same = next((old for old in reversed(self.stale + self.known) if self._same_page(old, self.page)), None)
         if same:
             self.page = same
@@ -581,8 +626,7 @@ class Desktop:
             changed = self._changed_rows(offset)
             if not changed:
                 return UNCHANGED, [], False
-            if changed < 0.4 * (PAGE_BOTTOM - PAGE_TOP):
-                self._refresh(offset)
+            if changed < 0.4 * (PAGE_BOTTOM - PAGE_TOP) and self._refresh(offset):
                 return CHANGED, [], False
         pictures = await self._new_page()
         if not pictures:
@@ -918,6 +962,11 @@ class Desktop:
             before, self.page.picture = self.page.picture, area
         page = self.page
         gone = dict(page.targets)
+        if self.pressed and before.shape == area.shape and screens.moved_text(before, area, [])[0]:
+            # A record left the list, so the rows below it stand for other records now.
+            for number in [n for n, t in gone.items() if t.kind == "row"]:
+                del gone[number]
+                self.numbers.pop(number, None)
         page.targets = {}
         fresh = targets.find(area, "x11")
         for target in fresh:
@@ -1361,7 +1410,9 @@ class Desktop:
             # Beyond the part that was joined, or an inner list.
             self.page = Page(self.screen[PAGE_TOP:PAGE_BOTTOM].copy(), top=PAGE_TOP)
             offset = 0
-        self._refresh(offset)
+        if not self._refresh(offset):
+            self.page.paste(self.screen, PAGE_BOTTOM - self.page.top, offset)
+            self._number(self.page, offset, PAGE_BOTTOM - self.page.top)
         return "scrolled.", [], False
 
     async def _fill(

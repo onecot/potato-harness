@@ -187,7 +187,10 @@ def _raised(image: np.ndarray) -> list[Target]:
                     continue
                 core = image[top + 2 : bottom - 1, start + 2 : end - 2]
                 fill = np.median(core.reshape(-1, 3), axis=0)
-                if np.mean(np.abs(core.astype(np.int16) - fill).max(axis=2) <= 6) < 0.5:
+                plain = np.abs(core.astype(np.int16) - fill).max(axis=2) <= 6
+                if kind == "select":  # The text of the chosen option can be selected.
+                    plain |= np.abs(core.astype(np.int16) - SELECTED).max(axis=2) <= 6
+                if np.mean(plain) < 0.5:
                     continue
                 if kind == "button" and bottom - top < 21:
                     continue  # A column heading.

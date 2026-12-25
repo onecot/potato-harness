@@ -1194,7 +1194,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(trace.extra["stop_reason"], "turn_limit")
         output = json.loads(trace.steps[-1].observation.results[0].content)["stdout"]
         self.assertIn("[truncated]", output)
-        self.assertTrue(output.endswith("end"))
+        self.assertIn("end\n[harness] Too long: 7003 characters (1 lines) are missing", output)
 
     @patch("potato.agent.monotonic", side_effect=[0, 560, 571, 571])
     async def test_budget_expires_before_shell(self, clock):
