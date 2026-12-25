@@ -71,6 +71,29 @@ def differs(before: np.ndarray, after: np.ndarray) -> np.ndarray:
     return cv2.absdiff(before, after).max(axis=2) > 8
 
 
+def drawn_differently(before: np.ndarray, after: np.ndarray) -> bool:
+    """Whether letters have colored edges in one picture and gray ones in the other.
+
+    Chromium changes between the two ways while a page stays open, for example when it scrolls.
+    """
+    fewer, more = sorted(
+        np.count_nonzero(cv2.subtract(picture[:, :, 2], picture[:, :, 0]) > 24) for picture in (before, after)
+    )
+    return more > 300 and more > 4 * fewer
+
+
+def other_content(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    """Like differs, for pictures whose letters are drawn differently."""
+    old, new = (
+        cv2.blur(cv2.transform(picture, np.full((1, 3), 1 / 3, np.float32)), (3, 1)) for picture in (before, after)
+    )
+    return cv2.absdiff(old, new) > 36
+
+
+def changes(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    return (other_content if drawn_differently(before, after) else differs)(before, after)
+
+
 def bounds(mask: np.ndarray) -> Box | None:
     rows, columns = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
     if not len(rows):
@@ -416,7 +439,36 @@ class Page:
             found, _ = _match(old[offset : offset + shown], new[:shown], telling[:shown])
             if found > score:
                 best, score = offset, found
-        return best
+        return self._drawn_again(screen, height) if best is None and self.top == PAGE_TOP else best
+
+    def _drawn_again(self, screen: np.ndarray, height: int) -> int | None:
+        """Where this screen is on the page if the browser has only drawn the letters differently.
+
+        The picture takes over the new drawing, so that later comparisons are exact again.
+        """
+        view = self.view(screen, height)
+        rows = min(len(view), len(self.picture))
+        bar = browser_scrollbar(screen)
+        near = min(bar.offset(height) if bar else 0, len(self.picture) - rows)
+        reach = 3 + 2 * len(self.picture) // height
+        best, least = None, rows
+        for offset in range(max(0, near - reach), min(len(self.picture) - rows, near + reach) + 1):
+            first, last = self.columns if self.columns and offset else (0, self.picture.shape[1])
+            part = slice(self.fixed if offset else 0, rows), slice(first, last)
+            old, new = self.picture[offset : offset + rows][part], view[part]
+            if best is None and not drawn_differently(old, new):
+                return None
+            mask = other_content(old, new)
+            written = np.ptp(new.min(axis=2).astype(np.int16), axis=1) > 60
+            changed = int(mask.any(axis=1).sum())
+            if written.sum() >= 40 and changed < min(least, 0.4 * written.sum()):
+                best, least = (offset, part, mask), changed
+        if best is None:
+            return None
+        offset, part, mask = best
+        same = cv2.dilate(mask.astype(np.uint8), np.ones((9, 9), np.uint8)) == 0
+        self.picture[offset : offset + rows][part][same] = view[part][same]
+        return offset
 
     def paste(self, screen: np.ndarray, height: int, offset: int) -> None:
         """Keep the picture up to date after a small change."""

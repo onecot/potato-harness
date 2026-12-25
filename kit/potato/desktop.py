@@ -68,14 +68,26 @@ KEYS = {
     "Ctrl+S": ("ctrl+s", ["ctrl", "s"]),
 }
 
+# X11 types these capital letters as small ones, unless they are sent as a key together with Shift.
+CAPITALS = {
+    letter: name + accent
+    for name, letters, accents in (
+        ("A", "ÀÁÂÃ", ("grave", "acute", "circumflex", "tilde")), ("E", "ÈÉÊ", ("grave", "acute", "circumflex")),
+        ("I", "ÌÍ", ("grave", "acute")), ("O", "ÒÓÔÕ", ("grave", "acute", "circumflex", "tilde")),
+        ("U", "ÙÚ", ("grave", "acute")), ("Y", "Ý", ("acute",)),
+    )
+    for letter, accent in zip(letters, accents)
+}
+
 LOOK = (
     "Read the screen again. Returns the whole current page or window with pink numbers beside "
     "its controls. Not needed after the other tools, which return the new pictures themselves."
 )
 READ_HTTP = (
     "Open several records of the page that is on the screen, one after the other, and return the "
-    "whole page or document of each, together with the PDF files that the page links to. Comes back to "
-    "this page after each record. Changes nothing. Use it to read all records in scope in one call."
+    "whole page or document of each, together with the PDF files that the page links to. With links, it "
+    "also opens these links inside each record, such as the invoices and payments of a customer. Comes "
+    "back to this page after each record. Changes nothing. Use it to read all records in scope in one call."
 )
 READ_X11 = (
     "Select several rows of the list in the window, one after the other, and return the whole "
@@ -197,6 +209,7 @@ class Desktop:
         self.without_files = 0  # Records read in a row that link to no PDF file.
         self.pressed = False  # The last step pressed a button.
         self.error: tuple[str, int] = ("", 0)
+        self.filled: tuple[Page | None, Target | None] = None, None  # The last input field and its page.
         self.environment: BaseEnvironment | None = None
         self.deadline = 0.0
 
@@ -235,9 +248,19 @@ class Desktop:
                 if browser else "Pink numbers of the rows."
             ),
         }
+        links = {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Optional. Exact texts of links inside each record that are opened as well.",
+        }
         tools = [
             definition("look", LOOK, {}, []),
-            definition("read_records", READ_HTTP if browser else READ_X11, {"records": records}, ["records"]),
+            definition(
+                "read_records",
+                READ_HTTP if browser else READ_X11,
+                {"records": records, **({"links": links} if browser else {})},
+                ["records"],
+            ),
             definition("act", ACT_HTTP if browser else ACT_X11, {"steps": steps}, ["steps"]),
         ]
         if "calculate" in self.tools:
@@ -288,7 +311,8 @@ class Desktop:
             if name == "look":
                 reply = await self._look()
             elif name == "read_records":
-                reply = await self._act(self._record_steps(args.get("records")), reading=True)
+                steps, links = self._record_steps(args.get("records")), self._link_texts(args.get("links"))
+                reply = await self._act(steps, reading=True, links=links)
             else:
                 reply = await self._act(args.get("steps"))
         except (Unsure, StepError) as exc:
@@ -353,10 +377,14 @@ class Desktop:
             return ["act", {"type": "key", "keys": http}]
         return ["act", ["key", "--clearmodifiers", x11]]
 
-    def _type_op(self, text: str) -> list:
+    def _type_ops(self, text: str) -> list[list]:
         if self.kind == "http":
-            return ["act", {"type": "type", "text": text}]
-        return ["act", ["type", "--clearmodifiers", "--delay", "20", "--", text]]
+            return [["act", {"type": "type", "text": text}]]
+        return [
+            ["act", ["key", "--clearmodifiers", "--delay", "40", f"shift+{CAPITALS[part]}"]] if part in CAPITALS
+            else ["act", ["type", "--clearmodifiers", "--delay", "20", "--", part]]
+            for part in filter(None, re.split(f"([{''.join(CAPITALS)}])", text))
+        ]
 
     def _wheel_ops(self, notches: int, x: int, y: int) -> list[list]:
         """Positive turns down."""
@@ -487,10 +515,12 @@ class Desktop:
             ):
                 pushed[number] = Target(t.kind, t.x, t.y + step, t.w, t.h)
             elif (step or t.kind == "button") and not stays(t):
-                del page.targets[number], self.numbers[number]
+                del page.targets[number]
+                self.numbers.pop(number, None)
         for number, t in list(page.targets.items()):
             if number not in pushed and any(abs(t.x - p.x) <= 6 and abs(t.y - p.y) <= 6 for p in pushed.values()):
-                del page.targets[number], self.numbers[number]  # Another record has moved to this place.
+                del page.targets[number]  # Another record has moved to this place.
+                self.numbers.pop(number, None)
         for number, t in pushed.items():
             page.targets[number] = t
             self.numbers[number] = page, t
@@ -537,12 +567,33 @@ class Desktop:
         if same:
             self.page = same
         else:
+            form = self._same_form(before, self.page) if before else {}
+            self.page.targets.update(form)
             self._number(self.page)
+            for number, target in form.items():
+                if self.page.targets[number] is target:  # It is no longer there.
+                    del self.page.targets[number]
             self.page.parent = before
             if before and before.parent:
                 before.parent.parent = None  # Two steps back are enough.
         self.known = [*(page for page in self.known[-15:] if page is not self.page), self.page]
         return self._pictures(self.page, "Current page") if show or not same else []
+
+    @staticmethod
+    def _same_form(old: Page, new: Page) -> dict:
+        """The controls above the first change, such as the search form of a list. They keep their numbers.
+
+        Rows of a list and the title of a record do change, so no number goes over to another record.
+        """
+        rows, width = min(len(old.picture), len(new.picture)), min(old.picture.shape[1], new.picture.shape[1])
+        mask = screens.changes(old.picture[:rows, :width], new.picture[:rows, :width])
+        for t in old.targets.values():
+            if t.kind in ("field", "select"):  # The content and the frame of the active field.
+                mask[max(0, t.y - 4) : t.y + t.h + 4, max(0, t.x - 4) : t.x + t.w + 4] = False
+        mask = screens.without_specks(screens.without_pointer(mask, [*old.pointers, *new.pointers]))
+        changed = np.flatnonzero(mask.any(axis=1))
+        end = int(changed[0]) if len(changed) else rows
+        return {n: t for n, t in old.targets.items() if t.kind != "link" and t.y + t.h + 4 <= end}
 
     def _forget(self) -> None:
         """Data may change now, so every page has to be read again."""
@@ -553,7 +604,7 @@ class Desktop:
     def _same_page(old: Page, new: Page) -> bool:
         if old.picture.shape != new.picture.shape or old.complete != new.complete:
             return False
-        mask = screens.differs(old.picture, new.picture)
+        mask = screens.changes(old.picture, new.picture)
         mask = screens.without_pointer(mask, [*old.pointers, *new.pointers])
         for t in (*old.links, *new.links):  # A visited link has another color.
             mask[max(0, t.y - 3) : t.y + t.h + 3, max(0, t.x - 3) : t.x + t.w + 3] = False
@@ -707,6 +758,8 @@ class Desktop:
             return page, [match for _, match in sorted(found, key=lambda f: -(f[0] % 2))]
         best = max(score for score, _ in found)
         choices = [match for score, match in found if score == best]
+        if best == 2 and self._same_link(page, choices):
+            return page, choices[:1]
         if best in (0, 2) and len(choices) > 1:
             await self._close_search()
             raise StepError(
@@ -718,6 +771,38 @@ class Desktop:
             return page, choices[:1]
         # Plain text: a heading and a menu item can have the same words.
         return page, choices + [match for score, match in found if score < best]
+
+    @staticmethod
+    def _same_link(page: Page, places: list[Target]) -> bool:
+        """Whether all places are on links with the same text, such as one customer in several rows."""
+        texts = []
+        for place in places:
+            link = next((t for t in page.links if t.contains(*place.center)), None)
+            if link is None:
+                return False
+            texts.append(page.picture[link.y : link.y + link.h, link.x : link.x + link.w])
+        rows, width = min(len(t) for t in texts), min(t.shape[1] for t in texts)
+        if any(len(t) > rows + 2 or t.shape[1] > width + 2 for t in texts):
+            return False
+        return all(screens.similar(texts[0][:rows, :width], t[:rows, :width]) >= 0.8 for t in texts[1:])
+
+    def _right_button(self, page: Page, button: Target) -> Target:
+        """The button of the form that was filled in, if several buttons have the same text."""
+        def crop(t: Target) -> np.ndarray:
+            return page.picture[t.y : t.y + button.h, t.x : t.x + button.w]
+
+        same = [
+            t for t in page.targets.values()
+            if t.kind == "button" and abs(t.w - button.w) <= 2 and abs(t.h - button.h) <= 2
+            and screens.similar(crop(button), crop(t)) >= 0.8
+        ]
+        if len(same) < 2:
+            return button
+        filled, field = self.filled
+        below = [t for t in same if t.center[1] >= field.y] if filled is page else []
+        if not below:
+            raise StepError(f"{len(same)} buttons have this text. Use the pink number of the right one.")
+        return min(below, key=lambda t: (max(0, t.y - field.y - field.h), abs(t.x - field.x - field.w)))
 
     async def _search(self, text: str) -> None:
         open_search = {"type": "key", "keys": ["ctrl", "f"]}
@@ -983,8 +1068,10 @@ class Desktop:
             page.targets[old] = target
             self.numbers[old] = page, target
         for number, t in gone.items():
-            # The cursor or a selection inside can hide a control from the search.
-            if t.kind in ("field", "select") and screens.same_frame(before, area, t.x, t.y, t.w, t.h):
+            # The cursor, a selection or a long text inside can hide a control from the search.
+            if t.kind in ("field", "select") and (
+                screens.same_frame(before, area, t.x, t.y, t.w, t.h) or t.kind == "field" and targets.is_input(area, t)
+            ):
                 page.targets[number] = t
             else:
                 self.numbers.pop(number, None)
@@ -1095,7 +1182,38 @@ class Desktop:
             steps.append({"action": "click", **({"mark": int(text)} if numbered else {"label": text})})
         return steps
 
-    async def _act(self, steps, reading: bool = False) -> str | Reply:
+    @staticmethod
+    def _link_texts(links) -> list[str]:
+        if isinstance(links, str) and links.lstrip().startswith("["):
+            try:
+                links = json.loads(links)
+            except ValueError:
+                pass
+        links = [links] if isinstance(links, str) else links or []
+        if not isinstance(links, list) or any(not isinstance(text, str) or not text.strip() for text in links):
+            raise StepError("links must be a list of link texts. Nothing was done.")
+        return links
+
+    async def _open_links(self, texts: list[str], title: str, room: int) -> tuple[str, list[tuple[str, bytes]], bool]:
+        """Open links of the current record, one after the other, and come back to it each time."""
+        record, notes, pictures, document = self.page, [], [], False
+        for text in texts:
+            if len(pictures) >= room or self._left() < 15:
+                notes.append(f'"{text}": not opened, too much for one call')
+                continue
+            try:
+                result, new, is_document = await self._step({"action": "click", "label": text}, False, True, inside=True)
+            except StepError as exc:
+                notes.append(f'"{text}": NOT opened. {exc}')
+                continue
+            notes.append(f'"{text}": {result.rstrip(".")}')
+            pictures += [(f"{title}, {text}: {label}", image) for label, image in new]
+            document = document or is_document
+            if self.page is not record and not await self._return_to(record):
+                break
+        return "; ".join(notes), pictures, document
+
+    async def _act(self, steps, reading: bool = False, links: list[str] | None = None) -> str | Reply:
         """Carry out steps. reading: open records and come back to the list after each one."""
         steps = self._checked(steps)
         notes, pictures = [], []
@@ -1154,6 +1272,11 @@ class Desktop:
                         notes[-1] += f" {count} PDF files of this page were opened and closed again."
                         pictures += [(f"{title}: {label}", image) for label, image in files]
                         document, shown = True, None
+                    if links and self.page is not start:
+                        inside, new, is_document = await self._open_links(links, title, MAX_PICTURES - len(pictures))
+                        notes[-1] += f" Links inside it - {inside}."
+                        pictures += new
+                        document, shown = document or is_document, None
             if reading and self.page is not start and not self.dialog and not await self._return_to(start):
                 notes.append("The list did not come back. Go to it before you read more records.")
                 break
@@ -1247,7 +1370,9 @@ class Desktop:
                     problem = "needs mark or label"
                 elif "label" in item and self.kind == "x11":
                     problem = "needs mark, the pink number: this program has no text search"
-                elif "mark" in item and item["mark"] not in self.numbers and index == 1:
+                elif index == 1 and "mark" in item and not (
+                    item["mark"] in self.numbers or self.page and item["mark"] in self.page.targets
+                ):
                     problem = f"uses number {item['mark']}, which is not on the latest pictures"
             if action == "fill":
                 value = step.get("value", step.get("text"))
@@ -1274,7 +1399,10 @@ class Desktop:
             clean.append(item)
         return clean
 
-    async def _step(self, step: dict, last: bool, reading: bool = False) -> tuple[str, list[tuple[str, bytes]], bool]:
+    async def _step(
+        self, step: dict, last: bool, reading: bool = False, inside: bool = False
+    ) -> tuple[str, list[tuple[str, bytes]], bool]:
+        """Carry out one step. inside: a link of the open record, which is not looked for on the list."""
         if step["action"] == "look":
             reply = await self._look()
             return "read again.", reply.pictures, reply.document
@@ -1311,11 +1439,15 @@ class Desktop:
             try:
                 page, (target, *others) = await self._find(step["label"], label=action in ("fill", "choose"))
             except NotFound as problem:
+                if inside:
+                    raise StepError("There is no such link on this page.") from None
                 if action != "click":
                     raise
                 page, (target, *others) = await self._find_on_the_list(step["label"], problem)
                 went_back = "went back to the list first, then "
         if action in ("fill", "choose") or target.kind == "select":
+            if not searching:
+                self._check_kind(step, target)
             return await self._fill(page, [target, *others], step, searching, last)
         button = None
         if page is not None:
@@ -1326,6 +1458,13 @@ class Desktop:
             if searching:
                 await self._close_search()
             raise StepError("This is a button, not a record. read_records only opens links and rows.")
+        if button and searching:
+            try:
+                target = button = self._right_button(page, button)
+            except StepError:
+                await self._close_search()
+                raise
+            others = []
         if button:
             self.pressed = True
             self._forget()
@@ -1378,6 +1517,8 @@ class Desktop:
         return *await self._show(page, target), []
 
     def _target(self, number: int) -> tuple[Page, Target]:
+        if self.page is not None and number in self.page.targets:
+            return self.page, self.page.targets[number]
         if number not in self.numbers:
             raise StepError(f"There is no number {number} on the latest pictures.")
         page, target = self.numbers[number]
@@ -1387,6 +1528,16 @@ class Desktop:
                 "Use a number of the latest picture."
             )
         return page, target
+
+    @staticmethod
+    def _check_kind(step: dict, target: Target) -> None:
+        """Filling in a button would press it."""
+        if step["action"] in ("fill", "choose") and target.kind in ("button", "link", "row"):
+            kind = "a row of a list" if target.kind == "row" else f"a {target.kind}"
+            raise StepError(
+                f"Number {step['mark']} is {kind}, not an input. Nothing was entered. Use the number of the "
+                "input. If this is the right place, click it first and look at the new picture."
+            )
 
     def _already_pressed(self, page: Page, button: Target) -> bool:
         """Browser Back can restore a form that was already sent. Refuse the first press there."""
@@ -1436,11 +1587,12 @@ class Desktop:
             raise StepError("There is no drop-down list beside this text. Use the pink number of the list.")
         if field is None:
             # The search leaves the cursor at the label. Tab goes to the next control.
-            ops = [self._key_op("Escape"), self._key_op("Tab"), self._key_op("Ctrl+A"), self._type_op(value)]
+            ops = [self._key_op("Escape"), self._key_op("Tab"), self._key_op("Ctrl+A"), *self._type_ops(value)]
         else:
             x, y, ops = await self._reach(page, field, searching)
+            self.filled = page, field
             ops += [self._click_op(x, y), self._key_op("Ctrl+A")]
-            ops.append(self._type_op(value) if value else self._key_op("Delete"))
+            ops += self._type_ops(value) if value else [self._key_op("Delete")]
         await self._send([*ops, ["shot", 0.2, 0.8]])
         text, pictures, document = await self._browser_result()
         if text == UNCHANGED:
@@ -1528,6 +1680,7 @@ class Desktop:
             return await self._tk_result(before, last)
         if reading and target.kind != "row":
             raise StepError("This is not a row of a list. read_records only selects rows.")
+        self._check_kind(step, target)
         self.pressed = target.kind == "button"
         if action == "choose" or target.kind == "select":
             box = Target(target.kind, target.x + page.left, target.y + page.top, target.w, target.h)
@@ -1538,7 +1691,7 @@ class Desktop:
                 raise StepError("This field takes one line of text.")
             # Ctrl+/ selects the whole text of a Tk input.
             ops.append(["act", ["key", "--clearmodifiers", "ctrl+slash"]])
-            ops.append(self._type_op(step["value"]) if step["value"] else self._key_op("Delete"))
+            ops += self._type_ops(step["value"]) if step["value"] else [self._key_op("Delete")]
         await self._send([*ops, shot])
         text, pictures, document = await self._tk_result(before, last)
         if action == "fill":

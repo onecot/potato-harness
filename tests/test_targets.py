@@ -74,6 +74,18 @@ class TkTargetTest(TestCase):
         self.assertEqual(kinds.count("field"), 1)
 
 
+    def test_an_input_stays_one_when_its_text_fills_the_whole_width(self):
+        image = np.full((200, 400, 3), 217, np.uint8)
+        image[20:120, 20:180] = 255  # A document without a frame.
+        image[40, 200:361] = image[40:62, 200] = 130  # A sunken input.
+        image[41:62, 201:361] = 255
+        cv2.putText(image, "NAM 12 LE LOI, HA DONG, H", (201, 56), 0, 0.4, (0, 0, 0), 1)
+        image[:, 361:] = image[62:, 180:] = 217
+        self.assertTrue(targets.is_input(image, Target("field", 200, 40, 161, 22)))
+        self.assertFalse(targets.is_input(image, Target("field", 40, 50, 120, 22)))
+        self.assertFalse(targets.is_input(image, Target("field", 200, 100, 161, 22)))
+
+
 class DrawTest(TestCase):
     def test_numbers_do_not_cover_text_or_other_controls(self):
         image = page(Item("text", 40, 40, "Reason"), Item("field", 160, 36), Item("button", 60, 120, "Save"))

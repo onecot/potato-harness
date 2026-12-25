@@ -217,6 +217,20 @@ def _ringed(image: np.ndarray) -> list[Target]:
     return found
 
 
+def is_input(image: np.ndarray, t: Target) -> bool:
+    """Whether there is still a white box with a frame at this place. Its text may fill the whole width."""
+    inside = image[t.y + 3 : t.y + t.h - 3, t.x + 3 : t.x + t.w - 3]
+    if not inside.size or np.median(inside) < 250:
+        return False
+    dark = image.min(axis=2)
+    across, down = slice(t.x + 4, t.x + t.w - 4), slice(t.y + 4, t.y + t.h - 4)
+    sides = [
+        dark[max(0, t.y - 2) : t.y + 3, across].min(axis=0), dark[t.y + t.h - 3 : t.y + t.h + 2, across].min(axis=0),
+        dark[down, max(0, t.x - 2) : t.x + 3].min(axis=1), dark[down, t.x + t.w - 3 : t.x + t.w + 2].min(axis=1),
+    ]
+    return all(side.size and np.mean(side < 240) >= 0.9 for side in sides)
+
+
 def _filled(image: np.ndarray) -> list[Target]:
     """Solid colored buttons, white inputs of old toolkits and inactive tabs."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)

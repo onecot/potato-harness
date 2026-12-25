@@ -21,6 +21,14 @@ def width_of(text: str) -> int:
     return cv2.getTextSize(text, FONT, SCALE, 1)[0][0]
 
 
+def with_colored_edges(page: np.ndarray) -> np.ndarray:
+    """Chromium's other way to draw letters: red and blue are a third of a pixel beside green."""
+    wide = page.astype(np.int16)
+    wide[:, 1:, 2] = (2 * wide[:, 1:, 2] + page[:, :-1, 2]) // 3
+    wide[:, :-1, 0] = (2 * wide[:, :-1, 0] + page[:, 1:, 0]) // 3
+    return wide.astype(np.uint8)
+
+
 @dataclass
 class Item:
     kind: str  # text, link, button, field or select
@@ -68,6 +76,8 @@ class FakeBrowser:
     log: list = field(default_factory=list)  # What the application was asked to do.
     programs: int = 0
     fail_after: int | None = None  # Lose the connection after this many actions.
+    colors_when_typing: bool = False  # Draw letters in another way as soon as something is typed.
+    colored: bool = False
 
     async def run_program(self, kind, ops, environment, timeout_sec) -> Result:
         result = Result()
@@ -132,6 +142,7 @@ class FakeBrowser:
             self.find, self.match = action["text"], 0
             self.show_match()
         elif self.focus:
+            self.colored = self.colored or self.colors_when_typing
             self.focus.text = action["text"]
             self.log.append(("type", action["text"]))
 
@@ -221,6 +232,8 @@ class FakeBrowser:
                 cv2.putText(page, text, (x + 8, y + 18 + 24 * row), FONT, SCALE, color, 1, cv2.LINE_AA)
         image[PAGE_TOP:PAGE_BOTTOM] = page[self.offset : self.offset + VIEW]
         image[PAGE_TOP : PAGE_TOP + self.current.header] = page[: self.current.header]
+        if self.colored:
+            image[PAGE_TOP:PAGE_BOTTOM] = with_colored_edges(image[PAGE_TOP:PAGE_BOTTOM])
         if self.current.document:
             image[PAGE_TOP : PAGE_TOP + 56] = 60
         if self.lowest:

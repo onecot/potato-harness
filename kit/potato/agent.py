@@ -242,8 +242,12 @@ much as is certain in one call.
 - read_records opens all records in scope, one after the other, and returns every page with the PDF files
   it links to. Use it as soon as the list shows which records are in scope. It also reads the other pages
   of a list: pass their page numbers. Do not open a file or picture again that you have already seen whole.
-- When one record has shown the way to its details, such as customer, invoices and payments, follow this
-  way for all other records in one act call, by the visible texts.
+- Facts about the customer, employee or product of a record are on its own page: read_records with all
+  these IDs, which are links in the record or in the list. When such a page has links to more facts, such as
+  invoices, payments or contracts, call read_records again with links = the texts of these links. It opens
+  them for all records in one call. This is much faster than searching in the big lists.
+- The numbers of a search form stay the same after a search, so one act call can look up several values:
+  fill, click, fill, click. Every result page is returned.
 - act returns the whole new page, also the part below the visible screen. Do not scroll or call look after it.
 - calculate is a Python calculator. Use it for every total, price, balance and number of days, with all
   records in one call: write each rule of calculation as code and print the values in between.

@@ -131,6 +131,92 @@ class BrowserTest(IsolatedAsyncioTestCase):
         reply = await self.act({"action": "fill", "mark": 1, "value": "PC-4402"})
         self.assertEqual(self.browser.log[-1], ("type", "PC-4402"))
 
+    def lists(self) -> None:
+        """Two search forms above a list. Each search shows other rows."""
+        def rows(*names):
+            form = [
+                Item("text", 60, 20, "Invoices"), Item("text", 60, 80, "Search"), Item("field", 200, 76),
+                Item("button", 440, 75, "Filter", "all"), Item("text", 60, 120, "Customer"),
+                Item("field", 200, 116), Item("button", 440, 115, "Filter", "found"),
+            ]
+            for i, (name, amount) in enumerate(names):
+                form += [Item("link", 60, 200 + 40 * i, name, "customer"), Item("text", 300, 200 + 40 * i, amount)]
+            return FakePage(form, height=max(604, 240 + 40 * len(names)))
+
+        every = [(f"Agent {n} (KH-{n})", f"Invoice of {n * 1000} for {n}") for n in (41, 41, 52, *range(60, 80))]
+        self.browser.pages |= {
+            "start": rows(*every), "all": rows(*every[1:]), "found": rows(every[2]),
+            "customer": FakePage([
+                Item("text", 60, 20, "Customer with a limit of 250.000.000"),
+                Item("link", 60, 80, "Invoices of this customer", "invoices"),
+                Item("link", 320, 80, "Payments of this customer", "payments"),
+                Item("button", 60, 140, "Lock customer", "saved"),
+            ]),
+            "invoices": FakePage([Item("text", 60, 60, "Invoice HD-1 of 16.500.000 is open")]),
+            "payments": FakePage([Item("text", 60, 60, "Payment PT-1 of 1.500.000 was received")]),
+        }
+
+    async def test_a_search_form_keeps_its_numbers_for_the_next_search(self):
+        self.lists()
+        await self.desktop.run("look", {}, self.env, 60)
+        page = self.desktop.page
+        field, button = (next(n for n, t in page.targets.items() if t.kind == k and t.y > 100) for k in ("field", "button"))
+        reply = await self.act(
+            {"action": "fill", "mark": field, "value": "KH-52"}, {"action": "click", "mark": button},
+            {"action": "fill", "mark": field, "value": "KH-63"}, {"action": "click", "mark": button},
+        )
+        self.assertNotIn("NOT DONE", reply.note)
+        self.assertEqual(
+            self.browser.log, [("type", "KH-52"), ("open", "found"), ("type", "KH-63"), ("open", "found")]
+        )
+        self.assertIsNot(self.desktop.page, page)
+
+    async def test_the_button_beside_the_filled_field_is_meant(self):
+        self.lists()
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "label": "Filter"})
+        self.assertIn("2 buttons have this text", reply if isinstance(reply, str) else reply.note)
+        self.assertEqual(self.browser.log, [])
+        await self.act({"action": "fill", "label": "Customer", "value": "KH-52"}, {"action": "click", "label": "Filter"})
+        self.assertEqual(self.browser.log, [("type", "KH-52"), ("open", "found")])
+
+    async def test_links_inside_a_record_are_opened_with_it(self):
+        self.lists()
+        await self.desktop.run("look", {}, self.env, 60)
+        links = ["Invoices of this customer", "Payments of this customer", "Lock customer", "Contracts"]
+        reply = await self.desktop.run("read_records", {"records": ["KH-41", "KH-52"], "links": links}, self.env, 90)
+        opened = [name for what, name in self.browser.log if what == "open"]
+        self.assertEqual(opened, ["customer", "invoices", "payments"] * 2)
+        self.assertEqual(self.browser.page, "start")
+        self.assertIn('"Contracts": NOT opened. There is no such link', reply.note)
+        self.assertIn('"Lock customer": NOT opened. This is a button', reply.note)
+        titles = [title for title, _ in reply.pictures]
+        self.assertIn("Record KH-41, Payments of this customer: Current page", titles)
+
+    async def test_letters_drawn_in_another_way_are_not_a_new_page(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        page = self.desktop.page
+        self.browser.colors_when_typing = True
+        reply = await self.act({"action": "fill", "mark": 1, "value": "PC-4402"})
+        self.assertTrue(self.browser.colored)
+        self.assertIn("filled", reply.note)
+        self.assertIs(self.desktop.page, page)
+        reply = await self.act({"action": "click", "label": "PC-4425"}, {"action": "back"})
+        self.assertIn("already seen", reply.note)
+
+    async def test_filling_in_a_button_does_not_press_it(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        button = next(n for n, t in self.desktop.page.targets.items() if t.kind == "button")
+        reply = await self.act({"action": "fill", "mark": button, "value": "PC-4402"})
+        self.assertIn("is a button, not an input", reply if isinstance(reply, str) else reply.note)
+        self.assertEqual(self.browser.log, [])
+
+    def test_capital_letters_with_accents_are_sent_with_shift(self):
+        ops = Desktop("x11")._type_ops("NHÀ Ở ÂU")
+        self.assertEqual([op[1][-1] for op in ops], ["NH", "shift+Agrave", " Ở ", "shift+Acircumflex", "U"])
+        self.assertEqual([op[1][0] for op in ops], ["type", "key", "type", "key", "type"])
+        self.assertEqual(len(self.desktop._type_ops("NHÀ Ở ÂU")), 1)
+
     async def test_a_sent_form_is_not_sent_again_after_back(self):
         await self.act({"action": "click", "label": "PC-4401"})
         await self.act({"action": "click", "label": "Approve"})
