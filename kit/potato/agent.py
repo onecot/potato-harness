@@ -24,7 +24,7 @@ from openai import APITimeoutError, AsyncOpenAI, BadRequestError, RateLimitError
 from openai.types.chat import ChatCompletion
 from pydantic import Field
 
-from .audit import AuditGate, Auditor, is_state_change
+from .audit import AUDIT_RULE_CHARS, AuditGate, Auditor, is_state_change
 from .context import request_messages
 from .desktop import desktop_for
 from .documents import DocumentReader
@@ -38,6 +38,7 @@ from .outputs import (
     output_paths,
     write_target,
 )
+from .prefetch import read_inputs
 from .python_session import PythonSession
 from .tools import (
     EXTENDED_OUTPUT_CHARS,
@@ -48,6 +49,7 @@ from .tools import (
     tool_definitions,
 )
 from .verify import (
+    MAX_RULE_CHARS,
     MAX_VERIFY_BLOCKS,
     inspect_files,
     remember_rules,
@@ -82,7 +84,11 @@ turn. Print results and send only new code. Reserve run_shell for shell commands
 Identify which rules apply to the actual inputs. Build a working solution for those inputs
 before handling hypothetical cases. When applying written rules or PDF policies, list every
 conditional branch, cutoff date and exception clause, and print boundary/exception records in
-run_python to verify them before saving outputs. For scheduling, matching or multi-constraint
+run_python to verify them before saving outputs. For each requested number or list, state when any
+row of every source table counts, from the row's own fields, not from rows you already selected. A
+rule that moves records to another period, owner or total works both ways: take them out there and
+add the ones that arrive here. Build facts in code from the source file or page; never type dates,
+times, IDs or amounts from memory. For scheduling, matching or multi-constraint
 problems, solve constraints in run_python instead of reasoning at length. Save requested files
 early, then verify and correct them.
 Print compact summaries, not raw HTML, binary files or entire tables. Large old outputs
@@ -155,6 +161,14 @@ by hand. Use read_pdf or view_image only to check a doubtful page or a picture t
 for attachments.""",
         """Pass attachment file_path values to read_documents,
 or open them in run_python.""",
+    ),
+)
+
+# With prefetch on, the harness has already listed and read the inputs.
+PREFETCH_PROMPTS = (
+    (
+        "Start with run_python. In one call list inputs, read instructions and sample multiple files.",
+        """The inputs are listed and read below the task. Start solving with run_python at once.""",
     ),
 )
 
@@ -235,6 +249,7 @@ class PotatoOptions(AgentOptions):
     typed_hint: bool = False
     audit: bool = False
     documents: bool = False
+    prefetch: bool = False
 
     def select_model(self, default: str) -> str:
         if self.model_id is None:
@@ -364,11 +379,11 @@ def remaining_timeout(deadline: float, limit: int = 60) -> int:
     return min(limit, remaining)
 
 
-def turns_within_time(turns_left: int, used: int, elapsed: float) -> int:
+def turns_within_time(turns_left: int, used: int, elapsed: float, overhead: float = 0) -> int:
     """Lower the advertised turns when time will run out first. Keep room to verify."""
-    if used < 5 or elapsed <= 0:
+    if used < 5 or elapsed <= overhead:
         return turns_left
-    affordable = int((TIME_BUDGET - STOP_MARGIN - elapsed) / (elapsed / used))
+    affordable = int((TIME_BUDGET - STOP_MARGIN - elapsed) / ((elapsed - overhead) / used))
     return min(turns_left, max(2, affordable))
 
 
@@ -631,6 +646,10 @@ class Potato(BaseAgent):
             elif self.options.web_batch:
                 prompt += WEB_BATCH_PROMPT
         copy_files_enabled = self.options.file_copy and bool(copy_paths) and desktop is None
+        prefetch = self.options.prefetch and desktop is None
+        if prefetch:
+            for single, several in PREFETCH_PROMPTS:
+                prompt = prompt.replace(single, several)
         documents = self.options.documents and desktop is None
         if documents:
             for single, several in DOCUMENTS_PROMPTS:
@@ -704,6 +723,7 @@ class Potato(BaseAgent):
                     **({"rule_check": True} if self.options.rule_check else {}),
                     **({"vision_facts": True} if self.options.vision_facts else {}),
                     **({"documents": True} if documents else {}),
+                    **({"prefetch": True} if prefetch else {}),
                     **({"web_get": True} if origins else {}),
                     **(
                         {"web_submit": True}
@@ -735,6 +755,8 @@ class Potato(BaseAgent):
         )
         self._save(trajectory)
         messages = [{"role": s.source, "content": s.message} for s in trajectory.steps]
+        inputs: dict[str, str] = {}  # What the harness read before the first call.
+        overhead = 0.0  # Seconds spent on prefetch and reviews, not on turns.
         form_views: tuple[int, ...] = ()
         verify_blocks = 0
         unconfirmed: list[dict] = []
@@ -766,6 +788,24 @@ class Potato(BaseAgent):
                 if self.options.audit and desktop is None:
                     auditor = Auditor(client, deadline, clock=monotonic)
                     gate = AuditGate(instruction, environment, auditor, output_paths(instruction))
+                if prefetch:
+                    started = monotonic()
+                    text, found = await read_inputs(instruction, environment, reader, origins)
+                    overhead += monotonic() - started
+                    trajectory.steps.append(
+                        Step(
+                            step_id=3, source="user", message=text,
+                            extra={"harness_context": True},
+                        )
+                    )
+                    # One message with the task, so every chat template accepts it.
+                    messages[1]["content"] = f"{instruction}\n\n{text}"
+                    inputs = {"Inputs read before the work": text}
+                    if self.options.rule_check and found:
+                        remember_rules(rules, {"paths": []}, json.dumps(found))
+                    for record in reader.take_records() if reader else ():
+                        record_vision_step(trajectory, record, context)
+                    self._save(trajectory)
                 for turn in range(max_turns):
                     turns_left = max_turns - turn
                     if extended:
@@ -773,7 +813,7 @@ class Potato(BaseAgent):
                         if elapsed > TIME_BUDGET - STOP_MARGIN:
                             trajectory.extra = {"stop_reason": "time_limit"}
                             return
-                        turns_left = turns_within_time(turns_left, turn, elapsed)
+                        turns_left = turns_within_time(turns_left, turn, elapsed, overhead)
                     # Once we have possible receipts, reserve the final call for
                     # reporting. The model may stop if the evidence is insufficient.
                     available = tools
@@ -900,9 +940,10 @@ class Potato(BaseAgent):
                     held = None
                     if gate and is_state_change(call, web_post=web_post):
                         held = await gate.check(
-                            call, steps=trajectory.steps, documents=rules,
+                            call, steps=trajectory.steps, documents=inputs or rules,
                             turns_left=turns_left, extra=step.extra,
                         )
+                        overhead += step.extra.get("audit", {}).get("seconds", 0)
                     if held:
                         post_write_action = False
                         feedback = held
@@ -947,10 +988,11 @@ class Potato(BaseAgent):
                             )
                         elif gate and (
                             held := await gate.check(
-                                call, steps=trajectory.steps, documents=rules,
+                                call, steps=trajectory.steps, documents=inputs or rules,
                                 turns_left=turns_left, extra=step.extra,
                             )
                         ):
+                            overhead += step.extra["audit"].get("seconds", 0)
                             feedback = held
                             observation = ObservationResult(
                                 source_call_id=call.tool_call_id, content=feedback
@@ -1004,7 +1046,8 @@ class Potato(BaseAgent):
                             output_limit=EXTENDED_OUTPUT_CHARS if extended else OUTPUT_CHARS,
                         )
                         if (self.options.rule_check or gate) and call.function_name in ("read_pdf", "read_documents"):
-                            remember_rules(rules, call.arguments, feedback)
+                            limit = AUDIT_RULE_CHARS if gate else MAX_RULE_CHARS
+                            remember_rules(rules, call.arguments, feedback, limit)
                         if call.function_name == "web_submit" and origins:
                             track_confirmations(unconfirmed, call.arguments, json.loads(feedback))
                         if web_post and call.function_name == "run_python":

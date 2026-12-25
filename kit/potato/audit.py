@@ -9,8 +9,8 @@ from time import monotonic as _monotonic
 AUDIT_MODEL = "vnptai-hackathon-2026/v-pro"
 FALLBACK_MODEL = "vnptai-hackathon-2026/v-flash"
 AUDIT_MAX_TOKENS = 16384
-AUDIT_TIMEOUT = 140
-AUDIT_MIN_TIMEOUT = 130  # V Pro needs about this long to answer.
+AUDIT_TIMEOUT = 150
+AUDIT_MIN_TIMEOUT = 100  # V Pro usually answers within this time.
 AUDIT_RESERVE = 90  # Left for the agent to act on the findings.
 FALLBACK_TIMEOUT = 45
 FALLBACK_MIN_LEFT = 100
@@ -18,23 +18,21 @@ AUDIT_MIN_TURNS = 4
 CODE_CHARS = 3500
 RESULT_CHARS = 3000
 LOG_CHARS = 60_000
+AUDIT_RULE_CHARS = 30_000
 OUTPUT_FILE_CHARS = 5000
 ITEM_CHARS = 400
 MAX_ITEMS = 8
 
-AUDIT_PROMPT = """You check finished office work done by someone else. Use only the case file. Do not trust its conclusions or its own checks.
+AUDIT_PROMPT = """You check finished office work done by someone else. Use only the case file. Do not trust its conclusions, its code comments or its own checks.
 
-Part 1, clauses. Read the task documents sentence by sentence and table row by table row. Write one entry for every clause that decides what is counted, excluded, moved, dated, compared, ranked, chosen, rounded, allowed or refused, and a separate entry for each branch of it ("if", "otherwise", "after", "except").
-- quote: the words that matter.
-- effect: which records it adds, removes, moves or ranks for this task, also from the other side. Example: "a late item goes to the next period" removes it from its own period and adds late items of earlier periods to this one.
-- used: the code line, filter or decision in the work log that carries out this effect, or "missing".
-- status: ok, missing, misused (used for an item it does not cover, or with another condition), or irrelevant.
+Part 1, facts. The worker often types dates, times, IDs, names, amounts and limits into code or forms by hand and gets some wrong. Compare every typed fact with the source text in the documents or the log, field by field (whose, which date, which time, which record). Report each one that differs from its source, or that has no source in the case file.
 
-Part 2, items. Go through every item of the final answer and every requested action. Decide each one again yourself from the clauses and the logged facts, before you look at the given answer. For a refused or unplaced item, check that the refusal condition is really true and that no allowed option was left. When items compete for the same resource or a goal must be the best possible, try other combinations. For an action, check that the log shows it was saved.
-- verdict: ok, wrong (quoted text and logged facts prove it) or unsure (a needed fact is not in the log).
-- check: when not ok, one concrete instruction with the clause, the records and what to redo.
+Part 2, rules. For every number, list and decision in the answer, write down the rule yourself from the task and the documents, before you look at how the worker did it. For every kind of source record that can matter (orders, refunds, receipts, busy slots, letters and so on), say when ANY such record counts for this item, from the record's own fields. Do not start from the worker's selection: when a clause moves or carries over a record from another period, order, page or person, that record counts here too. Then compare with the code or the decision. Report every clause that is not carried out, or that is used for an item it does not cover.
 
-Reply with JSON only: {"clauses":[{"quote":"","effect":"","used":"","status":""}],"items":[{"item":"","mine":"","given":"","verdict":"","check":""}]}
+Part 3, decisions. Decide every item again yourself. For a refused, rejected or unplaced item, check that the quoted condition is really true and that no allowed option was left. For an approved item, check that every condition holds. If items compete for the same resource or the best total is wanted, list all combinations.
+
+Report only problems. "wrong": the quoted text and the logged facts prove the error. "unsure": a clause or fact that can change the result was not checked by the worker, and the case file does not show the answer. Do not report style, wording, optional checks, or points that cannot change the result. If everything holds, return an empty list.
+Reply with JSON only: {"problems":[{"item":"which answer or action","verdict":"wrong|unsure","reason":"clause or source quote against what the worker did","check":"one concrete thing to look up or recompute, with the record selection","mine":"your value or decision, or null"}]}
 """
 
 PLAN_REQUEST = (
@@ -177,7 +175,8 @@ def build_case(instruction: str, documents: dict[str, str], steps, outputs, held
 def parse_findings(content: str) -> list[dict]:
     """Items judged wrong or unsure. Raises on an unusable answer."""
     text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", content.strip())
-    items = json.loads(text)["items"]
+    result = json.loads(text)
+    items = result["problems"] if "problems" in result else result["items"]
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise ValueError("Missing items")
     return [

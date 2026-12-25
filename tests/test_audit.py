@@ -99,6 +99,11 @@ class CaseTest(TestCase):
         for bad in ("no json", "{}", '{"items": [1]}'):
             with self.assertRaises((ValueError, KeyError, TypeError)):
                 parse_findings(bad)
+        self.assertEqual(parse_findings('{"problems": []}'), [])
+        self.assertEqual(
+            parse_findings('{"problems": [{"item": "q4", "verdict": "Unsure", "mine": null}]}'),
+            [{"item": "q4", "verdict": "Unsure", "mine": "None"}],
+        )
 
 
 class AuditorTest(IsolatedAsyncioTestCase):
@@ -116,7 +121,7 @@ class AuditorTest(IsolatedAsyncioTestCase):
         pro, flash = [c.kwargs for c in self.create.await_args_list]
         self.assertEqual(
             (pro["model"], pro["reasoning_effort"], pro["max_tokens"], pro["timeout"]),
-            (AUDIT_MODEL, "medium", 16384, 140),
+            (AUDIT_MODEL, "medium", 16384, 150),
         )
         self.assertEqual((flash["model"], flash["timeout"]), (FALLBACK_MODEL, 45))
         self.assertIn("extra_body", flash)
@@ -128,7 +133,7 @@ class AuditorTest(IsolatedAsyncioTestCase):
         self.assertEqual(auditor.take_records(), [])
 
     async def test_time_limits(self):
-        for left, models in ((219, [FALLBACK_MODEL]), (220, [AUDIT_MODEL]), (99, [])):
+        for left, models in ((189, [FALLBACK_MODEL]), (190, [AUDIT_MODEL]), (99, [])):
             self.create.reset_mock()
             self.create.return_value = answer(verdict())
             result = await self.auditor(left).review("case")

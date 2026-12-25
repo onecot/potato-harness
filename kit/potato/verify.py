@@ -12,10 +12,12 @@ MAX_VERIFY_BLOCKS = 2
 MAX_RULE_CHARS = 8000
 
 
-def remember_rules(rules: dict[str, str], arguments: dict, feedback: object) -> None:
+def remember_rules(
+    rules: dict[str, str], arguments: dict, feedback: object, limit: int = MAX_RULE_CHARS
+) -> None:
     """Keep the text of short PDFs supplied with the task. They usually hold its rules."""
     if "paths" in arguments:
-        _remember_documents(rules, feedback)
+        _remember_documents(rules, feedback, limit)
         return
     path = arguments.get("path", "")
     if not path.startswith("/app/files/") or arguments.get("offset") or not isinstance(feedback, str):
@@ -24,11 +26,11 @@ def remember_rules(rules: dict[str, str], arguments: dict, feedback: object) -> 
     text = result.get("stdout", "")
     if result.get("source") != "pdftotext" or "next_offset" in result or not text.strip():
         return
-    _keep_rule(rules, path, text)
+    _keep_rule(rules, path, text, limit)
 
 
-def _keep_rule(rules: dict[str, str], path: str, text: str) -> None:
-    if path in rules or sum(map(len, rules.values())) + len(text) <= MAX_RULE_CHARS:
+def _keep_rule(rules: dict[str, str], path: str, text: str, limit: int) -> None:
+    if path in rules or sum(map(len, rules.values())) + len(text) <= limit:
         rules[path] = text
 
 
@@ -47,13 +49,13 @@ def rule_documents(result: dict) -> dict[str, str]:
     }
 
 
-def _remember_documents(rules: dict[str, str], feedback: object) -> None:
+def _remember_documents(rules: dict[str, str], feedback: object, limit: int) -> None:
     if not isinstance(feedback, str):
         return
     result = json.loads(feedback)
     if result.get("source") == "read_documents":
         for path, text in rule_documents(result).items():
-            _keep_rule(rules, path, text)
+            _keep_rule(rules, path, text, limit)
 
 
 def rule_review(rules: dict[str, str]) -> str:
