@@ -52,10 +52,13 @@ class ExtendedContextTest(TestCase):
         self.assertEqual(request_messages(messages, 10, extended=True)[-1], messages[-1])
 
     def test_turns_follow_the_remaining_time(self):
-        self.assertEqual(turns_within_time(50, 2, 200), 50)
-        self.assertEqual(turns_within_time(50, 10, 100), 45)
-        self.assertEqual(turns_within_time(50, 10, 300), 8)
-        self.assertEqual(turns_within_time(50, 10, 549), 2)
+        # From the first call on: 60 seconds went into reading, a call takes about 25.
+        self.assertEqual(turns_within_time(60, 0, 60, 60), 19)
+        self.assertEqual(turns_within_time(5, 0, 60, 60), 5)
+        # Then the trial's own pace counts more and more.
+        self.assertEqual(turns_within_time(60, 10, 100), 31)
+        self.assertEqual(turns_within_time(60, 10, 300), 8)
+        self.assertEqual(turns_within_time(60, 10, 549), 2)
 
 
 class ExtendedAgentTest(IsolatedAsyncioTestCase):

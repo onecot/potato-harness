@@ -15,10 +15,10 @@ from urllib.parse import parse_qs, urlsplit
 import test_agent
 from harbor.environments.base import ExecResult
 from potato.agent import SITE_PROMPT, Potato
-from potato.prefetch import site_documents, site_text
+from potato.prefetch import site_documents, site_text, task_ids
 from potato.tools import ToolArgumentsError, parse_call, tool_definitions
 from potato.web import SITE_SETUP
-from potato.web_reader import Page, page_reader, read_site
+from potato.web_reader import Page, _shown, page_reader, read_site
 from test_agent import reply, tool
 from test_documents import PNG, Base
 from test_tools import run_local
@@ -78,6 +78,20 @@ class Handler(BaseHTTPRequestHandler):
                 f'<a href="/file?ten=a{number}.pdf#view=FitH">hóa đơn</a>'
                 f'<a href="/data{number}.xml">xml</a><img src="/shot{number}">'
             )
+        elif path == "/claims" and "id" not in query:
+            rows = "".join(
+                f'<tr><td><a href="/claims?id=C{i:03}">C{i:03}</a><td>NV-{i}'
+                f"<td>{'CD' if i in (7, 31) else 'TC' if i % 5 == 0 else 'DD'}"
+                for i in range(1, 61)
+            )
+            body = (f"<title>Claims - ACME</title>{NAV}<table><tr><th>Số CT<th>Người<th>TT{rows}</table>"
+                    "<h2>Trả hàng</h2><table><tr><th>Số<th>Chứng từ<tr><td>1<td>C042</table>")
+        elif path == "/claims":
+            body = (
+                f"<title>{query['id'][0]} - ACME</title>{NAV}<dl><dt>Chức danh</dt><dd>Nhân viên</dd>"
+                f"<dt>Mã</dt><dd>{query['id'][0]}-x</dd></dl>"
+                "<table><tr><th>Khoản<th>Tiền<tr><td>Phòng<td>800.000</table>"
+            )
         elif path.startswith("/data"):
             kind, body = "application/xml", "<hoadon/>"
         elif path == "/app":
@@ -114,8 +128,10 @@ class SiteTest(TestCase):
         self.session, self.saved = folder / "session", folder / "site.json"
         self.session.write_text(self.cookie, encoding="utf-8")
 
-    def site(self, path):
-        summary = read_site(self.base + path, self.allowed, str(self.session), str(self.saved))
+    def site(self, path, names=()):
+        summary = read_site(
+            self.base + path, self.allowed, str(self.session), str(self.saved), names
+        )
         return summary, json.loads(self.saved.read_text(encoding="utf-8"))
 
     def test_html_lists_record_pages_and_files(self):
@@ -141,14 +157,42 @@ class SiteTest(TestCase):
         self.assertNotIn("secretvalue", text + self.saved.read_text(encoding="utf-8"))
 
     def test_limits_keep_the_rows(self):
-        with patch("potato.web_reader.SITE_ROWS_ONLY", 1):
+        with patch("potato.web_reader.SITE_ROWS_ONLY", 1), patch("potato.web_reader.SITE_OPEN_ROWS", 1):
             summary, site = self.site("/")
         self.assertEqual(summary["lists"][0]["record_pages"], "rows only")
-        self.assertNotIn("_page", site["Tickets"][0])
+        self.assertIn("_page", site["Tickets"][0])  # The sample.
+        self.assertNotIn("_page", site["Tickets"][1])
+
+    def test_rows_worth_seeing_are_in_the_first_message(self):
+        with patch("potato.web_reader.SITE_ROWS_ONLY", 45):
+            summary, site = self.site("/claims", task_ids("Xử lý phiếu C005 (hồ sơ C-9, SP 12)."))
+        entry = summary["lists"][0]
+        self.assertEqual(entry["record_pages"], "rows only")
+        self.assertEqual(entry["values"], {"TT": {"DD": 46, "TC": 12, "CD": 2}})
+        self.assertEqual(entry["record"]["details"]["Chức danh"], "Nhân viên")
+        # The rare state, the row named in the task, the row that a short list names, and the sample.
+        read = [row["Số CT"] for row in site["Claims"] if "_page" in row]
+        self.assertEqual(read, ["C001", "C005", "C007", "C031", "C042"])
+        text = site_text(summary)
+        self.assertIn('### site["Claims"], 4 of 60 rows\nSố CT | Người | TT\n', text)
+        self.assertIn("(the same on all their record pages: Chức danh: Nhân viên; "
+                      "Khoản | Tiền: Phòng | 800.000)", text)
+        self.assertIn("C007 | NV-7 | CD\n  + Mã: C007-x", text)
+        self.assertNotIn("C008", text)
+        self.assertIn('### site["Trả hàng"], 1 of 1 rows\nSố | Chứng từ\n1 | C042', text)
+        self.assertIn("Never guess URLs", text)
+
+    def test_long_rows_are_cut(self):
+        rows = [{"Mã": f"A{i}", "Nội dung": "x" * 300} for i in range(30)]
+        text = _shown(rows, ["Mã", "Nội dung"])
+        self.assertLess(len(text), 5100)
+        self.assertIn("(14 more rows are in `site`)", text)
+        self.assertEqual(_shown(rows[:1], ["Mã", "Nội dung"], 100), "")
 
     def test_javascript_app(self):
         summary, site = self.site("/app")
         row = site["claims"][0]
+        self.assertIn("C1 | hd 1.png\n  + attachment: x.xml; file: x.xml", summary["shown"][0]["text"])
         self.assertEqual(row["_url"], self.base + "/api/claims/C1")
         self.assertEqual(row["_page"]["json"]["attachment"], "x.xml")
         self.assertEqual(
@@ -232,13 +276,16 @@ class SiteDocumentsTest(IsolatedAsyncioTestCase):
                 note = await site_documents(summary, reader, env, ())
             if pages == 2:
                 self.assertIn("1 of 1 read", note)
-                self.assertIn('Sample of site["mails"]', note)
-                self.assertIn("Hóa đơn", note)
+                self.assertIn('[http://a.local/a.pdf | site["mails"]]\nHóa đơn', note)
+                with patch("potato.prefetch.SITE_DOCUMENT_CHARS", 3), patch(
+                    "potato.prefetch.fetch_documents", AsyncMock(return_value=[item])
+                ):
+                    self.assertIn('Sample of site["mails"]', await site_documents(summary, reader, env, ()))
                 self.assertEqual(reader.read.await_args.kwargs["parallel"], 5)
                 self.assertIn("potato-site-texts.json", env.exec.await_args.args[0])
             else:
                 self.assertIn("121 pages", note)
-                self.assertEqual(reader.read.await_count, 1)
+                self.assertEqual(reader.read.await_count, 2)
 
 
 class SiteAgentTest(IsolatedAsyncioTestCase):

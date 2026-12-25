@@ -540,6 +540,68 @@ class RecordsTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.browser.log, [("open", "r0"), ("open", "r1"), ("open", "r0")])
         self.assertEqual(self.browser.page, "start")
 
+    def waiting_list(self) -> None:
+        """A filter shows records that the list itself does not show. The menu leads to the list."""
+        menu = [Item("text", 60, 20, "@Credit list", "start"), Item("text", 300, 20, "@Customers", "start")]
+        self.browser.pages = {
+            "start": FakePage(
+                [*menu, Item("link", 60, 60, "Waiting", "waiting"), *[
+                    Item("link", 60, 100 + 40 * i, f"PC-{i}00", "other") for i in range(3)
+                ]]
+            ),
+            "waiting": FakePage(
+                [*menu, Item("text", 60, 60, "2 orders wait"), Item("link", 60, 200, "PC-770", "r7"),
+                 Item("link", 60, 240, "PC-780", "r8")]
+            ),
+            "other": FakePage([*menu, Item("text", 60, 100, "A voucher of last year")]),
+            **{
+                name: FakePage(
+                    [*menu, Item("text", 60, 60, "< Credit list", "start"),
+                     Item("text", 60, 100, f"Order of the {text} department"),
+                     Item("button", 60, 300, "Approve", "saved")]
+                )
+                for name, text in (("r7", "sales"), ("r8", "finance"))
+            },
+            "saved": FakePage([*menu, Item("text", 60, 160, "The order was approved")]),
+        }
+
+    async def test_a_filtered_list_is_opened_again_for_its_next_record(self):
+        self.waiting_list()
+        await self.act({"action": "click", "label": "Waiting"}, {"action": "click", "label": "PC-770"})
+        await self.act({"action": "click", "label": "Credit list"}, {"action": "click", "label": "Waiting"},
+                       {"action": "click", "label": "PC-780"})
+        self.browser.log.clear()
+        reply = await self.act(
+            {"action": "click", "label": "Approve"},
+            {"action": "click", "label": "\u2190 Credit list"},  # One in the menu, one with an arrow.
+            {"action": "click", "label": "PC-770"},
+        )
+        self.assertIn("opened the list with this text first, then", reply.note)
+        self.assertEqual([page for _, page in self.browser.log], ["saved", "start", "waiting", "r7"])
+
+    async def test_a_button_is_never_pressed_on_the_way(self):
+        self.waiting_list()
+        await self.act({"action": "click", "label": "Waiting"}, {"action": "click", "label": "PC-770"},
+                       {"action": "click", "label": "Approve"}, {"action": "click", "label": "Credit list"})
+        self.browser.log.clear()
+        reply = await self.act({"action": "click", "label": "Approve"})
+        self.assertIn('No text "Approve" on this page', reply.note)
+        self.assertEqual(self.browser.log, [])
+
+    async def test_texts_that_are_nowhere_do_not_cost_much_time(self):
+        await self.act({"action": "click", "label": "PC-000"})
+        before = self.browser.programs
+        reply = await self.desktop.run("read_records", {"records": ["Bills"]}, self.env, 60)
+        one = self.browser.programs - before
+        reply = await self.desktop.run(
+            "read_records", {"records": ["Bills", "Bills", "Payments", "Contracts", "Notes"]}, self.env, 60
+        )
+        self.assertLess(self.browser.programs - before - one, 5 * one)
+        self.assertEqual(reply.note.count("name the record in records and this text in links"), 5)
+
+    def test_a_link_is_opened_once(self):
+        self.assertEqual(Desktop._link_texts(["Bills", "Payments", " Bills"]), ["Bills", "Payments"])
+
     async def test_nothing_happens_when_the_list_does_not_have_the_text_or_it_is_a_button(self):
         await self.act({"action": "click", "label": "PC-000"})
         for text in ("PC-999", "Filter"):

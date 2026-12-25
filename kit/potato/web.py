@@ -374,9 +374,12 @@ async def read_site(
     allowed: tuple[tuple[str, str, int], ...],
     environment: BaseEnvironment,
     timeout_sec: int = 30,
+    names: list[str] = (),
 ) -> dict | None:
     """Read the whole site into the container; a summary, or None when unavailable."""
-    command = shlex.join(["python3", "-I", "-c", SCRIPT, "--site", url, json.dumps(allowed)])
+    command = shlex.join(
+        ["python3", "-I", "-c", SCRIPT, "--site", url, json.dumps(allowed), json.dumps(list(names))]
+    )
     try:
         result = await environment.exec(command, timeout_sec=timeout_sec)
         data = json.loads(result.stdout or "")

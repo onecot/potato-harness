@@ -417,10 +417,26 @@ def none_outside(screen: np.ndarray, lines: int) -> bool:
     return 0 < np.count_nonzero(np.count_nonzero(ticks, axis=1) >= 5) <= lines
 
 
-def stands_alone(screen: np.ndarray, box: Box) -> bool:
-    """No letters right before or after the match, so the search text is the whole label."""
+def _icon_before(screen: np.ndarray, box: Box, reach: int) -> int:
+    """Width of the one symbol before the text, such as an arrow or the picture of a menu item. Else 0."""
+    x, y, _, h = box
+    columns = ink(screen[y : y + h, max(0, x - 3 * h) : max(0, x - 1)]).any(axis=0)[::-1]
+    dark = np.flatnonzero(columns)
+    if not len(dark) or dark[0] > reach:
+        return 0
+    gaps = np.flatnonzero(np.diff(dark) >= reach)
+    last = dark[gaps[0]] if len(gaps) else dark[-1]
+    return int(last) + 1 if last - dark[0] <= 1.3 * h and last + reach < len(columns) else 0
+
+
+def stands_alone(screen: np.ndarray, box: Box, icon: bool = False) -> bool:
+    """No letters right before or after the match, so the search text is the whole label.
+
+    icon: one symbol before the text does not count."""
     x, y, w, h = box
     reach = max(7, round(0.5 * h))
+    if icon and (wide := _icon_before(screen, box, reach)):
+        x, w = x - wide - 1, w + wide + 1
     for side in (screen[y : y + h, max(0, x - reach) : max(0, x - 1)], screen[y : y + h, x + w + 1 : x + w + reach]):
         if side.size:
             letters = ink(side)
@@ -465,6 +481,7 @@ class Page:
     clicked: list = field(default_factory=list)  # Targets that keep a selection or focus frame.
     complete: bool = True
     parent: "Page | None" = None  # The page before this one in the browser's history.
+    way: tuple | None = None  # The link that opened it: targets.Target and its picture.
     address: np.ndarray | None = None  # The browser's address bar.
     names_files: bool = False  # Names a PDF file in plain text, such as the attachment of a record.
     fits: bool = False  # The whole page was visible at once when it was read.

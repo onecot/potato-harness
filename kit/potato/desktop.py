@@ -40,6 +40,8 @@ FIELDS = ("action", "mark", "label", "value", "option", "key", "direction", "amo
 # What a step without an action means, by the first of these fields that it has.
 IMPLIED = {"value": "fill", "option": "choose", "key": "key", "direction": "scroll", "label": "click", "mark": "click"}
 NO_MATCH = {"type": "type", "text": "\u00a4\u00a4"}  # Clears the matches of the browser's search.
+ARROWS = "\u2190\u2192\u2039\u203a\u00ab\u00bb\u27f5\u25c0\u25c2<> "
+RECORD_ID = re.compile(r"(?=\D*\d)[A-Z][\w./-]*")
 UNCHANGED = "the screen did not change."
 CHANGED = "the page changed in one place."
 DIALOG = (
@@ -200,6 +202,8 @@ class Desktop:
         self.plus: np.ndarray | None = None  # The "new tab" sign, which tells the number of tabs.
         self.tabs = 1
         self.sent: list[tuple[np.ndarray, Target]] = []  # Buttons that led to another page.
+        self.ways: dict[str, tuple[Target, np.ndarray]] = {}  # Record ID -> the link to a list that has it.
+        self.missing: set[str] = set()  # Texts that this call did not find on the pages before.
         self.restored: Page | None = None  # The page that browser Back showed.
         self.dialog: screens.Box | None = None  # A message box of the browser.
         self.panels: dict[tuple, tuple[int, int, int, int]] = {}  # Moving part of Tk documents.
@@ -778,7 +782,8 @@ class Desktop:
             if short:
                 return page, [short]
             await self._send([self._key_op("Enter"), ["shot", 0.3, 0.6]])
-        page, found = await self._matches(page, label)
+        # A symbol before several words is a picture. Before a number it may be a digit.
+        page, found = await self._matches(page, label, icon=" " in text and not re.search(r"\d", text))
         if skip and page:
             found = [(score, match) for score, match in found if not self._on_both(page, skip, match)]
         if not found:
@@ -877,7 +882,9 @@ class Desktop:
         if screens.highlights(self.screen)[0] is None:
             await self._send([["shot", 0.6, 1.0]])
 
-    async def _matches(self, page: Page | None, label: bool) -> tuple[Page | None, list[tuple[int, Target]]]:
+    async def _matches(
+        self, page: Page | None, label: bool, icon: bool = False
+    ) -> tuple[Page | None, list[tuple[int, Target]]]:
         """Walk through the matches of the open search.
 
         Points: 2 if the match is on a link or button, 1 if it is the whole text there.
@@ -903,7 +910,7 @@ class Desktop:
                     clickable = page and any(
                         t.contains(x, y) for t in (*page.links, *page.targets.values()) if t.kind in ("link", "button")
                     )
-                    found.append((2 * bool(clickable) + screens.stands_alone(image, box), match))
+                    found.append((2 * bool(clickable) + screens.stands_alone(image, box, icon), match))
                 if not label and any(score == 3 for score, _ in found):
                     return page, found
                 if label and page and any(self._field_beside(page, match) for _, match in found):
@@ -1202,10 +1209,39 @@ class Desktop:
             note += " The page is longer than shown: scroll down for the rest."
         return note
 
+    async def _follow_the_way(self, text: str) -> tuple[Page, list[Target]] | None:
+        """Click the link that led to this record before, such as a filter of the list that is open now."""
+        page, (link, look) = self.page, self.ways.get(text, (None, None))
+        if page is None or link is None or self.tabs > 1:
+            return None
+        now = page.picture[link.y : link.y + link.h, link.x : link.x + link.w]
+        if now.shape != look.shape or screens.similar(look, now) < 0.8:
+            return None
+        x, y = await self._show(page, link)
+        page.clicked = [*page.clicked[-3:], link]
+        await self._send([self._click_op(x, y), ["shot", 0.25, 3.0]])
+        await self._settled(follow=True)
+        if self.page is page or self.dialog:
+            return None
+        self.page.way = link, look
+        try:
+            found, places = await self._find(text)
+        except StepError:
+            return None
+        if found and not self._on_a_button(found, places[0]):
+            return found, places
+        await self._close_search()
+        return None
+
+    @staticmethod
+    def _on_a_button(page: Page, place: Target) -> bool:
+        return any(t.kind == "button" and t.contains(*place.center) for t in page.targets.values())
+
     async def _find_on_the_list(self, text: str, problem: NotFound) -> tuple[Page, list[Target]]:
         """Go back to the list from which the open record came, and look for the text there."""
         page, place, steps, gone = self.page, self.page and self.page.parent, 1, 0
-        if self.tabs > 1:
+        # A walk takes seconds. Several texts that are not there are rather links inside the records.
+        if self.tabs > 1 or text in self.missing or len(self.missing) >= 2:
             raise problem
         while place:
             if len(place.links) == len(page.links) and place.parent:
@@ -1217,7 +1253,7 @@ class Desktop:
                 break
             try:
                 found, places = await self._find(text)
-                if found and not any(t.kind == "button" and t.contains(*places[0].center) for t in found.targets.values()):
+                if found and not self._on_a_button(found, places[0]):
                     return found, places
                 await self._close_search()
             except StepError:
@@ -1226,6 +1262,7 @@ class Desktop:
             await self._send([["act", {"type": "key", "keys": ["alt", "Right"]}], ["shot", 0.3, 2.5]])
             await self._see_message()
         if gone:
+            self.missing.add(text)
             await self._new_page()
             if self.page is not page:  # Its numbers are not those of the pictures any more.
                 problem.pictures = self._with_links() or self._pictures(self.page, "Current page")
@@ -1294,7 +1331,7 @@ class Desktop:
         links = [links] if isinstance(links, str) else links or []
         if not isinstance(links, list) or any(not isinstance(text, str) or not text.strip() for text in links):
             raise StepError("links must be a list of link texts. Nothing was done.")
-        return links
+        return list(dict.fromkeys(text.strip() for text in links))
 
     async def _open_links(
         self, texts: list[str], title: str, room: int, start: Page
@@ -1337,6 +1374,7 @@ class Desktop:
                 self._see_window()
         started = monotonic()
         start, opened = self.page, self.opened
+        self.missing.clear()
         problem = []
         shown = None  # The page whose full pictures are the last ones.
         for index, step in enumerate(steps, 1):
@@ -1354,6 +1392,8 @@ class Desktop:
                 if index == 1 and not pictures and (len(steps) == 1 or not reading):
                     raise
                 rest = f" Steps {index + 1}-{len(steps)} were not done." if index < len(steps) and not reading else ""
+                if reading and isinstance(exc, NotFound):
+                    rest = " If it is a link inside a record, name the record in records and this text in links."
                 notes.append(f"{index}. {name}: NOT DONE. {exc}{rest}")
                 if isinstance(exc, Unsure):
                     return Reply("\n".join(notes), pictures, document)
@@ -1551,6 +1591,8 @@ class Desktop:
             others, searching = [], False
         else:
             searching = True
+            if action == "click":  # The search does not find an arrow that is drawn beside the words.
+                step = {**step, "label": step["label"].lstrip(ARROWS) or step["label"]}
             try:
                 page, (target, *others) = await self._find(
                     step["label"], label=action in ("fill", "choose"), skip=inside
@@ -1560,8 +1602,14 @@ class Desktop:
                     raise StepError("There is no such link on this page.") from None
                 if action != "click":
                     raise
-                page, (target, *others) = await self._find_on_the_list(step["label"], problem)
-                went_back = "went back to the list first, then "
+                place = await self._follow_the_way(step["label"])
+                went_back = "opened the list with this text first, then "
+                if place is None:
+                    place = await self._find_on_the_list(step["label"], problem)
+                    went_back = "went back to the list first, then "
+                page, (target, *others) = place
+            if page is not None and page.way and not inside and RECORD_ID.fullmatch(step["label"]):
+                self.ways[step["label"]] = page.way
         if action in ("fill", "choose") or target.kind == "select":
             if not searching:
                 self._check_kind(step, target)
@@ -1604,6 +1652,9 @@ class Desktop:
             await self._send([*ops, self._click_op(x, y), ["shot", 0.25, 3.0]])
             result = await self._settled(follow=reading)
             if result[0] != UNCHANGED:
+                if page is not None and self.page is not page and not button:
+                    look = page.picture[place.y : place.y + place.h, place.x : place.x + place.w]
+                    self.page.way = place, look.copy()
                 break
             searching = False
         if button and (self.page is not page or button not in page.targets.values()):

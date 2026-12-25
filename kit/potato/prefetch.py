@@ -31,6 +31,16 @@ SITE_DATA = (
     "Site data, already in the run_python variable `site` ({list name: [record, ...]}). "
     "One entry per list, with one sample row and its record page:"
 )
+SITE_ROWS = (
+    "Rows of `site`: short lists whole; of long lists the rows that the task names, that belong to "
+    "them or that are in a rare state. Lines with + come from the record page. The scope is still "
+    "yours to decide: check the other rows of `site` in code."
+)
+SITE_WHOLE = (
+    "The whole site was read: it has no other lists. What the task calls by another name, such as a "
+    "personnel file or a customer record, is in the details of these record pages. Never guess URLs."
+)
+SITE_DOCUMENT_CHARS = 14_000  # Site documents up to this size together are shown whole.
 SITE_MAP = "Site pages (each with one sample record):"
 READ_ALL = "Read all records you need with web_pages(urls) in run_python."
 HEADER = "Inputs read by the harness before your first call. Do not read them again"
@@ -161,13 +171,23 @@ def _only_navigation(result: dict) -> bool:
     )
 
 
+def task_ids(instruction: str) -> list[str]:
+    """IDs in the task text, such as DH-10720 or SP595954."""
+    found = re.findall(r"(?<![\w/-])(?=[A-Z0-9-]*\d)[A-Z][A-Z0-9-]{2,}(?![\w/-])", instruction)
+    return list(dict.fromkeys(found))[:40]
+
+
 def site_text(summary: dict) -> str:
-    """One entry per list of `site`, and how to use it."""
+    """One entry per list of `site`, the rows worth seeing, and how to use it."""
     pages = {
         "all": 'row["_page"] is there for every row',
-        "rows only": "rows only: read the rows you select with web_pages",
+        "rows only": (
+            '"_page" in row only for the first row and the rows shown below; read the others that '
+            "you select with web_pages"
+        ),
         "none": "rows have no record page",
     }
+    whole = {item["name"] for item in summary.get("shown", ()) if item["rows"] == item["count"]}
     sections = []
     for item in summary["lists"]:
         section = {
@@ -178,6 +198,10 @@ def site_text(summary: dict) -> str:
             "sample": item["sample"],
             "pages": pages[item["record_pages"]],
         }
+        if "values" in item:
+            section["values"] = item["values"]
+        if item["name"] in whole:
+            del section["sample"]
         if "record" in item:
             section["record"] = item["record"]
         if item["documents"]:
@@ -200,6 +224,13 @@ def site_text(summary: dict) -> str:
     if dropped := [item["name"] for item in summary["lists"][len(kept):]]:
         lines.append(f"Also in site: {_dump(dropped)}")
     lines += [f"Not read: {problem}" for problem in summary.get("problems", [])]
+    if summary.get("shown"):
+        lines.append(SITE_ROWS)
+    for item in summary.get("shown", ()):
+        lines.append(f"### site[{_dump(item['name'])}], {item['rows']} of {item['count']} rows")
+        lines.append(item["text"])
+    if summary.get("complete"):
+        lines.append(SITE_WHOLE)
     lines += [
         f"site[{name}] is a list of dicts: row[{column}], {record}{files}.",
         "These lists and record pages were read before your first call: do not fetch them again, "
@@ -241,6 +272,10 @@ async def site_documents(summary: dict, reader, environment, origins) -> str:
     ]
     if result["errors"] or len(read) < len(wanted) or summary["left_out"]:
         lines.append(f"Where text is empty: {missing}")
+    if sum(len(item["text"]) for item in read) <= SITE_DOCUMENT_CHARS:
+        for item in read:
+            lines.append(f"[{item['path']} | site[{_dump(owners.get(item['path']))}]]\n{item['text']}")
+        return "\n".join(lines)
     samples = {}
     for item in read:
         samples.setdefault(owners.get(item["path"]), item)
@@ -250,7 +285,7 @@ async def site_documents(summary: dict, reader, environment, origins) -> str:
 
 
 async def _entry_page(
-    url, origins, environment, web_post: bool = True, links=None, site: list | None = None
+    url, origins, environment, web_post: bool = True, links=None, site: list | None = None, names=()
 ) -> str:
     result = await web_get(
         url, origins, environment, 30, web_batch=False, web_python=True, web_post=web_post
@@ -267,7 +302,7 @@ async def _entry_page(
         except (RuntimeError, TimeoutError, ValueError):
             pass  # The shorter link list from web_get remains.
     if site is not None and result.get("kind") == "html":
-        if summary := await read_site(url, origins, environment):
+        if summary := await read_site(url, origins, environment, names=names):
             site.append(summary)
             if links is not None:
                 links += summary.get("links", [])
@@ -413,7 +448,7 @@ async def read_inputs(
                 f"Entry page {url}",
                 _entry_page(
                     url, origins, environment, web_post, links,
-                    site if site_data and not number else None,
+                    site if site_data and not number else None, task_ids(instruction),
                 ),
             )
         )

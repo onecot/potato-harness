@@ -164,4 +164,4 @@ class OutputTest(IsolatedAsyncioTestCase):
         self.assertIn("by call 12", output_note(files, 5, 15))
         self.assertIn("next call", output_note(files, 10, 10))
         self.assertIn("FINAL ACTION", output_note(files, 19, 1))
-        self.assertIn("Check their saved contents", output_note([], 13, 7))
+        self.assertIn("finish now. Otherwise check them once", output_note([], 13, 7))

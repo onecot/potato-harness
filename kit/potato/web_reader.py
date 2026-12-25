@@ -103,6 +103,11 @@ SITE_RECORDS = 600  # Record pages in total.
 SITE_ROWS_ONLY = 300  # Longer lists keep their rows only.
 SITE_WORKERS = 4
 SITE_FILES = 60  # Documents downloaded for reading.
+SITE_VALUES = 8  # A column with at most so many different values is a state or a type.
+SITE_OPEN_ROWS = 40  # Rows of a long list that are probably the work; also the size of a short list.
+SITE_SHOWN = 10_000  # Characters of rows in the first message, and for one list.
+SITE_SHOWN_LIST = 5000
+SITE_CELL = 600
 SITE_FILE = re.compile(r"\.(?:pdf|png|jpe?g|docx|xlsx|xml|csv|txt)$", re.IGNORECASE)
 SITE_TEXT_FILE = re.compile(r"\.(?:xml|csv|txt|json)$", re.IGNORECASE)
 FILE_ROUTE = re.compile(r"attach|file|scan|document|download|dinh-kem|tep|chung-tu", re.IGNORECASE)
@@ -529,7 +534,11 @@ def _request(
                     continue
                 if check_status and not 200 <= response.status < 300:
                     raise WebReadError(
-                        f"HTTP {response.status}. Check the URL and the session."
+                        f"HTTP {response.status}. "
+                        + (
+                            "There is no such page: do not guess URLs, use the links that pages show."
+                            if response.status == 404 else "Check the URL and the session."
+                        )
                     )
                 data = response.read(max_bytes + 1)
                 if len(data) > max_bytes:
@@ -1800,11 +1809,94 @@ def _unique(name: str, taken) -> str:
     return result
 
 
+def _cell(value) -> str:
+    return "" if value is None else re.sub(r"\s+", " ", str(value)).strip()
+
+
+def _states(rows: list[dict], columns: list[str]) -> dict[str, dict[str, int]]:
+    """Columns with few different values, such as states and types: {column: {value: rows}}."""
+    found = {}
+    for column in columns:
+        counts: dict[str, int] = {}
+        for row in rows:
+            value = _cell(row.get(column))
+            counts[value] = counts.get(value, 0) + 1
+            if len(counts) > SITE_VALUES or len(value) > 40:
+                break
+        else:
+            if 1 < len(counts) and len(rows) >= 2 * len(counts):
+                found[column] = dict(sorted(counts.items(), key=lambda item: -item[1]))
+    return found
+
+
+def _open_rows(rows: list[dict], states: dict, ids: set[str]) -> list[dict]:
+    """Rows that the task names or that are in a rare state: usually the ones to work on."""
+    chosen = {i for i, row in enumerate(rows) if any(_cell(v) in ids for v in row.values())}
+    rare = sorted(
+        (count, column, value)
+        for column, counts in states.items()
+        for value, count in counts.items()
+        if value and count * 20 <= len(rows)
+    )
+    for _, column, value in rare:
+        more = {i for i, row in enumerate(rows) if _cell(row.get(column)) == value}
+        if len(chosen | more) <= SITE_OPEN_ROWS:
+            chosen |= more
+    return [rows[i] for i in sorted(chosen)][:SITE_OPEN_ROWS]
+
+
+def _facts(row: dict, columns: list[str]) -> list[tuple[str, str]]:
+    """What the row's cells do not show: other fields, its record page and its files."""
+    page = row.get("_page") or {}
+    record = page.get("json")
+    fields = {k: v for k, v in row.items() if k not in columns and not k.startswith("_")}
+    if isinstance(record, dict):
+        fields |= record
+    found = [
+        (k, (_dump(v) if isinstance(v, (dict, list)) else _cell(v))[:SITE_CELL])
+        for k, v in fields.items()
+        if v not in (None, "", [], {}) and not (k in columns and _cell(v) == _cell(row.get(k)))
+    ]
+    if record is None:
+        found += [(k, _cell(v)[:SITE_CELL]) for k, v in page.get("details", {}).items() if v]
+        for table in page.get("tables", [])[:3]:
+            lines = " / ".join(" | ".join(map(_cell, cells)) for cells in table["rows"])
+            found.append((" | ".join(map(_cell, table["headers"])), lines[:SITE_CELL]))
+        if page.get("ok") and not page.get("details") and not page.get("tables"):
+            found.append(("text", _cell(page.get("text"))[:SITE_CELL]))
+    return found + [("file", file["name"]) for file in row.get("_files", [])]
+
+
+def _shown(rows: list[dict], columns: list[str], limit: int = SITE_SHOWN_LIST) -> str:
+    """Rows as text: one line each, and a line with what only the record page has."""
+    facts = [_facts(row, columns) for row in rows]
+    same = set(facts[0]).intersection(*facts[1:]) if len(rows) > 1 else set()
+    lines = [" | ".join(columns)]
+    if same:
+        lines.append(
+            "(the same on all their record pages: "
+            + "; ".join(f"{k}: {v}" for k, v in facts[0] if (k, v) in same) + ")"
+        )
+    used = sum(map(len, lines))
+    for number, (row, extra) in enumerate(zip(rows, facts)):
+        cells = [_cell(row.get(column))[:SITE_CELL] for column in columns]
+        text = " | ".join(cells)
+        more = "; ".join(f"{k}: {v}" for k, v in extra if (k, v) not in same and v not in cells)
+        text += f"\n  + {more}" if more else ""
+        if used + len(text) > limit:
+            lines.append(f"({len(rows) - number} more rows are in `site`)")
+            return "\n".join(lines) if number else ""
+        used += len(text) + 1
+        lines.append(text)
+    return "\n".join(lines)
+
+
 def read_site(
     url: str,
     allowed: set[tuple[str, str, int]],
     session_path: str = SESSION_PATH,
     path: str = SITE_PATH,
+    ids: list[str] = (),  # Those in the task text.
 ) -> dict:
     """Read every list, record page and small text file; save them and return a summary."""
     deadline = monotonic() + SITE_SECONDS
@@ -1901,6 +1993,28 @@ def read_site(
         item["name"] = _unique(item["name"], taken)
         taken.append(item["name"])
 
+    # Rows to show: short lists whole; of long lists the probable work and the records it names.
+    for item in lists:
+        item["states"] = _states(item["rows"], item["columns"])
+        item["show"] = (
+            item["rows"] if len(item["rows"]) <= SITE_OPEN_ROWS
+            else _open_rows(item["rows"], item["states"], set(ids))
+        )
+    named = {
+        _cell(value) for item in lists for row in item["show"]
+        for key, value in row.items() if key != "_url" and isinstance(value, str)
+    }
+    for item in lists:
+        if len(item["rows"]) > SITE_OPEN_ROWS and item["columns"]:
+            key = item["columns"][0]
+            linked = [
+                row for row in item["rows"]
+                if row not in item["show"] and _cell(row.get(key)) in named
+                and re.search(r"\d", _cell(row.get(key)))
+            ]
+            if len(item["show"]) + len(linked) <= SITE_OPEN_ROWS:
+                item["show"] = item["show"] + linked
+
     # Record pages, small lists first.
     wanted: list[str] = []
     for item in sorted(lists, key=lambda item: len(item["rows"])):
@@ -1909,13 +2023,16 @@ def read_site(
         item["pages"] = len(item["rows"]) <= SITE_ROWS_ONLY and len(wanted) + len(fresh) <= SITE_RECORDS
         if item["pages"]:
             wanted += fresh
+        else:  # The shown rows, and the first one as a sample.
+            few = [row["_url"] for row in [*item["show"], *item["rows"][:1]] if row.get("_url")]
+            wanted += [u for u in dict.fromkeys(few) if u not in wanted]
     with ThreadPoolExecutor(SITE_WORKERS) as pool:
         pages = dict(zip(wanted, pool.map(lambda u: read([u], None, deadline)[0], wanted)))
         documents: dict[str, str] = {}
         owners: dict[str, str] = {}  # Document -> the first list that has it.
         for item in lists:
             for row in item["rows"]:
-                if item["pages"] and row.get("_url"):
+                if row.get("_url") in pages:
                     row["_page"] = dict(pages[row["_url"]])
                 row["_files"] = _record_files(row, navigation, templates, base)
                 if "_page" in row:
@@ -1959,6 +2076,8 @@ def read_site(
             "failed": sum(not r["_page"]["ok"] for r in rows if "_page" in r),
             "documents": len({f["url"] for r in rows for f in r["_files"]}),
         }
+        if item["states"]:
+            entry["values"] = dict(list(item["states"].items())[:6])
         if item["incomplete"]:
             entry["incomplete"] = item["incomplete"][:200]
         if text := next((f["text"] for r in rows for f in r["_files"] if f["text"]), ""):
@@ -1978,10 +2097,22 @@ def read_site(
                 "forms": _short_forms(page["forms"]),
             }
         summary.append(entry)
+    shown, room = {}, SITE_SHOWN  # The shortest first, so that most lists fit.
+    texts_of = {item["name"]: _shown(item["show"], item["columns"]) for item in lists if item["show"]}
+    for name, text in sorted(texts_of.items(), key=lambda pair: len(pair[1])):
+        if text and len(text) <= room:
+            shown[name] = text
+            room -= len(text)
     pending = [[u, name, owners[u]] for u, name in documents.items() if u not in texts]
     result = {
         "app": bool(app),
         "lists": summary,
+        "shown": [
+            {"name": item["name"], "rows": len(item["show"]), "count": len(item["rows"]),
+             "text": shown[item["name"]]}
+            for item in lists if item["name"] in shown
+        ],
+        "complete": not problems and len(targets) <= SITE_SECTIONS + 1,
         "documents": pending[:SITE_FILES],
         "left_out": max(0, len(pending) - SITE_FILES),
         "links": [
@@ -2673,7 +2804,7 @@ def main():
             result = map_site(sys.argv[2], allowed, cookie) if cookie else {"sections": []}
         elif sys.argv[1] == "--site":
             allowed = {tuple(item) for item in json.loads(sys.argv[3])}
-            result = read_site(sys.argv[2], allowed)
+            result = read_site(sys.argv[2], allowed, ids=json.loads(sys.argv[4]))
         elif sys.argv[1] == "--fetch":
             allowed = {tuple(item) for item in json.loads(sys.argv[3])}
             cookie = Path(SESSION_PATH).read_text(encoding="utf-8").strip()

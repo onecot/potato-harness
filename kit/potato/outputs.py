@@ -357,8 +357,8 @@ def output_note(missing: list[str] | None, used: int, left: int) -> str:
         return ""
     if not missing:
         return (
-            "Output files exist and are nonempty. Check their saved contents against the inputs "
-            "and rules. Fix errors, avoid repeating completed actions, then finish."
+            "Output files exist and are nonempty. If their saved contents were already checked against "
+            "the inputs and rules, finish now. Otherwise check them once, fix errors, then finish."
         )
     total = used + left
     if used < total // 4 and left > 4:
