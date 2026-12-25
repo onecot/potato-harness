@@ -136,7 +136,8 @@ In run_python, web_pages(urls) is already defined for the task site. It GETs up 
 session cookie and returns one dict per URL: url, title, text, tables ([{headers, rows}]), forms, links;
 attachments have file_path, and text for XML or CSV; failures have error. When a task needs many
 records, select them in code from the list page, build their URLs in code and process them in the same
-call. Never type lists of IDs by hand. Keep the pages in a variable. Use web_submit for changes.
+call. Never type lists of IDs by hand. Keep the pages in a variable. A JSON answer is in page["json"].
+web_code("text") shows the script of a page built by JavaScript. Use web_submit for changes.
 """
 
 WEB_POST_PROMPT = """
@@ -145,7 +146,7 @@ http_status, title, text, needs_confirmation and confirm. Make the first change 
 its confirmation and result pages. Then do the remaining changes in one loop with web_post: if
 r["needs_confirmation"], check r["text"], then send web_post(**r["confirm"]). Print each record's ID and
 final status, then read the changed records back with web_pages. An identical request is never sent
-twice, so a corrected loop can run again safely.
+twice, so a corrected loop can run again safely. For a JSON API, use web_post(url, fields, json=True).
 """
 
 # With read_documents on, these sentences replace the ones about reading one file at a time.
@@ -1062,7 +1063,10 @@ class Potato(BaseAgent):
                                 for post in posts:
                                     track_confirmations(
                                         unconfirmed,
-                                        {"url": post["url"], "fields": post["fields"], "method": "POST"},
+                                        {
+                                            "url": post["url"], "fields": post["fields"],
+                                            "method": "POST", "json": post.get("json"),
+                                        },
                                         post["result"],
                                     )
                                 if posts:

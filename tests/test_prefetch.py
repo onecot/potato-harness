@@ -13,6 +13,7 @@ import test_agent
 from harbor.environments.base import ExecResult
 from potato.agent import SYSTEM_PROMPT, Potato
 from potato.context import RECENT_PAIRS, request_messages
+from potato.documents import INLINE_CHARS
 from potato.prefetch import document_text, documents_to_read, file_list, read_inputs
 from test_agent import facts_reply, reply, tool
 from test_documents import PNG, Base
@@ -92,7 +93,7 @@ class XlsxTest(Base):
         self.assertIn("columns after CV left out", text)
         shown = result["files"][0]["text"]
         self.assertTrue(result["files"][0]["shortened"])
-        self.assertLessEqual(len(shown), 14000)
+        self.assertLessEqual(len(shown), INLINE_CHARS)
         self.assertIn("[...]", shown)
         self.assertTrue(shown.startswith("[Sheet"))
         self.assertTrue(shown.rstrip().endswith("left out]"))
