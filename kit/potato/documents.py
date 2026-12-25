@@ -5,6 +5,7 @@ import base64
 import json
 import re
 import shlex
+from difflib import SequenceMatcher
 from time import monotonic as _monotonic
 from time import time
 
@@ -32,6 +33,9 @@ PICTURE_LIMIT = 40  # Seconds for a document that is only on the screen.
 MAX_SPLITS = 3
 MAX_RATE_WAITS = 2
 CHUNK_CHARS = 60_000  # One exec argument is limited to about 128 KB.
+DOUBLE_PAGES = 10  # Up to this many pages are read by a second model too: one more request.
+DOUBLE_PATIENCE = 12  # Seconds to wait for the second reading when the first one is there.
+MAX_DIFFERENCES = 15
 
 TRANSCRIBE_PROMPT = """Transcribe every page image exactly for a text-only reader. Return plain text only, no commentary.
 Start each page with a line "=== <label> ===" using the label given before the image.
@@ -562,6 +566,30 @@ def parse_pages(content: str, labels: list[str]) -> dict[str, str]:
     return found
 
 
+_LABELS = re.compile(r"\[(?:stamp|(?:no )?signature under|signature|handwriting|handwritten)\b:?", re.I)
+
+
+def reading_differences(first: str, second: str) -> list[str]:
+    """Places where two readings of a page have other words, each with the words before it."""
+
+    def split(text: str) -> tuple[list[str], list[str]]:
+        words = [word for word in re.split(r"[\s|\[\]]+", _LABELS.sub(" ", text)) if re.search(r"\w", word)]
+        return words, [re.sub(r"\W", "", word).casefold() for word in words]
+
+    (words, bare), (others, other_bare) = split(first), split(second)
+    whole, other_whole = f" {' '.join(bare)} ", f" {' '.join(other_bare)} "
+    found = []
+    for _, a, b, c, d in SequenceMatcher(None, bare, other_bare, autojunk=False).get_opcodes():
+        if bare[a:b] == other_bare[c:d]:
+            continue
+        # The same words at another place, such as a heading read before or after its table.
+        if a == b and f" {' '.join(other_bare[c:d])} " in whole or c == d and f" {' '.join(bare[a:b])} " in other_whole:
+            continue
+        one, two = " ".join(words[a:b]) or "nothing", " ".join(others[c:d]) or "nothing"
+        found.append(" ".join([*words[max(0, a - 3) : a], f"[{one}] or [{two}]"]))
+    return found
+
+
 def page_groups(pages: list[dict]) -> list[list[dict]]:
     """Consecutive pages under the per-request count and size limits."""
     groups, size = [], 0
@@ -590,8 +618,10 @@ async def _run_json(environment: BaseEnvironment, command: str, timeout: float):
 class DocumentReader:
     """One per trial. Keeps transcriptions so a repeated read costs no model calls."""
 
-    def __init__(self, client, deadline: float, *, clock=_monotonic):
+    def __init__(self, client, deadline: float, *, double: bool = False, clock=_monotonic):
         self.client = client
+        self.double = double  # A second model reads the pages of small sets too.
+        self.other: dict[tuple, str] = {}  # Its readings.
         self.deadline = deadline
         self.clock = clock
         self.cache: dict[tuple, str] = {}
@@ -682,9 +712,13 @@ class DocumentReader:
                     texts.setdefault(str(index), {})[str(page["page"])] = self.cache[page["key"]]
                 else:
                     pending.append(page)
+        double = self.double and not aliases and len(pending) <= DOUBLE_PAGES
         await self._transcribe_all(
-            pending, environment, end - ASSEMBLE_RESERVE, texts, failures, parallel
+            pending, environment, end - ASSEMBLE_RESERVE, texts, failures, parallel, double
         )
+        for entry in manifest["files"]:
+            if note := self._doubts(entry):
+                entry["note"] = " ".join(filter(None, [entry.get("note"), note]))
         result = await self._assemble(
             manifest, texts, pending, failures, environment, end, inline_chars, first, aliases
         )
@@ -709,8 +743,39 @@ class DocumentReader:
         texts = [self.cache.get(page["key"], "") for page in pages]
         return "\n".join(texts).strip() if all(texts) else ""
 
+    def _doubts(self, entry: dict) -> str:
+        """Where the second reading of a file differs from the first one."""
+        found = []
+        for image in entry["images"]:
+            key = (entry["path"], entry.get("size"), entry.get("mtime_ns"), image["page"])
+            if key in self.other and key in self.cache:
+                found += reading_differences(self.cache[key], self.other[key])
+        if not found:
+            return ""
+        more = f"; and {len(found) - MAX_DIFFERENCES} more" if len(found) > MAX_DIFFERENCES else ""
+        return (
+            "Two models read this file. Its text here is the first reading. They differ here, "
+            f"[first] or [second]: {'; '.join(found[:MAX_DIFFERENCES])}{more}. Where it matters, look at an "
+            "enlarged crop of that place and decide. What both read alike needs no check."
+        )
+
+    async def _read_twice(self, ready, end, keep, failures) -> None:
+        def keep_other(page: dict, text: str, complete: bool = True) -> None:
+            if complete:
+                self.other[page["key"]] = text
+
+        other = asyncio.create_task(
+            self._transcribe(ready, FALLBACK_MODEL, MAX_SPLITS, end, keep_other, {})
+        )
+        try:
+            await self._transcribe(ready, VISION_MODEL, 0, end, keep, failures)
+            await asyncio.wait([other], timeout=DOUBLE_PATIENCE)
+        finally:
+            other.cancel()
+            await asyncio.gather(other, return_exceptions=True)
+
     async def _transcribe_all(
-        self, pages, environment, end, texts, failures, parallel: int = PARALLEL
+        self, pages, environment, end, texts, failures, parallel: int = PARALLEL, double: bool = False
     ) -> None:
         limit = asyncio.Semaphore(parallel)
 
@@ -740,7 +805,10 @@ class DocumentReader:
                         ready.append({**page, "url": f"data:image/{media};base64,{encoded}"})
                     else:
                         failures[page["label"]] = "image could not be read"
-                await self._transcribe(ready, VISION_MODEL, 0, end, keep, failures)
+                if double:
+                    await self._read_twice(ready, end, keep, failures)
+                else:
+                    await self._transcribe(ready, VISION_MODEL, 0, end, keep, failures)
 
         tasks = [asyncio.create_task(run(group)) for group in page_groups(pages)]
         if not tasks:

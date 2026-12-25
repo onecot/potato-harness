@@ -19,12 +19,15 @@ from openai import APITimeoutError, RateLimitError
 from potato.agent import DOCUMENTS_PROMPTS, SYSTEM_PROMPT, WEB_PROMPT, Potato
 from potato.context import RECENT_PAIRS, request_messages
 from potato.documents import (
+    DOUBLE_PAGES,
     FALLBACK_MODEL,
     INLINE_CHARS,
+    MAX_DIFFERENCES,
     TRANSCRIBE_PROMPT,
     DocumentReader,
     page_groups,
     parse_pages,
+    reading_differences,
 )
 from potato.tools import ToolArgumentsError, document_texts, images_feedback, parse_call, tool_definitions
 from potato.verify import MAX_RULE_CHARS, remember_rules
@@ -128,9 +131,9 @@ class Base(unittest.IsolatedAsyncioTestCase):
         path.write_bytes(data)
         return str(path)
 
-    def reader(self, side_effect=transcribe, deadline=1000, clock=lambda: 0):
+    def reader(self, side_effect=transcribe, deadline=1000, clock=lambda: 0, double=False):
         fake, self.create = client(side_effect)
-        return DocumentReader(fake, deadline, clock=clock)
+        return DocumentReader(fake, deadline, double=double, clock=clock)
 
     async def read(self, paths, reader=None):
         result = await (reader or self.reader()).read(paths, self.env)
@@ -339,6 +342,77 @@ class RequestTest(Base):
         result = await self.read([self.write("a.png", PNG)], self.reader(limited))
         sleep.assert_awaited_once_with(7)
         self.assertEqual(result["errors"], [])
+
+
+class DoubleReadTest(Base):
+    def test_differences_name_the_place_and_skip_moved_or_equal_text(self):
+        first = "PHIẾU THU\nSố: 0313\nLý do: tiền hàng tháng 1\n[handwriting: 5.000.000]"
+        second = "PHIẾU THU\nSố: 0319\nLý do: tiền hàng Tháng 2\n5.000.000 [signature under: Thủ quỹ]"
+        self.assertEqual(reading_differences(first, second), [
+            "PHIẾU THU Số: [0313] or [0319]", "tiền hàng tháng [1] or [2]",
+            "tháng 1 5.000.000 [nothing] or [Thủ quỹ]",
+        ])
+        moved = reading_differences("CỬA HÀNG A\nMã | Giá\nX1 | 5", "Mã | Giá\nX1 | 5\nCỬA HÀNG A")
+        self.assertEqual(moved, [])
+        self.assertEqual(reading_differences("| a | 1.000 |", "a 1,000"), [])
+
+    async def test_the_second_reading_adds_a_note_and_leaves_the_text(self):
+        def readings(**kwargs):
+            number = "0313" if kwargs["model"] == VISION_MODEL else "0319"
+            return answer(f"=== file 1 page 1 ===\nSố phiếu: {number}")
+
+        path = self.write("a.png", PNG)
+        reader = self.reader(readings, double=True)
+        result = await self.read([path], reader)
+        self.assertEqual({c.kwargs["model"] for c in self.create.await_args_list}, {VISION_MODEL, FALLBACK_MODEL})
+        self.assertEqual(self.create.await_count, 2)
+        self.assertEqual(result["files"][0]["text"], "Số phiếu: 0313")
+        self.assertIn("[first] or [second]: Số phiếu: [0313] or [0319].", result["files"][0]["note"])
+        self.assertEqual(len(reader.take_records()), 2)
+        again = await self.read([path], reader)
+        self.assertEqual((again["files"], self.create.await_count), (result["files"], 2))
+
+    async def test_equal_readings_add_nothing(self):
+        result = await self.read([self.write("a.png", PNG)], self.reader(double=True))
+        self.assertEqual(self.create.await_count, 2)
+        self.assertNotIn("note", result["files"][0])
+
+    async def test_large_sets_and_downloads_are_read_once(self):
+        path = self.write("a.pdf", f"%PDF scan pages={DOUBLE_PAGES + 1}".encode())
+        await self.read([path], self.reader(double=True))
+        self.assertEqual({c.kwargs["model"] for c in self.create.await_args_list}, {VISION_MODEL})
+        path = self.write("a.png", PNG)
+        reader = self.reader(double=True)
+        await reader.read([path], self.env, aliases={path: "http://shop.local/a.png"})
+        self.assertEqual(self.create.await_count, 1)
+
+    async def test_a_failed_or_slow_second_reading_changes_nothing(self):
+        def broken(**kwargs):
+            if kwargs["model"] == FALLBACK_MODEL:
+                raise APITimeoutError(REQUEST)
+            return transcribe(**kwargs)
+
+        async def slow(**kwargs):
+            if kwargs["model"] == FALLBACK_MODEL:
+                await asyncio.sleep(30)
+            return transcribe(**kwargs)
+
+        path = self.write("a.png", PNG)
+        for effect in (broken, slow):
+            with patch("potato.documents.DOUBLE_PATIENCE", 0.05):
+                result = await asyncio.wait_for(self.read([path], self.reader(effect, double=True)), 10)
+            self.assertEqual((result["files"][0]["text"], result["errors"]), ("text of file 1 page 1", []))
+            self.assertNotIn("note", result["files"][0])
+
+    async def test_many_differences_are_capped(self):
+        def lines(**kwargs):
+            mark = "a" if kwargs["model"] == VISION_MODEL else "b"
+            return answer("=== file 1 page 1 ===\n" + "\n".join(f"dòng {n} {mark}{n} xong" for n in range(MAX_DIFFERENCES + 4)))
+
+        result = await self.read([self.write("a.png", PNG)], self.reader(lines, double=True))
+        note = result["files"][0]["note"]
+        self.assertEqual(note.count("] or ["), MAX_DIFFERENCES + 1)  # One stands in the explanation.
+        self.assertIn("; and 4 more.", note)
 
 
 class ScreenDocumentTest(Base):

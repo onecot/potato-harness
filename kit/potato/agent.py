@@ -372,6 +372,7 @@ class PotatoOptions(AgentOptions):
     audit: bool = False
     second_solution: bool = False  # Needs audit and prefetch. For tasks made of files only.
     documents: bool = False
+    double_read: bool = False  # Needs documents.
     prefetch: bool = False
     brief: bool = False  # Needs prefetch.
     parallel_brief: bool = False  # Needs brief. For web tasks.
@@ -863,6 +864,7 @@ class Potato(BaseAgent):
                     **({"rule_check": True} if self.options.rule_check else {}),
                     **({"vision_facts": True} if self.options.vision_facts else {}),
                     **({"documents": True} if documents else {}),
+                    **({"double_read": True} if documents and self.options.double_read else {}),
                     **({"prefetch": True} if prefetch else {}),
                     **({"brief": True} if brief else {}),
                     **({"parallel_brief": True} if brief and origins and self.options.parallel_brief else {}),
@@ -952,7 +954,11 @@ class Potato(BaseAgent):
                     else None
                 )
                 read_screen = browser and self.options.documents  # Documents that the browser shows.
-                reader = DocumentReader(client, deadline, clock=monotonic) if documents or read_screen else None
+                reader = (
+                    DocumentReader(client, deadline, double=self.options.double_read, clock=monotonic)
+                    if documents or read_screen
+                    else None
+                )
                 if reader is not None and web_python:
                     reader.download = lambda urls, env: fetch_documents(urls, origins, env)
                 gate = None

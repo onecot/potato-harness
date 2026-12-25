@@ -81,6 +81,7 @@ Các tuỳ chọn dưới đây mặc định tắt. Lô Public-100 bật chúng
 | `extended` | Lịch sử dài hơn và số lượt tính theo thời gian còn lại |
 | `python_state` / `stream` | Nhắc tên biến đang có trong `run_python`; nhận câu trả lời theo dòng để phát hiện yêu cầu bị treo |
 | `prefetch` + `documents` | Đọc sẵn tệp, trang và bản quét của đề trước lượt đầu; thêm tool `read_documents` |
+| `double_read` | V Swift đọc thêm lần thứ hai các bộ ảnh, bản quét tối đa 10 trang; chỗ hai bản đọc khác nhau được ghi cạnh nội dung |
 | `web_python` + `site_data` | Hàm đọc trang trong `run_python`; đọc sẵn cả trang nội bộ, form và tệp đính kèm |
 | `brief` | V Pro soạn quy tắc làm việc từ các điều khoản trước lượt đầu |
 | `parallel_brief` | Bài web không chờ bản quy tắc: các lượt đầu đọc dữ liệu, quy tắc được đưa vào khi soạn xong |
