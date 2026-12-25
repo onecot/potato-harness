@@ -1,6 +1,6 @@
 """Working rules for the task, written once by V Pro before the first turn."""
 
-from .model_calls import create
+from .model_calls import create_patiently
 from .verify import rule_documents
 
 BRIEF_MODEL = "vnptai-hackathon-2026/v-pro"
@@ -55,7 +55,7 @@ async def write_brief(
     case = f"# TASK\n{instruction}\n\n# FIRST LOOK AT THE INPUTS\n{inputs[:BRIEF_INPUT_CHARS]}"
     timeout = min(BRIEF_TIMEOUT, timeout)
     try:
-        response, _ = await create(
+        response, _ = await create_patiently(
             client,
             model=BRIEF_MODEL,
             messages=[

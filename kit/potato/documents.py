@@ -28,6 +28,7 @@ REQUEST_TIMEOUT = 45
 CALL_LIMIT = 150
 TIME_RESERVE = 60  # Left for the agent after this call.
 ASSEMBLE_RESERVE = 8  # Left to write the result file.
+PICTURE_LIMIT = 40  # Seconds for a document that is only on the screen.
 MAX_SPLITS = 3
 MAX_RATE_WAITS = 2
 CHUNK_CHARS = 60_000  # One exec argument is limited to about 128 KB.
@@ -667,6 +668,23 @@ class DocumentReader:
         return await self._assemble(
             manifest, texts, pending, failures, environment, end, inline_chars, first
         )
+
+    async def read_pictures(self, urls: list[str], limit: float = PICTURE_LIMIT) -> str:
+        """The text of a document that is only on the screen, in one or several pictures. "" if unreadable."""
+        pages = [
+            {"label": f"file 1 page {n}", "source": "screen document", "page": n, "url": url, "key": ("screen", url)}
+            for n, url in enumerate(urls, 1)
+        ]
+        end = min(self.clock() + limit, self.deadline - TIME_RESERVE)
+
+        def keep(page: dict, text: str, complete: bool = True) -> None:
+            if complete:
+                self.cache[page["key"]] = text
+
+        new = [page for page in pages if page["key"] not in self.cache]
+        await self._transcribe(new, VISION_MODEL, 0, end, keep, {})
+        texts = [self.cache.get(page["key"], "") for page in pages]
+        return "\n".join(texts).strip() if all(texts) else ""
 
     async def _transcribe_all(self, pages, environment, end, texts, failures) -> None:
         limit = asyncio.Semaphore(PARALLEL)

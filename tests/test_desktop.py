@@ -169,6 +169,10 @@ class BrowserTest(IsolatedAsyncioTestCase):
         reply = await self.desktop.run("click", {"label": "PC-4400"}, self.env, 60)
         self.assertIn("a new page", reply.note)
 
+    async def test_a_single_step_needs_no_list(self):
+        reply = await self.desktop.run("act", {"action": "click", "label": "PC-4400", "plan": "p"}, self.env, 60)
+        self.assertIn("a new page", reply.note)
+
     async def test_invalid_steps_do_nothing(self):
         await self.desktop.run("look", {}, self.env, 60)
         programs = self.browser.programs
@@ -279,6 +283,27 @@ class RecordsTest(IsolatedAsyncioTestCase):
         reply = await self.desktop.run("read_records", {"records": ["Filter"]}, self.env, 60)
         self.assertIn("This is a button", getattr(reply, "note", reply))
         self.assertEqual(self.browser.log, [])
+
+    async def test_a_record_is_opened_from_the_list_behind_the_open_record(self):
+        await self.act({"action": "click", "label": "PC-000"})
+        reply = await self.act({"action": "click", "label": "PC-100"})
+        self.assertIn("went back to the list first, then a new page", reply.note)
+        self.assertEqual(self.browser.log, [("open", "r0"), ("open", "r1")])
+
+    async def test_reading_goes_back_to_the_list_and_stays_there(self):
+        await self.act({"action": "click", "label": "PC-000"})
+        reply = await self.desktop.run("read_records", {"records": ["PC-100", "PC-000"]}, self.env, 60)
+        self.assertNotIn("NOT DONE", reply.note)
+        self.assertEqual(self.browser.log, [("open", "r0"), ("open", "r1"), ("open", "r0")])
+        self.assertEqual(self.browser.page, "start")
+
+    async def test_nothing_happens_when_the_list_does_not_have_the_text_or_it_is_a_button(self):
+        await self.act({"action": "click", "label": "PC-000"})
+        for text in ("PC-999", "Filter"):
+            with self.subTest(text=text):
+                reply = await self.act({"action": "click", "label": text})
+                self.assertIn(f'No text "{text}" on this page', reply.note)
+                self.assertEqual((self.browser.page, self.browser.log), ("r0", [("open", "r0")]))
 
     async def test_options_are_shown_and_chosen(self):
         await self.act({"action": "click", "label": "PC-000"})

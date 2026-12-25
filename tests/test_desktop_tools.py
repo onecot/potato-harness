@@ -43,7 +43,7 @@ class ToolSetTest(TestCase):
         desktop = desktop_for(WEB)
         tools = tool_definitions(False, desktop)
         self.assertEqual(
-            [item["function"]["name"] for item in tools], ["look", "read_records", "act", "save_report", "finish"]
+            [item["function"]["name"] for item in tools], ["look", "read_records", "act", "calculate", "save_report", "finish"]
         )
         for name in ("run_shell", "run_python", "read_pdf", "view_image"):
             with self.subTest(name=name), self.assertRaises(ToolArgumentsError):

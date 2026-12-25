@@ -15,6 +15,7 @@ import numpy as np
 from harbor.environments.base import BaseEnvironment
 
 from . import screens, targets
+from .calculator import CALCULATE, calculate
 from .desktop_io import run_program
 from .screens import PAGE_BOTTOM, PAGE_TOP, Page, Scrollbar
 from .targets import Target
@@ -121,6 +122,10 @@ class StepError(Exception):
         self.pictures = pictures or []
 
 
+class NotFound(StepError):
+    """The text of a step is not on this page."""
+
+
 class Unsure(Exception):
     """The connection failed, so an action may or may not have reached the application."""
 
@@ -157,7 +162,11 @@ def definition(name: str, description: str, properties: dict, required: list[str
 class Desktop:
     def __init__(self, kind: str, *, report: bool = False):
         self.kind = kind
-        self.tools = ("look", "read_records", "act") + (("save_report",) if report else ())
+        self.tools = ("look", "read_records", "act")
+        if kind == "http":  # No Python next to the token file, see local_files.
+            self.tools += ("calculate",)
+        if report:
+            self.tools += ("save_report",)
         # None means no report requested. An empty string means no verified write yet.
         self.report_status: str | None = "" if report else None
         self.screen: np.ndarray | None = None  # The latest screenshot.
@@ -173,6 +182,7 @@ class Desktop:
         self.restored: Page | None = None  # The page that browser Back showed.
         self.dialog: screens.Box | None = None  # A message box of the browser.
         self.panels: dict[tuple, tuple[int, int, int, int]] = {}  # Moving part of Tk documents.
+        self.origin: Page | None = None  # Where the last click was made.
         self.choices: dict[int, np.ndarray] = {}  # What each option number showed when it was chosen.
         self.opened = ""  # The link or row that led to the current page.
         self.entered: list[str] = []  # Fields filled in since then.
@@ -222,6 +232,9 @@ class Desktop:
             definition("read_records", READ_HTTP if browser else READ_X11, {"records": records}, ["records"]),
             definition("act", ACT_HTTP if browser else ACT_X11, {"steps": steps}, ["steps"]),
         ]
+        if "calculate" in self.tools:
+            code = {"code": {"type": "string", "description": "Python code. Print every result with its name."}}
+            tools.append(definition("calculate", CALCULATE, code, ["code"]))
         if "save_report" in self.tools:
             report = {"report": {"type": "object", "description": "The complete JSON report."}}
             tools.append(
@@ -248,13 +261,16 @@ class Desktop:
         self.deadline = monotonic() + timeout_sec
         if name == "save_report":
             return await self._save_report(args, timeout_sec)
+        if name == "calculate":
+            return await calculate(args.get("code"), environment, timeout_sec)
         try:
             if name == "look":
                 reply = await self._look()
             elif name == "read_records":
                 reply = await self._act(self._record_steps(args.get("records")), reading=True)
             else:
-                reply = await self._act(args.get("steps"))
+                # Some models send a single step without the list around it.
+                reply = await self._act(args.get("steps") or (args if "action" in args else None))
         except (Unsure, StepError) as exc:
             note, pictures = self._failed(str(exc)), getattr(exc, "pictures", None)
             return Reply(f"{note}\n{self._controls(self.page)}", pictures) if pictures else note
@@ -449,12 +465,16 @@ class Desktop:
             if offset is not None and self._unchanged(page, offset):
                 self.page = page
                 return []
+        before = self.page
         self.page = await self._read_page()
         same = next((old for old in reversed(self.stale + self.known) if self._same_page(old, self.page)), None)
         if same:
             self.page = same
         else:
             self._number(self.page)
+            self.page.parent = before
+            if before and before.parent:
+                before.parent.parent = None  # Two steps back are enough.
         self.known = [*(page for page in self.known[-15:] if page is not self.page), self.page]
         return self._pictures(self.page, "Current page") if show or not same else []
 
@@ -613,7 +633,7 @@ class Desktop:
         page, found = await self._matches(page, label)
         if not found:
             await self._close_search()
-            raise StepError(
+            raise NotFound(
                 f'No text "{text}" on this page. Read it again, letter by letter and digit by digit: some may be '
                 "wrong or swapped. Or use a pink number: the links have numbers now, too.",
                 self._with_links(),
@@ -897,10 +917,31 @@ class Desktop:
             note += " The page is longer than shown: scroll down for the rest."
         return note
 
-    async def _return_to(self, start: Page) -> bool:
+    async def _find_on_the_list(self, text: str, problem: NotFound) -> tuple[Page, list[Target]]:
+        """Go back to the list from which the open record came, and look for the text there."""
+        page, parent, steps = self.page, self.page and self.page.parent, 1
+        while parent and len(parent.links) <= len(page.links):
+            parent, steps = parent.parent, steps + 1
+        if not parent or self.tabs > 1:
+            raise problem
+        if await self._return_to(parent, steps):
+            try:
+                _, places = await self._find(text)
+                if not any(t.kind == "button" and t.contains(*places[0].center) for t in parent.targets.values()):
+                    return parent, places
+                await self._close_search()
+            except StepError:
+                pass
+        forward = ["act", {"type": "key", "keys": ["alt", "Right"]}]
+        await self._send([*[forward, ["sleep", 0.4]] * steps, ["shot", 0.3, 2.5]])
+        await self._new_page()
+        raise problem
+
+    async def _return_to(self, start: Page, steps: int = 1) -> bool:
         """Go back from a record to the list. A long list that loads its rows late need not be read again."""
         keys = ["ctrl", "w"] if self.tabs > 1 else ["alt", "Left"]
-        await self._send([["act", {"type": "key", "keys": keys}], ["shot", 0.3, 2.5]])
+        back = ["act", {"type": "key", "keys": keys}]
+        await self._send([*[back, ["sleep", 0.4]] * (steps - 1), back, ["shot", 0.3, 2.5]])
         for _ in range(3):
             if start.offset_of(self.screen, PAGE_BOTTOM - start.top) is not None:
                 self.page, self.tabs = start, self._count_tabs()
@@ -975,6 +1016,8 @@ class Desktop:
             document = document or is_document
             shown = self.page if new and not is_document else None
             self._remember(step, name, text)
+            if reading and self.kind == "http":
+                start = self.origin or start
             if reading and self.page is not start and not self.dialog and not await self._return_to(start):
                 notes.append("The list did not come back. Go to it before you read more records.")
                 break
@@ -1117,12 +1160,19 @@ class Desktop:
             x, y = await self._show(*self._target(step["mark"])) if "mark" in step else REST
             await self._send([*self._wheel_ops(notches, x, y), ["shot", 0.05, 0.8]])
             return self._scrolled(before)
+        went_back = ""
         if "mark" in step:
             page, target = self._target(step["mark"])
             others, searching = [], False
         else:
-            page, (target, *others) = await self._find(step["label"], label=action in ("fill", "choose"))
             searching = True
+            try:
+                page, (target, *others) = await self._find(step["label"], label=action in ("fill", "choose"))
+            except NotFound as problem:
+                if action != "click":
+                    raise
+                page, (target, *others) = await self._find_on_the_list(step["label"], problem)
+                went_back = "went back to the list first, then "
         if action in ("fill", "choose") or target.kind == "select":
             return await self._fill(page, [target, *others], step, searching, last)
         button = None
@@ -1144,6 +1194,7 @@ class Desktop:
                     "You already pressed this button on this same page, so the change may be saved. "
                     "Open the list and check the status first. If it is not saved, send this step again."
                 )
+        self.origin = page
         old = page.picture.copy() if button else None
         result = UNCHANGED, [], False
         for place in [target, *others[:2]]:
@@ -1157,7 +1208,7 @@ class Desktop:
             searching = False
         if button and (self.page is not page or button not in page.targets.values()):
             self.sent = [*self.sent[-7:], (old, button)]
-        return result
+        return went_back + result[0], *result[1:]
 
     async def _settled(self) -> tuple[str, list[tuple[str, bytes]], bool]:
         """The result of a step. Pages that load their data late get a second look."""

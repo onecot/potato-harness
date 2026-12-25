@@ -60,6 +60,7 @@ class FakeBrowser:
     page: str = "start"
     offset: int = 0
     before: list[tuple[str, int]] = field(default_factory=list)
+    after: list[tuple[str, int]] = field(default_factory=list)
     focus: Item | None = None
     unfolded: Item | None = None  # The drop-down list that is open.
     find: str | None = None  # Text in the search bar while it is open.
@@ -96,6 +97,7 @@ class FakeBrowser:
 
     def open(self, name: str) -> None:
         self.before.append((self.page, self.offset))
+        self.after.clear()
         self.page, self.offset, self.focus = name, 0, None
         self.log.append(("open", name))
 
@@ -146,8 +148,13 @@ class FakeBrowser:
             pass
         elif keys in ("alt+Left", "ctrl+w"):
             if self.before:
+                self.after.append((self.page, self.offset))
                 self.page, self.offset = self.before.pop()
                 self.focus = None
+        elif keys == "alt+Right":
+            if self.after:
+                self.before.append((self.page, self.offset))
+                self.page, self.offset = self.after.pop()
         else:
             self.log.append(("key", keys))
 

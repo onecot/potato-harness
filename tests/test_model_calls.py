@@ -5,12 +5,13 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
-from openai import APITimeoutError
+import httpx
+from openai import APITimeoutError, RateLimitError
 from openai.types.chat import ChatCompletionChunk
 from potato import model_calls
 
 
-class HedgeTest(IsolatedAsyncioTestCase):
+class FakeGateway:
     def setUp(self):
         self.sent, self.cancelled = [], []
         limits = patch.dict(model_calls.HEDGE_AFTER, {"v-flash": 0.05})
@@ -35,6 +36,8 @@ class HedgeTest(IsolatedAsyncioTestCase):
 
         return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
 
+
+class HedgeTest(FakeGateway, IsolatedAsyncioTestCase):
     def ask(self, client, timeout=5, **more):
         return model_calls.create(
             client, model="x/v-flash", timeout=timeout, max_tokens=7, **more
@@ -73,6 +76,28 @@ class HedgeTest(IsolatedAsyncioTestCase):
     async def test_hedge_can_be_switched_off(self):
         client = self.client((0.12, "a"))
         self.assertEqual(await self.ask(client, hedge=False), ("a", 1))
+
+
+class PatienceTest(FakeGateway, IsolatedAsyncioTestCase):
+    async def ask(self, client, timeout):
+        return await model_calls.create_patiently(client, model="x/v-flash", timeout=timeout)
+
+    def busy(self):
+        request = httpx.Request("POST", "https://example.invalid")
+        response = httpx.Response(429, headers={"retry-after": "1"}, request=request)
+        return RateLimitError("busy", response=response, body=None)
+
+    async def test_a_full_minute_is_waited_for_once(self):
+        self.assertEqual(await self.ask(self.client((0, self.busy()), (0, "a")), timeout=60), ("a", 1))
+        self.assertEqual(len(self.sent), 2)
+        self.sent.clear()
+        with self.assertRaises(RateLimitError):
+            await self.ask(self.client((0, self.busy()), (0, self.busy())), timeout=60)
+
+    async def test_without_time_the_error_comes_at_once(self):
+        with self.assertRaises(RateLimitError):
+            await self.ask(self.client((0, self.busy()), (0, "a")), timeout=20)
+        self.assertEqual(len(self.sent), 1)
 
 
 def piece(finish=None, usage=None, **delta) -> ChatCompletionChunk:

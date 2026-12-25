@@ -1,5 +1,6 @@
 """Tool definitions, argument checks and execution in the Harbor task container."""
 
+import asyncio
 import base64
 import binascii
 import json
@@ -18,6 +19,7 @@ from harbor.models.trajectories import (
 )
 from openai.types.chat import ChatCompletion
 
+from .context import DOCUMENT_LABEL
 from .desktop import Desktop, Reply
 from .documents import MAX_PATHS, READ_DOCUMENTS, DocumentReader
 from .python_session import PythonSession
@@ -187,8 +189,8 @@ PLAN = "Short checklist before this action: verified, pending, conditions."
 DESKTOP_PLAN_LIMIT = 3000
 DESKTOP_PLAN = (
     "Your notes, complete each time, because older pictures disappear: the conditions of the rules "
-    "with limits, codes and priority; all records in scope; for each record the facts read, the "
-    "decision and whether its saved status was seen."
+    "with limits, codes and priority, and the rules of calculation; all records in scope; for each "
+    "record the facts read, the decision and whether its saved status was seen."
 )
 
 
@@ -924,10 +926,31 @@ def image_feedback(
     return feedback, ObservationResult(source_call_id=call_id, content=parts)
 
 
+DOCUMENT_TEXT = (
+    "The text of this document, read by another model. Take the exact words and numbers of rules from it. "
+    "Judge signatures, stamps and marks only by the picture:\n"
+)
+
+
+async def document_texts(pictures: list[tuple[str, bytes]], reader: DocumentReader) -> dict[int, str]:
+    """The text of every document that a desktop step opened, by the number of its last picture."""
+    documents: dict[str, list[tuple[int, bytes]]] = {}
+    for number, (label, image) in enumerate(pictures, 1):
+        if DOCUMENT_LABEL in label:
+            documents.setdefault(label.split(", part ")[0], []).append((number, image))
+    urls = [
+        ["data:image/png;base64," + base64.b64encode(image).decode() for _, image in parts]
+        for parts in documents.values()
+    ]
+    texts = await asyncio.gather(*map(reader.read_pictures, urls))
+    return {parts[-1][0]: DOCUMENT_TEXT + text for parts, text in zip(documents.values(), texts) if text}
+
+
 def images_feedback(
-    images: list[tuple[str, bytes]], summary: str, logs_dir: Path, step_id: int, call_id: str
+    images: list[tuple[str, bytes]], summary: str, logs_dir: Path, step_id: int, call_id: str,
+    texts: dict[int, str] | None = None,
 ) -> tuple[list[dict], ObservationResult]:
-    """Send a summary and labelled images, one log file per image."""
+    """Send a summary and labelled images, one log file per image. texts: number of an image -> its text."""
     feedback, parts = [], []
     if summary:
         feedback.append({"type": "text", "text": summary})
@@ -937,6 +960,9 @@ def images_feedback(
         item, part = _image_part(image, logs_dir / f"step-{step_id}{suffix}.{_extension(image)}")
         feedback += [{"type": "text", "text": label}, item]
         parts += [ContentPart(type="text", text=label), part]
+        if texts and number in texts:
+            feedback.append({"type": "text", "text": texts[number]})
+            parts.append(ContentPart(type="text", text=texts[number]))
     return feedback, ObservationResult(source_call_id=call_id, content=parts)
 
 
@@ -966,8 +992,9 @@ async def execute_tool(
         args = {k: v for k, v in call.arguments.items() if k != "plan"}
         result = await desktop.run(call.function_name, args, environment, timeout_sec)
         if isinstance(result, Reply) and result.pictures:
+            texts = await document_texts(result.pictures, reader) if reader and desktop.kind == "http" else None
             return images_feedback(
-                result.pictures, result.note, logs_dir, step_id, call.tool_call_id
+                result.pictures, result.note, logs_dir, step_id, call.tool_call_id, texts
             )
         text = result.note if isinstance(result, Reply) else result
         return text, ObservationResult(source_call_id=call.tool_call_id, content=text)

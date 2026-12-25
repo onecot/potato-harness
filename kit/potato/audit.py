@@ -5,7 +5,7 @@ import re
 import shlex
 from time import monotonic as _monotonic
 
-from .model_calls import create
+from .model_calls import create_patiently
 
 AUDIT_MODEL = "vnptai-hackathon-2026/v-pro"
 FALLBACK_MODEL = "vnptai-hackathon-2026/v-flash"
@@ -227,7 +227,7 @@ class Auditor:
         self.model = model
         response, findings, error = None, None, None
         try:
-            response, _ = await create(
+            response, _ = await create_patiently(
                 self.client,
                 model=model,
                 messages=[

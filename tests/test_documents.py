@@ -26,7 +26,7 @@ from potato.documents import (
     page_groups,
     parse_pages,
 )
-from potato.tools import ToolArgumentsError, parse_call, tool_definitions
+from potato.tools import ToolArgumentsError, document_texts, images_feedback, parse_call, tool_definitions
 from potato.verify import MAX_RULE_CHARS, remember_rules
 from potato.vision import VISION_MODEL
 from test_agent import facts_reply, reply, tool
@@ -339,6 +339,39 @@ class RequestTest(Base):
         result = await self.read([self.write("a.png", PNG)], self.reader(limited))
         sleep.assert_awaited_once_with(7)
         self.assertEqual(result["errors"], [])
+
+
+class ScreenDocumentTest(Base):
+    async def test_pictures_of_one_document_become_one_text_once(self):
+        def both(**request):
+            return answer("=== file 1 page 1 ===\nĐiều 1\n=== file 1 page 2 ===\nĐiều 2")
+
+        reader = self.reader(both)
+        for _ in range(2):  # The second time the text is already known.
+            self.assertEqual(await reader.read_pictures(["data:a", "data:b"]), "Điều 1\nĐiều 2")
+        self.assertEqual(self.create.await_count, 1)
+        self.assertEqual(reader.take_records()[0]["pages"], ["screen document page 1", "screen document page 2"])
+
+    async def test_a_missing_part_gives_no_text(self):
+        reader = self.reader(lambda **request: answer("=== file 1 page 1 ===\nĐiều 1"))
+        self.assertEqual(await reader.read_pictures(["data:a", "data:b"]), "")
+
+    async def test_the_text_stands_behind_the_last_part_of_its_document(self):
+        pictures = [
+            ("Step 1: Current page", b"1"),
+            ("Step 2: Document that this step opened, part 1/2 from top to bottom", b"2"),
+            ("Step 2: Document that this step opened, part 2/2 from top to bottom", b"3"),
+            ("Step 4: Document that this step opened", b"4"),
+        ]
+        reader = AsyncMock()
+        reader.read_pictures.side_effect = lambda urls: f"{len(urls)} parts" if len(urls) > 1 else ""
+        texts = await document_texts(pictures, reader)
+        self.assertEqual(list(texts), [3])
+        feedback, observation = images_feedback(
+            [(label, PNG) for label, _ in pictures], "note", self.root, 5, "call", texts
+        )
+        self.assertTrue(feedback[7]["text"].endswith("2 parts"))
+        self.assertEqual([p["type"] for p in feedback], [p.type.replace("image", "image_url") for p in observation.content])
 
 
 @unittest.skipUnless(shutil.which("pdftoppm") and shutil.which("pdftotext"), "poppler missing")

@@ -2,9 +2,10 @@
 
 import asyncio
 from collections.abc import Callable
+from time import time
 
 import httpx
-from openai import APITimeoutError
+from openai import APITimeoutError, RateLimitError
 from openai.types.chat import ChatCompletion
 
 # Now and then the gateway never answers a request, mostly one with images, while the same request
@@ -14,6 +15,30 @@ HEDGE_AFTER = {"v-flash": 15, "v-swift": 30, "v-pro": 50}
 # A streamed answer shows when it begins, so a hang is noticed sooner and a long answer is not sent twice.
 SILENCE = {"v-flash": 13, "v-swift": 15, "v-pro": 22}
 MAX_COPIES = 3
+WORTH_WAITING = 25  # Seconds that must be left for the answer after waiting for a new minute.
+
+
+def rate_limit_delay(exc, now: float) -> int:
+    """Seconds to wait after an HTTP 429."""
+    retry_after = exc.response.headers.get("retry-after", "")
+    if retry_after.isdecimal():
+        return max(1, int(retry_after))
+    # VNPT API v1.2 §3.8 resets TPM/RPM every minute; wait past the minute boundary.
+    return 60 - int(now) % 60 + 2
+
+
+async def create_patiently(client, *, timeout: float, **request):
+    """Like create, for a single important request: after an HTTP 429 it waits once for the next minute."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    try:
+        return await create(client, timeout=timeout, **request)
+    except RateLimitError as exc:
+        delay = rate_limit_delay(exc, time())
+        if end - loop.time() - delay < WORTH_WAITING:
+            raise
+        await asyncio.sleep(delay)
+        return await create(client, timeout=end - loop.time(), **request)
 
 
 async def create(

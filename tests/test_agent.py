@@ -240,7 +240,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(browser.log, [("open", "record"), ("open", "saved")])
         first = self.create.await_args_list[0].kwargs
         self.assertEqual(
-            {t["function"]["name"] for t in first["tools"]}, {"look", "read_records", "act", "save_report", "finish"}
+            {t["function"]["name"] for t in first["tools"]}, {"look", "read_records", "act", "calculate", "save_report", "finish"}
         )
         self.assertIn("image_url", [part["type"] for part in first["messages"][1]["content"]])
         trace = self.read_trace()
@@ -1354,9 +1354,9 @@ class PotatoTest(IsolatedAsyncioTestCase):
         )
         with self.assertRaises(RateLimitError):
             await self.agent.run("Inspect", self.env, self.context)
-        # 1_700_000_010 % 60 == 30 -> waits 60 - 30 + 2 = 32s into next minute, twice (3 calls max).
-        self.assertEqual([c.args[0] for c in sleep.await_args_list], [32, 32])
-        self.assertEqual(self.create.await_count, 3)
+        # 1_700_000_010 % 60 == 30 -> waits 60 - 30 + 2 = 32s into next minute.
+        self.assertEqual([c.args[0] for c in sleep.await_args_list], [32] * 5)
+        self.assertEqual(self.create.await_count, 6)
         self.env.exec.assert_not_awaited()
 
     async def test_vpro_uses_120s_request_timeout(self):
