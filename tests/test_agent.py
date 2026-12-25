@@ -175,6 +175,14 @@ class PlanningArgsTest(TestCase):
             parse_call(page_call, pdf_render=False)
         self.assertEqual(parse_call(page_call, pdf_render=True).arguments["page"], 2)
 
+    def test_form_request_under_a_wrong_name_or_with_fields_as_text(self):
+        form = {"url": "http://shop.local/x", "fields": '{"a": "1"}'}
+        for name in ("run_python", "web_submit"):
+            result = parse_call(reply(tool(json.dumps(form), name)), web=True, web_python=True)
+            self.assertEqual((result.function_name, result.arguments["fields"]), ("web_submit", {"a": "1"}))
+        with self.assertRaises(ToolArgumentsError):
+            parse_call(reply(tool(json.dumps(form), "run_python")))
+
     def test_web_batch_arguments_require_the_feature_flag(self):
         array = tool(json.dumps({"urls": ["http://a.local/", "http://b.local/"]}), "web_get")
         self.assertEqual(

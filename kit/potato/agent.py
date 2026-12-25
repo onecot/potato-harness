@@ -914,7 +914,7 @@ class Potato(BaseAgent):
                     reader.download = lambda urls, env: fetch_documents(urls, origins, env)
                 gate = None
                 if self.options.audit and desktop is None:
-                    auditor = Auditor(client, deadline, clock=monotonic)
+                    auditor = Auditor(client, deadline, worker=model, clock=monotonic)
                     gate = AuditGate(instruction, environment, auditor, output_paths(instruction))
                 if prefetch:
                     started = monotonic()

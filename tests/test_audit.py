@@ -132,6 +132,17 @@ class AuditorTest(IsolatedAsyncioTestCase):
         self.assertIsNone(await auditor.review("case"))
         self.assertEqual(auditor.take_records(), [])
 
+    async def test_work_of_v_pro_is_reviewed_by_flash_only(self):
+        for left, timeouts in ((600, [75]), (150, [60]), (129, [])):
+            self.create.reset_mock()
+            self.create.return_value = answer(verdict(WRONG))
+            auditor = Auditor(self.client, left, worker=AUDIT_MODEL, clock=lambda: 0)
+            result = await auditor.review("case")
+            calls = [c.kwargs for c in self.create.await_args_list]
+            self.assertEqual([c["timeout"] for c in calls], timeouts)
+            self.assertEqual({c["model"] for c in calls}, {FALLBACK_MODEL} if timeouts else set())
+            self.assertEqual(result is None, not timeouts)
+
     async def test_time_limits(self):
         for left, models in ((189, [FALLBACK_MODEL]), (190, [AUDIT_MODEL]), (99, [])):
             self.create.reset_mock()

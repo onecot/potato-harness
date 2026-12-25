@@ -6,6 +6,7 @@ import binascii
 import json
 import re
 import shlex
+from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
 from time import monotonic
@@ -289,6 +290,14 @@ def parse_call(
     args = json.loads(call.function.arguments)
     if not isinstance(args, dict):
         raise TypeError("Expected an object of tool arguments")
+    if web and web_forms and not desktop:
+        # Seen with V Pro: a form request under the name of the tool used before, fields as JSON text.
+        if name == "run_python" and "code" not in args and {"url", "fields"} <= args.keys():
+            name = "web_submit"
+        if name == "web_submit" and isinstance(args.get("fields"), str):
+            with suppress(ValueError):
+                fields = json.loads(args["fields"])
+                args["fields"] = fields if isinstance(fields, dict) else args["fields"]
     if desktop:
         name, args = desktop.tidy(name, args)
         if name == "finish":

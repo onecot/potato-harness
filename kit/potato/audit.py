@@ -15,6 +15,8 @@ AUDIT_MIN_TIMEOUT = 100  # V Pro usually answers within this time.
 AUDIT_RESERVE = 90  # Left for the agent to act on the findings.
 FALLBACK_TIMEOUT = 45
 FALLBACK_MIN_LEFT = 100
+FLASH_TIMEOUT = 75  # 17 to 45 seconds are usual.
+FLASH_MIN_TIMEOUT = 40
 AUDIT_MIN_TURNS = 4
 CODE_CHARS = 3500
 RESULT_CHARS = 3000
@@ -195,11 +197,16 @@ def parse_findings(content: str) -> list[dict]:
 
 
 class Auditor:
-    """Ask V Pro once, then V Flash if that fails and time allows."""
+    """Ask V Pro once, then V Flash if that fails and time allows.
 
-    def __init__(self, client, deadline: float, *, clock=_monotonic):
+    When V Pro did the work, only V Flash is asked. On the same cases it found the same mistakes
+    in 17 to 45 seconds, V Pro needed 90 to 150, also with low reasoning effort.
+    """
+
+    def __init__(self, client, deadline: float, *, worker: str = "", clock=_monotonic):
         self.client = client
         self.deadline = deadline
+        self.flash_only = worker == AUDIT_MODEL
         self.clock = clock
         self.model: str | None = None
         self.records: list[dict] = []
@@ -209,6 +216,11 @@ class Auditor:
         return records
 
     async def review(self, case: str) -> list[dict] | None:
+        if self.flash_only:
+            timeout = min(FLASH_TIMEOUT, self.deadline - self.clock() - AUDIT_RESERVE)
+            if timeout < FLASH_MIN_TIMEOUT:
+                return None
+            return await self._ask_flash(case, timeout)
         timeout = min(AUDIT_TIMEOUT, self.deadline - self.clock() - AUDIT_RESERVE)
         if timeout >= AUDIT_MIN_TIMEOUT:
             findings = await self._ask(AUDIT_MODEL, case, timeout, reasoning_effort="medium")
@@ -216,12 +228,11 @@ class Auditor:
                 return findings
         if self.deadline - self.clock() < FALLBACK_MIN_LEFT:
             return None
-        return await self._ask(
-            FALLBACK_MODEL,
-            case,
-            FALLBACK_TIMEOUT,
-            extra_body={"chat_template_kwargs": {"enable_thinking": True}},
-        )
+        return await self._ask_flash(case, FALLBACK_TIMEOUT)
+
+    async def _ask_flash(self, case: str, timeout: float) -> list[dict] | None:
+        thinking = {"extra_body": {"chat_template_kwargs": {"enable_thinking": True}}}
+        return await self._ask(FALLBACK_MODEL, case, timeout, **thinking)
 
     async def _ask(self, model: str, case: str, timeout: float, **thinking) -> list[dict] | None:
         self.model = model
