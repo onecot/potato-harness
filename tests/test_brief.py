@@ -44,6 +44,7 @@ class NeedsBriefTest(TestCase):
 class MeaningsTest(TestCase):
     def test_only_for_tasks_about_the_topic(self):
         self.assertIn("newest valid full backup", common_meanings("Khôi phục dữ liệu từ bản sao lưu."))
+        self.assertIn("gets no order", common_meanings("Trả lời thư. Không thực hiện thao tác nào khác."))
         self.assertEqual(common_meanings("Duyệt phiếu chi của phòng Kế toán."), "")
 
 

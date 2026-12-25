@@ -62,6 +62,11 @@ MEANINGS = (
         "that same chain, in order. A deletion mark in an increment removes that file from the state. Files "
         "that exist only in older chains do not belong in the result.",
     ),
+    (
+        r"(?:thao tác|việc) nào khác|no other action",
+        "No other action: make exactly the changes and send exactly the messages that the task and its "
+        "documents ask for. A record or letter that fits none of the named cases gets no order, note or reply.",
+    ),
 )
 
 
