@@ -1312,13 +1312,13 @@ class PotatoTest(IsolatedAsyncioTestCase):
 
             self.create.reset_mock(side_effect=True)
             sleep.reset_mock()
-            self.create.side_effect = [truncated, truncated]
+            self.create.side_effect = [truncated] * 4
             with self.assertRaises(ValueError):
                 await self.agent.run("Solve schedule", self.env, self.context)
-            self.assertEqual(self.create.await_count, 2)
+            self.assertEqual(self.create.await_count, 4)
 
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
-    async def test_empty_stop_response_is_retried_once(self, sleep):
+    async def test_answers_without_a_tool_call_are_asked_for_again(self, sleep):
         blank = ChatCompletion.model_validate(
             {
                 "id": "response-empty",
@@ -1329,24 +1329,32 @@ class PotatoTest(IsolatedAsyncioTestCase):
                     {
                         "index": 0,
                         "finish_reason": "stop",
-                        "message": {"role": "assistant", "content": ""},
+                        "message": {
+                            "role": "assistant", "content": "", "reasoning_content": "Fill in 11.438.000.",
+                        },
                     }
                 ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 0, "total_tokens": 10},
             }
         )
-        self.create.side_effect = [blank, reply(tool("{}", "finish", "done"))]
+        self.create.side_effect = [blank, blank, reply(tool("{}", "finish", "done"))]
         await self.agent.run("Inspect", self.env, self.context)
-        self.assertEqual(self.create.await_count, 2)
-        sleep.assert_awaited_once_with(1)
-        self.assertEqual(self.read_trace().extra["stop_reason"], "finish")
+        self.assertEqual(self.create.await_count, 3)
+        self.assertEqual([c.args for c in sleep.await_args_list], [(1,), (1,)])
+        first, _, last = [c.kwargs["messages"] for c in self.create.await_args_list]
+        self.assertEqual(len(last), len(first) + 1)
+        self.assertIn("exactly one tool call", last[0]["content"])
+        self.assertIn("Fill in 11.438.000.", last[-1]["content"])
+        trace = self.read_trace()
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+        self.assertEqual(trace.steps[-1].extra["asked_again"], 2)
+        self.assertNotIn("length_recovery", trace.steps[-1].extra)
 
         self.create.reset_mock(side_effect=True)
-        sleep.reset_mock()
-        self.create.side_effect = [blank, blank]
+        self.create.side_effect = [blank] * 4
         with self.assertRaises(ValueError):
             await self.agent.run("Inspect", self.env, self.context)
-        self.assertEqual(self.create.await_count, 2)
+        self.assertEqual(self.create.await_count, 4)
 
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
     async def test_browser_extra_retry_is_bounded(self, sleep):

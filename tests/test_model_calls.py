@@ -193,6 +193,7 @@ class StreamTest(IsolatedAsyncioTestCase):
         begun = Pieces([(0, piece(content="It is")), *words, (0, piece(finish="stop"))])
         answer, _ = await self.ask(begun, think_tokens=2)
         self.assertEqual(answer.choices[0].finish_reason, "stop")
+        answer.choices[0].message.reasoning_content = " "
         self.assertEqual(model_calls.thoughts(answer), [])
 
     async def test_a_long_answer_that_keeps_coming_is_not_sent_twice(self):

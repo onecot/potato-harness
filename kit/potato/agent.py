@@ -88,6 +88,7 @@ from .web import (
 )
 
 MAX_TOKENS = 8192  # Shared by all trials, including those with thinking enabled.
+MAX_UNUSABLE = 3  # Answers without one complete tool call that are asked for again in one turn.
 TIME_BUDGET = 570  # Leave 30 seconds before Harbor's 600-second cutoff.
 PRO_REQUEST_TIMEOUT = 120  # VNPT API v1.2 §4.1–4.2 recommends 120s for slower reasoning calls.
 MAX_GATEWAY_RETRIES = 2
@@ -597,11 +598,9 @@ def retry_note(choice) -> str | None:
             "Previous response hit the length limit before completing a tool call. "
             "Keep reasoning brief and emit one concise tool call now."
         )
-    calls = (choice.message.tool_calls if choice else None) or []
-    if not calls and not (choice and (choice.message.content or "").strip()):
-        return ""
     try:
-        if len(calls) == 1 and isinstance(json.loads(calls[0].function.arguments), dict):
+        [call] = choice.message.tool_calls
+        if isinstance(json.loads(call.function.arguments), dict):
             return None
     except (AttributeError, TypeError, ValueError):
         pass
@@ -629,8 +628,8 @@ async def ask_model(
     timeouts = 0
     rate_limits = 0
     failures = 0
-    notes: list[str] = []  # Each kind of unusable answer is asked for again once.
-    unusable: list[str] = []  # Their response ids.
+    unusable: list[str] = []  # Ids of answers without one complete tool call.
+    cut_off = False
     call_thinking = thinking
     call_messages = messages
     request_limit = PRO_REQUEST_TIMEOUT if model.rsplit("/", 1)[-1] == "v-pro" else 60
@@ -651,15 +650,14 @@ async def ask_model(
             )
             choice = response.choices[0] if response.choices else None
             note = retry_note(choice)
-            if note is not None and note not in notes and monotonic() + 2 < deadline:
-                notes.append(note)
-                if choice and choice.finish_reason == "length":
-                    call_thinking = False
-                system = "\n".join(filter(None, [messages[0]["content"], note]))
-                call_messages = [
-                    {**messages[0], "content": system}, *messages[1:], *thoughts(response)
-                ]
+            if note is not None and len(unusable) < MAX_UNUSABLE and monotonic() + 2 < deadline:
                 unusable.append(response.id)
+                cut_off = cut_off or bool(choice) and choice.finish_reason == "length"
+                call_thinking = False
+                call_messages = [
+                    {**messages[0], "content": f"{messages[0]['content']}\n{note}"},
+                    *messages[1:], *thoughts(response),
+                ]
                 await asyncio.sleep(1)
                 waited += 1
                 continue
@@ -668,8 +666,8 @@ async def ask_model(
                 **({"retry_wait_sec": waited} if waited else {}),
                 **({"first_sec": first} if (first := getattr(response, "first_piece_sec", None)) else {}),
                 **({"request_copies": copies} if copies > 1 else {}),
-                **({"length_recovery": True} if any("length limit" in n for n in notes) else {}),
-                **({"asked_again": len(notes), "unusable_ids": unusable} if notes else {}),
+                **({"length_recovery": True} if cut_off else {}),
+                **({"asked_again": len(unusable), "unusable_ids": unusable} if unusable else {}),
             }
         except RateLimitError as exc:
             rate_limits += 1

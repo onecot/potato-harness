@@ -21,7 +21,7 @@ THINK_TOKENS = 5000
 WORTH_WAITING = 25  # Seconds that must be left for the answer after waiting for a new minute.
 
 
-THOUGHTS = """You have thought about this long enough and were stopped. Your thinking so far:
+THOUGHTS = """Your last answer ended before it gave a result. This is what you thought:
 <thinking>
 {text}
 </thinking>
@@ -37,10 +37,10 @@ def estimated_tokens(text: str) -> float:
 
 
 def thoughts(response) -> list[dict]:
-    """The thinking of an answer that was cut off, as a message for the next request."""
+    """The thinking of an answer without a usable result, as a message for the next request."""
     choice = response.choices[0] if response.choices else None
     text = getattr(choice.message, "reasoning_content", None) if choice else None
-    if not isinstance(text, str) or not text.strip() or choice.finish_reason != "length":
+    if not isinstance(text, str) or not text.strip():
         return []
     return [{"role": "user", "content": THOUGHTS.format(text=text.strip())}]
 
