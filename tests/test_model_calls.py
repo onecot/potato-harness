@@ -182,16 +182,16 @@ class StreamTest(IsolatedAsyncioTestCase):
     async def test_long_thinking_is_stopped_and_given_back(self):
         words = [(0, piece(reasoning_content="row ")) for _ in range(9)]
         endless = Pieces(words)
-        answer, _ = await self.ask(endless, think_chars=10)
+        answer, _ = await self.ask(endless, think_tokens=2)
         self.assertEqual((answer.choices[0].finish_reason, answer.usage), ("length", None))
         self.assertTrue(endless.closed)
-        self.assertNotIn("think_chars", self.sent[0])
+        self.assertNotIn("think_tokens", self.sent[0])
         [message] = model_calls.thoughts(answer)
         self.assertEqual(message["role"], "user")
         self.assertIn("<thinking>\nrow row row\n</thinking>", message["content"])
         self.sent.clear()
         begun = Pieces([(0, piece(content="It is")), *words, (0, piece(finish="stop"))])
-        answer, _ = await self.ask(begun, think_chars=10)
+        answer, _ = await self.ask(begun, think_tokens=2)
         self.assertEqual(answer.choices[0].finish_reason, "stop")
         self.assertEqual(model_calls.thoughts(answer), [])
 

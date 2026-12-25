@@ -141,9 +141,9 @@ class SolutionTest(Folders):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    async def whole_answers(self, client, *, stream, think_chars, **request):
+    async def whole_answers(self, client, *, stream, think_tokens, **request):
         self.assertTrue(stream)
-        self.assertEqual(think_chars is None, "reasoning_effort" not in request)
+        self.assertEqual(think_tokens is None, "reasoning_effort" not in request)
         return await create_patiently(client, **request)
 
     def solution(self, *responses, seconds=500):

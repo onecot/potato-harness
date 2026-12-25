@@ -41,7 +41,7 @@ from .context import request_messages
 from .desktop import CALL_TIMEOUT, desktop_for
 from .documents import DocumentReader
 from .helpers import HELPERS_SETUP
-from .model_calls import THINK_CHARS, create, thoughts
+from .model_calls import THINK_TOKENS, create, thoughts
 from .outputs import (
     checkpoint_turns,
     compare_output_snapshots,
@@ -645,7 +645,7 @@ async def ask_model(
                 parallel_tool_calls=False,
                 max_tokens=MAX_TOKENS,
                 stream=stream,
-                think_chars=THINK_CHARS if call_thinking else None,
+                think_tokens=THINK_TOKENS if call_thinking else None,
                 timeout=remaining_timeout(deadline, request_limit),
                 **thinking_params(model, call_thinking),
             )

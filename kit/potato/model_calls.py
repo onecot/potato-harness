@@ -15,9 +15,9 @@ HEDGE_AFTER = {"v-flash": 15, "v-swift": 30, "v-pro": 50}
 # A streamed answer shows when it begins, so a hang is noticed sooner and a long answer is not sent twice.
 SILENCE = {"v-flash": 13, "v-swift": 15, "v-pro": 22}
 MAX_COPIES = 3
-# About 5,000 tokens. Hardly any good answer has more thinking. The model then works through the data
-# by hand, for 100 seconds, until the length limit ends it without an answer.
-THINK_CHARS = 14_000
+# V Pro thinks longer than this in 1 of 40 calls. It then works through the data by hand, and more
+# than half of these calls end at the length limit after 100 seconds, without an answer.
+THINK_TOKENS = 5000
 WORTH_WAITING = 25  # Seconds that must be left for the answer after waiting for a new minute.
 
 
@@ -26,6 +26,14 @@ THOUGHTS = """You have thought about this long enough and were stopped. Your thi
 {text}
 </thinking>
 Do not go through it again. Give the answer that it leads to now, in the form that was asked for. Leave open arithmetic and long lists to code, not to more thinking."""
+
+
+def estimated_tokens(text: str) -> float:
+    """Tokens of V Pro, within 10 percent on 417 recorded answers. Digits cost the most."""
+    return sum(
+        1.36 if c.isdigit() else 0 if c.isspace() else 0.28 if c.isascii() and c.isalpha() else 0.6
+        for c in text
+    )
 
 
 def thoughts(response) -> list[dict]:
@@ -65,11 +73,11 @@ async def create_patiently(client, *, timeout: float, spare: float = 0, **reques
 
 async def create(
     client, *, model: str, timeout: float, hedge: bool = True, stream: bool = False,
-    think_chars: int | None = None, **request
+    think_tokens: int | None = None, **request
 ):
     """(response, copies sent). timeout covers all copies. Raises the first error if all fail.
 
-    A streamed answer is stopped, with the finish reason "length", after think_chars of thinking.
+    A streamed answer is stopped, with the finish reason "length", after think_tokens of thinking.
     """
     after = (SILENCE if stream else HEDGE_AFTER).get(model.rsplit("/", 1)[-1], 60)
     loop = asyncio.get_running_loop()
@@ -85,7 +93,7 @@ async def create(
         alive()
         left = max(1, round(end - loop.time()))
         if stream:
-            call = _streamed(client, alive, think_chars, model=model, timeout=left, **request)
+            call = _streamed(client, alive, think_tokens, model=model, timeout=left, **request)
         else:
             call = client.chat.completions.create(model=model, timeout=left, **request)
         tasks.append(asyncio.ensure_future(call))
@@ -120,7 +128,7 @@ async def create(
 
 
 async def _streamed(
-    client, alive: Callable[[], None], think_chars: int | None, **request
+    client, alive: Callable[[], None], think_tokens: int | None, **request
 ) -> ChatCompletion:
     """The complete answer of a streamed request, in the same form as without streaming."""
     loop = asyncio.get_running_loop()
@@ -142,7 +150,7 @@ async def _streamed(
                 answer["usage"] = piece.usage.model_dump()
             for choice in piece.choices[:1]:
                 finish = choice.finish_reason or finish
-                thought += len(getattr(choice.delta, "reasoning_content", None) or "")
+                thought += estimated_tokens(getattr(choice.delta, "reasoning_content", None) or "")
                 for key, parts in text.items():
                     if part := getattr(choice.delta, key, None):
                         parts.append(part)
@@ -154,7 +162,7 @@ async def _streamed(
                     if part.function:
                         call["function"]["name"] = call["function"]["name"] or part.function.name or ""
                         call["function"]["arguments"] += part.function.arguments or ""
-            if think_chars and thought > think_chars and not (finish or calls or text["content"]):
+            if think_tokens and thought > think_tokens and not (finish or calls or text["content"]):
                 finish = "length"
                 break
     if finish is None:  # The connection ended in the middle of the answer.

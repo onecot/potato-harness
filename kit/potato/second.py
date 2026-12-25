@@ -7,7 +7,7 @@ import shlex
 from time import monotonic as _monotonic
 
 from .helpers import HELPERS_SETUP
-from .model_calls import THINK_CHARS, create_patiently, thoughts
+from .model_calls import THINK_TOKENS, create_patiently, thoughts
 
 SECOND_MODEL = "vnptai-hackathon-2026/v-pro"
 SECOND_MAX_TOKENS = 12288
@@ -358,7 +358,7 @@ class SecondSolution:
                 messages=messages,
                 max_tokens=SECOND_MAX_TOKENS,
                 stream=True,  # A long answer is normal. Silence shows a request that hangs.
-                think_chars=THINK_CHARS if thinking else None,
+                think_tokens=THINK_TOKENS if thinking else None,
                 timeout=timeout,
                 spare=left - timeout,
                 **thinking,
