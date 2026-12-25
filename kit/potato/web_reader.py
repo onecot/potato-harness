@@ -2079,8 +2079,18 @@ def _facts(row: dict, columns: list[str]) -> list[tuple[str, str]]:
         for table in page.get("tables", [])[:3]:
             lines = " / ".join(" | ".join(map(_cell, cells)) for cells in table["rows"])
             found.append((" | ".join(map(_cell, table["headers"])), lines[:SITE_CELL]))
+        text = _cell(page.get("text"))
+        for column in columns:  # The list cuts long texts, such as what a customer wrote.
+            cell = _cell(row.get(column))
+            start = cell.rstrip("….")
+            if len(start) < 30 or start not in text or any(v.startswith(start) for _, v in found):
+                continue
+            whole = text[text.index(start):][:SITE_CELL]
+            # Text after a whole sentence is usually only the next button.
+            if len(whole) > len(start) + (30 if cell[-1] in ".!?" and cell[-3:] != "..." else 1):
+                found.append((column, whole))
         if page.get("ok") and not page.get("details") and not page.get("tables"):
-            found.append(("text", _cell(page.get("text"))[:SITE_CELL]))
+            found.append(("text", text[:SITE_CELL]))
     return found + [("file", file["name"]) for file in row.get("_files", [])]
 
 

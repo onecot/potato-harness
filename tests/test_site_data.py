@@ -226,6 +226,17 @@ class SiteTest(TestCase):
         self.assertIn("(14 more rows are in `site`)", text)
         self.assertEqual(_shown(rows[:1], ["Mã", "Nội dung"], 100), "")
 
+    def test_text_that_the_list_cuts_is_shown_whole(self):
+        whole = "Chào shop, máy xay của tôi kêu to ngay từ lần đầu dùng, nhờ shop hoàn tiền giúp."
+        page = {"ok": True, "details": {"Đơn": "DH-1"}, "text": f"Phiếu YC-1\n{whole}\nĐóng phiếu"}
+        for cut in (whole[:40], whole[:40] + "…"):
+            text = _shown([{"Mã": "YC-1", "Nội dung": cut, "_page": page}], ["Mã", "Nội dung"])
+            self.assertIn(f"  + Đơn: DH-1; Nội dung: {whole} Đóng phiếu", text)
+        # Nothing is added twice, for a whole sentence or for a short cell.
+        for cell, details, count in ((whole[:40], {"Nội dung": whole}, 2), (whole, {}, 1), ("Chào", {}, 1)):
+            row = {"Mã": "YC-1", "Nội dung": cell, "_page": page | {"details": details}}
+            self.assertEqual(_shown([row], ["Mã", "Nội dung"]).count("Nội dung"), count)
+
     def test_javascript_app(self):
         summary, site = self.site("/app")
         row = site["claims"][0]
