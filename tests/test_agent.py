@@ -721,7 +721,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.env.exec.assert_not_awaited()
 
     def test_invalid_experiment_settings_are_rejected(self):
-        for options in ({"max_turns": 0}, {"max_turns": 41}, {"thinking": "maybe"}, {"turns": 40}):
+        for options in ({"max_turns": 0}, {"max_turns": 81}, {"thinking": "maybe"}, {"turns": 40}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 Potato.parse_options(options)
 

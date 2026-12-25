@@ -23,6 +23,8 @@ from .web import WEB_GET, WEB_GET_BATCH, web_get
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 PDF_CHARS = 8000
+OUTPUT_CHARS = 2000
+EXTENDED_OUTPUT_CHARS = 8000  # Used with --ak extended=true.
 
 RUN_SHELL = {
     "type": "function",
@@ -673,11 +675,13 @@ async def copy_files(
     return payload
 
 
-def execution_feedback(result: ExecResult, *, document: bool = False) -> str:
+def execution_feedback(
+    result: ExecResult, *, document: bool = False, limit: int = OUTPUT_CHARS
+) -> str:
     """Apply the same output limits and redaction to both execution tools."""
     payload = {
         "return_code": result.return_code,
-        "stdout": shell_output(result.stdout, limit=4000 if document else 2000),
+        "stdout": shell_output(result.stdout, limit=max(limit, 4000) if document else limit),
         "stderr": shell_output(result.stderr),
     }
     if document and payload["stdout"]:
@@ -718,6 +722,7 @@ async def execute_tool(
     declared_outputs: list[str] | None = None,
     declared_inputs: list[str] | None = None,
     vision=None,
+    output_limit: int = OUTPUT_CHARS,
 ) -> tuple[str | list[dict], ObservationResult]:
     """Return the API payload and its matching ATIF observation."""
     if desktop and (call.function_name in ACTIONS or call.function_name in desktop.actions):
@@ -732,7 +737,7 @@ async def execute_tool(
         desktop.invalidate()
     if call.function_name == "run_python":
         result = await python.run(call.arguments["code"], timeout_sec)
-        feedback = execution_feedback(result)
+        feedback = execution_feedback(result, limit=output_limit)
     elif call.function_name == "run_shell":
         command = call.arguments["command"]
         if re.fullmatch(r"""\s*cat\s+['"]?[^\s'"]*/\.session['"]?\s*""", command) or (
@@ -757,7 +762,7 @@ async def execute_tool(
             return feedback, ObservationResult(source_call_id=call.tool_call_id, content=feedback)
         result = await environment.exec(command, timeout_sec=timeout_sec)
         document = command.lstrip().startswith("pdftotext ") and result.return_code == 0
-        feedback = execution_feedback(result, document=document)
+        feedback = execution_feedback(result, document=document, limit=output_limit)
     elif call.function_name == "web_get" and web_origins and desktop is None:
         payload = await web_get(
             call.arguments.get("urls", call.arguments.get("url")),

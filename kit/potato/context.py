@@ -8,6 +8,10 @@ from .vision import compact_vision_facts
 
 RECENT_PAIRS = 5
 OLD_TEXT_LIMIT = 500
+# Extended mode keeps results by size instead of a fixed number of calls. The budget
+# leaves room in a 64K-token context for the prompt, tools, images and 8,192 output tokens.
+EXTENDED_HISTORY_CHARS = 45_000
+OLD_CODE_LIMIT = 1200
 
 
 def browser_images(history: list[dict]) -> set[int]:
@@ -38,6 +42,42 @@ def browser_images(history: list[dict]) -> set[int]:
                 selected.add(start)
                 pinned = True
     return selected
+
+
+def _text_size(message: dict) -> int:
+    size = len(message["content"]) if isinstance(message.get("content"), str) else 0
+    return size + sum(
+        len(call["function"]["arguments"]) for call in message.get("tool_calls") or []
+    )
+
+
+def extended_start(history: list[dict]) -> int:
+    """Index of the oldest call kept in full. The latest pair always stays."""
+    start, used = len(history), 0
+    while start > 3:
+        used += _text_size(history[start - 1]) + _text_size(history[start - 2])
+        if used > EXTENDED_HISTORY_CHARS and start < len(history):
+            break
+        start -= 2
+    return start
+
+
+def compact_code(message: dict) -> dict:
+    """Shorten long code in old calls. Arguments remain valid JSON for the API."""
+    args = json.loads(message["tool_calls"][0]["function"]["arguments"])
+    if not isinstance(args, dict):
+        return message
+    changed = False
+    for key in ("code", "command"):
+        text = args.get(key)
+        if isinstance(text, str) and len(text) > OLD_CODE_LIMIT:
+            args[key] = text[:700] + "\n# [older code shortened by harness]\n" + text[-300:]
+            changed = True
+    if not changed:
+        return message
+    message = deepcopy(message)
+    message["tool_calls"][0]["function"]["arguments"] = json.dumps(args, ensure_ascii=False)
+    return message
 
 
 def compact_result(result: dict) -> str:
@@ -138,6 +178,7 @@ def request_messages(
     post_write_check: dict | None = None,
     delivery_planning: bool = False,
     delivery_focus: bool = False,
+    extended: bool = False,
 ) -> list[dict]:
     """Keep the task, all assistant calls and a matching result for each ID."""
     budget = f"\nYou have {turns_left} calls left including this one and finish."
@@ -157,7 +198,8 @@ def request_messages(
             # search result can include unrelated records in the same state.
             retained.clear()
         retained.update(form_views[-2:])
-    recent_start = len(history) - 2 * RECENT_PAIRS
+    image_start = len(history) - 2 * RECENT_PAIRS
+    recent_start = extended_start(history) if extended else image_start
     for i in range(len(history) - 1, 1, -1):
         message = history[i]
         if planning and message["role"] == "assistant":
@@ -172,12 +214,16 @@ def request_messages(
                 messages[i]["tool_calls"][0]["function"]["arguments"] = json.dumps(
                     args, ensure_ascii=False
                 )
+            if extended and i < recent_start:
+                messages[i] = compact_code(messages[i])
             continue
         if message["role"] != "tool":
+            if extended and message["role"] == "assistant" and i < recent_start:
+                messages[i] = compact_code(message)
             continue
         content = message["content"]
         if isinstance(content, list):
-            omit = i not in retained if retained is not None else seen_image and i < recent_start
+            omit = i not in retained if retained is not None else seen_image and i < image_start
             if omit:
                 messages[i] = {**message, "content": "Older image omitted. Reopen if needed."}
             seen_image = True
