@@ -6,16 +6,21 @@ import mimetypes
 import re
 import sys
 import tempfile
+import unicodedata
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from time import monotonic
-from urllib.parse import quote, urldefrag, urljoin, urlsplit
+from urllib.parse import quote, urldefrag, urlencode, urljoin, urlsplit, urlunsplit
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_BATCH_URLS = 25
 MAX_BATCH_FILE_BYTES = 64 * 1024
 MAX_BATCH_BYTES = 32 * 1024 * 1024
 BATCH_SECONDS = 20
+MAX_SUBMIT_BYTES = 64 * 1024
+SUBMIT_TEXT_CHARS = 3000
+CONFIRM_WORDS = re.compile(r"xác nhận|\bconfirm(ation)?\b", re.IGNORECASE)
+DONE_WORDS = re.compile(r"(đã|được) xác nhận|thành công|success|confirmed", re.IGNORECASE)
 FILE_TYPES = {
     "application/pdf": ".pdf",
     "image/png": ".png",
@@ -76,6 +81,9 @@ class Page(HTMLParser):
         self.form = None
         self.select = None
         self.option = None
+        self.textarea = None
+        self.headings = []
+        self.heading = None
         self.tables = []
         self.stack = []
 
@@ -87,6 +95,9 @@ class Page(HTMLParser):
             self.hidden = tag
         elif tag == "title":
             self.inside_title = True
+        elif tag in ("h1", "h2", "h3"):
+            self.heading = []
+            self.headings.append(self.heading)
         elif tag == "base" and not self.base_seen and "href" in attrs:
             self.base = resolve_url(self.base, attrs["href"])
             self.base_seen = True
@@ -115,6 +126,8 @@ class Page(HTMLParser):
                 if tag == "select":
                     field["options"] = []
                     self.select = field
+                elif tag == "textarea":
+                    self.textarea = (field, [])
                 self.form["fields"].append(field)
         elif tag == "option" and self.select is not None:
             self.handle_endtag("option")
@@ -137,6 +150,12 @@ class Page(HTMLParser):
             if tag == self.hidden:
                 self.hidden = None
             return
+        if tag in ("textarea", "form") and self.textarea is not None:
+            field, parts = self.textarea
+            field["value"] = "".join(parts)
+            self.textarea = None
+        if tag in ("h1", "h2", "h3"):
+            self.heading = None
         if tag == "title":
             self.inside_title = False
         elif tag == "a" and self.link is not None:
@@ -188,6 +207,10 @@ class Page(HTMLParser):
             self.title.append(value)
             return
         self.text.append(value)
+        if self.textarea is not None:
+            self.textarea[1].append(value)
+        if self.heading is not None:
+            self.heading.append(value)
         if self.link is not None:
             self.link["parts"].append(value)
         if self.stack and self.stack[-1][2]:
@@ -226,6 +249,24 @@ def fetch(
     max_bytes: int = MAX_BYTES,
     deadline: float | None = None,
 ):
+    _, _, url, headers, data = _request(
+        url, allowed, cookie, max_bytes=max_bytes, deadline=deadline
+    )
+    return url, headers, data
+
+
+def _request(
+    url: str,
+    allowed: set[tuple[str, str, int]],
+    cookie: str,
+    *,
+    method: str = "GET",
+    body: bytes | None = None,
+    check_status: bool = True,
+    max_bytes: int = MAX_BYTES,
+    deadline: float | None = None,
+):
+    """Return (status, final method, url, headers, data). Never resends on failure."""
     for _ in range(6):
         target = origin(url)
         if target not in allowed:
@@ -250,15 +291,27 @@ def fetch(
         )
         connection = connect(host, port, timeout=timeout)
         try:
-            connection.request("GET", path, headers={"Cookie": cookie})
+            if body is None:
+                connection.request(method, path, headers={"Cookie": cookie})
+            else:
+                content_type = "application/x-www-form-urlencoded; charset=utf-8"
+                connection.request(
+                    method,
+                    path,
+                    body=body,
+                    headers={"Cookie": cookie, "Content-Type": content_type},
+                )
             with connection.getresponse() as response:
                 location = response.getheader("Location")
                 if response.status in (301, 302, 303, 307, 308) and location:
                     url = urldefrag(resolve_url(url, location)).url
+                    # 307/308 keep the method and body; the others continue as GET.
+                    if response.status < 307:
+                        method, body = "GET", None
                     if deadline is not None and monotonic() >= deadline:
                         raise WebReadError("Batch time limit reached.")
                     continue
-                if not 200 <= response.status < 300:
+                if check_status and not 200 <= response.status < 300:
                     raise WebReadError(
                         f"HTTP {response.status}. Check the URL and the session."
                     )
@@ -271,7 +324,7 @@ def fetch(
                     raise WebReadError(
                         "Response exceeds the remaining batch byte limit. Read this URL alone."
                     )
-                return url, response.headers, data
+                return response.status, method, url, response.headers, data
         finally:
             connection.close()
     raise WebReadError("Too many redirects.")
@@ -322,6 +375,45 @@ def preview(snapshot: dict) -> dict:
     }
 
 
+def redact(document: dict, cookie: str) -> str:
+    """JSON text with the session cookie removed; the app may echo it in HTML."""
+    encoded = json.dumps(document, ensure_ascii=False)
+    secrets = {cookie}
+    for pair in cookie.split(";"):
+        name, separator, value = pair.strip().partition("=")
+        if separator and value:
+            secrets.add(name + "=" + value)
+            if len(value) >= 8:
+                secrets.add(value)
+    for value in sorted(secrets, key=len, reverse=True):
+        encoded = encoded.replace(
+            json.dumps(value, ensure_ascii=False)[1:-1], "[redacted]"
+        )
+    return encoded
+
+
+def media_type_of(url: str, headers) -> str:
+    media_type = headers.get_content_type() if headers.get("Content-Type") else ""
+    if media_type in ("", "application/octet-stream"):
+        name = headers.get_filename() or urlsplit(url).path
+        media_type = mimetypes.guess_type(name)[0] or media_type
+    return media_type
+
+
+def parse_html(url: str, headers, data: bytes, media_type: str) -> Page | None:
+    if media_type not in ("text/html", "application/xhtml+xml") and not (
+        not media_type
+        and re.match(rb"\s*<(?:!doctype\s+html|html\b)", data, re.IGNORECASE)
+    ):
+        return None
+    page = Page(url)
+    page.feed(
+        data.decode(headers.get_content_charset() or "utf-8-sig", errors="replace")
+    )
+    page.close()
+    return page
+
+
 def _read_web(
     url: str,
     allowed: set[tuple[str, str, int]],
@@ -336,34 +428,10 @@ def _read_web(
         url, headers, data = fetch(
             url, allowed, cookie, max_bytes=max_bytes, deadline=deadline
         )
-    media_type = headers.get_content_type() if headers.get("Content-Type") else ""
-    if media_type in ("", "application/octet-stream"):
-        name = headers.get_filename() or urlsplit(url).path
-        media_type = mimetypes.guess_type(name)[0] or media_type
-    if media_type in ("text/html", "application/xhtml+xml") or (
-        not media_type
-        and re.match(rb"\s*<(?:!doctype\s+html|html\b)", data, re.IGNORECASE)
-    ):
-        page = Page(url)
-        document = data.decode(
-            headers.get_content_charset() or "utf-8-sig", errors="replace"
-        )
-        page.feed(document)
-        page.close()
-        snapshot = page.snapshot(url)
-        # The app may echo the request header or a session identifier in HTML.
-        encoded = json.dumps(snapshot, ensure_ascii=False)
-        secrets = {cookie}
-        for pair in cookie.split(";"):
-            name, separator, value = pair.strip().partition("=")
-            if separator and value:
-                secrets.add(name + "=" + value)
-                if len(value) >= 8:
-                    secrets.add(value)
-        for value in sorted(secrets, key=len, reverse=True):
-            encoded = encoded.replace(
-                json.dumps(value, ensure_ascii=False)[1:-1], "[redacted]"
-            )
+    media_type = media_type_of(url, headers)
+    page = parse_html(url, headers, data, media_type)
+    if page is not None:
+        encoded = redact(page.snapshot(url), cookie)
         snapshot = json.loads(encoded)
         return (
             {
@@ -547,9 +615,160 @@ def read_batch(
     return summary
 
 
+def form_pairs(fields: dict) -> list[tuple[str, str]]:
+    pairs = []
+    for name, value in fields.items():
+        for item in value if isinstance(value, list) else [value]:
+            text = str(item).lower() if isinstance(item, bool) else str(item)
+            pairs.append((name, text))
+    return pairs
+
+
+def _plain(value: str) -> str:
+    return unicodedata.normalize("NFC", value).replace("\r\n", "\n")
+
+
+def confirm_actions(
+    forms: list[dict], headings: list[str], sent: list[tuple[str, str]], *, echo: bool
+) -> list[str]:
+    """Actions of POST forms that suggest the submitted change is still pending."""
+    posts = [
+        form
+        for form in forms
+        if form["method"] == "POST" and not re.search(r"log[-_]?(out|off)", form["action"])
+    ]
+    titled = any(
+        CONFIRM_WORDS.search(text) and not DONE_WORDS.search(text)
+        for text in map(_plain, headings)
+    )
+    values = {
+        _plain(value)
+        for name, value in sent
+        if value and not re.search(r"csrf|token|submit|^_", name, re.IGNORECASE)
+    }
+    actions = []
+    for form in posts:
+        hidden, editable = set(), False
+        for field in form["fields"]:
+            kind = field["type"].lower()
+            if kind == "hidden":
+                hidden.add(_plain(field.get("value", "")))
+            elif kind not in ("submit", "button", "reset", "image", "checkbox", "password"):
+                editable = True
+        # A replay form holds every sent value and asks for no new input.
+        if titled or (echo and values and not editable and values <= hidden):
+            actions.append(form["action"])
+    return list(dict.fromkeys(actions))
+
+
+def compact_forms(forms: list[dict]) -> list[dict]:
+    result = []
+    for form in forms[:8]:
+        fields = []
+        for field in form["fields"][:100]:
+            field = dict(field)
+            if len(field.get("value", "")) > 4000:
+                field.update(value=field["value"][:4000], truncated=True)
+            if len(field.get("options", [])) > 40:
+                field.update(option_count=len(field["options"]), options=field["options"][:40])
+            fields.append(field)
+        result.append({**form, "fields": fields})
+    return result
+
+
+def submit_web(
+    url: str,
+    fields: dict,
+    method: str,
+    allowed: set[tuple[str, str, int]],
+    cookie: str,
+) -> dict:
+    if origin(url) not in allowed:
+        raise WebReadError("Use an origin named in the task.")
+    sent = form_pairs(fields)
+    encoded_fields = urlencode(sent)
+    body = None
+    if method == "POST":
+        body = encoded_fields.encode("ascii")
+    else:  # Like a browser, a GET form replaces the query of its action.
+        url = urlunsplit(urlsplit(url)._replace(query=encoded_fields, fragment=""))
+    try:
+        status, final_method, url, headers, data = _request(
+            url, allowed, cookie, method=method, body=body, check_status=False
+        )
+    except (WebReadError, OSError, http.client.HTTPException, ValueError) as exc:
+        reason = str(exc) if isinstance(exc, WebReadError) else "No complete response."
+        return unknown_outcome(url, reason)
+    media_type = media_type_of(url, headers)
+    page = parse_html(url, headers, data, media_type)
+    pending = []
+    if page is not None:
+        snapshot = page.snapshot(url)
+        if method == "POST" and 200 <= status < 300:
+            headings = [snapshot["title"], *(clean(parts) for parts in page.headings)]
+            # After a redirect to GET the page is a result view, not a replay form.
+            pending = confirm_actions(
+                snapshot["forms"], headings, sent, echo=final_method == "POST"
+            )
+    else:
+        readable = media_type.startswith("text/") or media_type.endswith("json")
+        text = data.decode("utf-8", errors="replace") if readable else ""
+        snapshot = {"url": url, "title": "", "text": text, "forms": []}
+    snapshot = json.loads(redact({**snapshot, "confirm_actions": pending}, cookie))
+    pending = snapshot.pop("confirm_actions")
+    text = snapshot["text"]
+    if len(text) > SUBMIT_TEXT_CHARS:
+        text = text[:2000] + "\n[...]\n" + text[-900:]
+    result = {
+        "http_status": status,
+        "url": snapshot["url"],
+        "title": snapshot["title"][:180],
+        "needs_confirmation": bool(pending),
+        "text": text,
+        "forms": compact_forms(snapshot["forms"]),
+        "data_path": save(json.dumps(snapshot, ensure_ascii=False).encode(), ".json"),
+    }
+    if pending:
+        result["confirm_actions"] = pending
+        result["next_step"] = (
+            "Not applied yet. web_submit the confirmation form's action with all its "
+            "fields, then web_get the record to verify."
+        )
+    elif status >= 400:
+        result["next_step"] = (
+            "The request failed. Read the message, check current state and fix the fields."
+        )
+    return result
+
+
+def unknown_outcome(url: str, reason: str) -> dict:
+    return {
+        "url": url,
+        "outcome": "unknown",
+        "error": (
+            f"{reason} The request may have been applied. Do not resend it until web_get "
+            "shows the current state."
+        ),
+    }
+
+
 def main():
     try:
-        if sys.argv[1] == "--batch":
+        if sys.argv[1] == "--submit":
+            request = json.loads(sys.argv[2])
+            allowed = {tuple(item) for item in json.loads(sys.argv[3])}
+            cookie = Path("/app/.session").read_text(encoding="utf-8").strip()
+            if not cookie or any(ord(char) < 32 for char in cookie):
+                print(
+                    json.dumps(
+                        {"error": "The task session cookie is missing or invalid."}
+                    )
+                )
+                return
+            result = submit_web(
+                request["url"], request["fields"], request["method"], allowed, cookie
+            )
+        elif sys.argv[1] == "--batch":
             payload = json.loads(sys.argv[2])
             allowed = {tuple(item) for item in json.loads(sys.argv[3])}
             if not isinstance(payload, dict):

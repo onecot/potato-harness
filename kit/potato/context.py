@@ -236,6 +236,16 @@ def request_messages(
                     **message,
                     "content": compact_vision_facts(content, OLD_TEXT_LIMIT),
                 }
+            elif i < recent_start and result.get("source") == "web_submit":
+                summary = {
+                    key: result[key]
+                    for key in (
+                        "source", "url", "title", "http_status", "needs_confirmation",
+                        "confirm_actions", "data_path", "outcome", "error",
+                    )
+                    if key in result
+                }
+                messages[i] = {**message, "content": json.dumps(summary, ensure_ascii=False)}
             elif i < recent_start and result.get("source") == "web_get" and (
                 "data_path" in result or "result_path" in result
             ):

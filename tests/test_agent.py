@@ -20,6 +20,7 @@ from potato.agent import (
     SYSTEM_PROMPT,
     WEB_BATCH_PROMPT,
     WEB_PROMPT,
+    WEB_SUBMIT_PROMPT,
     Potato,
 )
 from potato.tools import PLAN_LIMIT, parse_call, tool_definitions
@@ -359,6 +360,62 @@ class PotatoTest(IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.read_trace().extra["stop_reason"], "finish")
 
+    async def test_finish_is_blocked_until_each_confirmation_is_submitted(self):
+        site = "http://shop.local:8080"
+
+        def submit(path, fields, call_id):
+            arguments = {"url": site + path, "fields": fields}
+            return reply(tool(json.dumps(arguments), "web_submit", call_id))
+
+        def page(pending, record="", status=200):
+            form = {
+                "action": site + "/confirm",
+                "method": "POST",
+                "fields": [{"name": "id", "type": "hidden", "value": record}],
+            }
+            payload = {"http_status": status, "needs_confirmation": pending}
+            if pending:
+                payload.update(forms=[form], confirm_actions=[site + "/confirm"])
+            return ExecResult(return_code=0, stdout=json.dumps(payload))
+
+        self.env.exec.side_effect = [
+            page(True, "7"),
+            page(True, "8"),
+            page(False),
+            page(False, status=400),
+            page(False),
+        ]
+        self.create.side_effect = [
+            submit("/approve", {"id": 7}, "a"),
+            submit("/approve", {"id": 8}, "b"),
+            submit("/confirm", {"id": "7"}, "c"),
+            submit("/confirm", {"id": "8"}, "d"),  # A failed step resolves nothing.
+            reply(tool("{}", "finish", "early")),
+            submit("/confirm", {"id": "8"}, "e"),
+            reply(tool("{}", "finish", "done")),
+        ]
+        await self.agent.run(f"Approve on {site} using /app/.session", self.env, self.context)
+        trace = self.read_trace()
+        blocked = [s.extra["verify_blocked"] for s in trace.steps if "verify_blocked" in (s.extra or {})]
+        self.assertEqual(len(blocked), 1)
+        self.assertEqual(len(blocked[0]), 1)
+        self.assertIn("not applied", blocked[0][0])
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+        self.assertTrue(trace.agent.extra["web_submit"])
+
+    async def test_web_submit_can_be_disabled(self):
+        self.agent.options = Potato.parse_options({"web_submit": False})
+        self.create.return_value = reply(tool("{}", "finish"))
+        await self.agent.run(
+            "Read http://shop.local:8080 using /app/.session", self.env, self.context
+        )
+        names = {t["function"]["name"] for t in self.create.await_args.kwargs["tools"]}
+        self.assertIn("web_get", names)
+        self.assertNotIn("web_submit", names)
+        trace = self.read_trace()
+        self.assertNotIn("web_submit", trace.agent.extra)
+        self.assertNotIn("web_submit", trace.steps[0].message)
+
     async def test_bad_web_get_arguments_return_feedback_then_valid_call_runs(self):
         url = "http://shop.local:8080/orders"
         secret_like = "do-not-echo-this-command"
@@ -507,7 +564,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         trace = self.read_trace()
         self.assertEqual(
             trace.steps[0].message,
-            SYSTEM_PROMPT + WEB_PROMPT + WEB_BATCH_PROMPT
+            SYSTEM_PROMPT + WEB_PROMPT + WEB_SUBMIT_PROMPT + WEB_BATCH_PROMPT
             + "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
             "Use page=N to render another page, then call view_image with the returned image_path."
             + DELIVERY_PLAN_PROMPT
@@ -548,7 +605,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         trace = self.read_trace()
         self.assertEqual(
             trace.steps[0].message,
-            SYSTEM_PROMPT + WEB_PROMPT
+            SYSTEM_PROMPT + WEB_PROMPT + WEB_SUBMIT_PROMPT
             + "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
             "Use page=N to render another page, then call view_image with the returned image_path.",
         )

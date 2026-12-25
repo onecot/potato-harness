@@ -19,7 +19,7 @@ from openai.types.chat import ChatCompletion
 
 from .desktop import ACTIONS, Desktop
 from .python_session import PythonSession
-from .web import WEB_GET, WEB_GET_BATCH, web_get
+from .web import WEB_GET, WEB_GET_BATCH, WEB_SUBMIT, web_get, web_submit
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 PDF_CHARS = 8000
@@ -161,6 +161,7 @@ def tool_definitions(
     pdf_render: bool = True,
     file_copy: bool = False,
     output_paths: list[str] | None = None,
+    web_forms: bool = True,
 ) -> list[dict]:
     """Request a checklist alongside the action without spending a separate turn."""
     copy_enabled = file_copy and bool(output_paths) and desktop is None
@@ -172,7 +173,8 @@ def tool_definitions(
         local = [] if desktop.backend.name == "http" else TOOLS[:-1]
         tools = [*desktop.definitions(), *local, FINISH]
     elif web:
-        tools = [*TOOLS[:-1], WEB_GET_BATCH if web_batch else WEB_GET, FINISH]
+        forms = [WEB_SUBMIT] if web_forms else []
+        tools = [*TOOLS[:-1], WEB_GET_BATCH if web_batch else WEB_GET, *forms, FINISH]
     tools = deepcopy(tools)
     read_pdf_tool = next(
         (tool for tool in tools if tool["function"]["name"] == "read_pdf"), None
@@ -214,6 +216,7 @@ def parse_call(
     response: ChatCompletion, *, planning: bool = False, desktop: Desktop | None = None,
     web: bool = False, web_batch: bool = True, pdf_render: bool = True,
     file_copy: bool = False, output_paths: list[str] | None = None,
+    web_forms: bool = True,
 ) -> ToolCall:
     """Validate the actual response before dispatching a tool."""
     choice = response.choices[0]
@@ -298,6 +301,21 @@ def parse_call(
                     raise ToolArgumentsError(tool_call)
             elif not isinstance(value, str) or not value.strip() or "\x00" in value:
                 raise ToolArgumentsError(tool_call)
+    elif name == "web_submit" and web and web_forms and desktop is None:
+        allowed = {"url", "fields", "method"} | ({"plan"} if planning else set())
+        url, fields = args.get("url"), args.get("fields")
+        if (
+            set(args) - allowed
+            or not isinstance(url, str) or not url.strip() or "\x00" in url
+            or not isinstance(fields, dict)
+            or args.get("method", "POST") not in ("POST", "GET")
+            or not all(
+                isinstance(item, (str, int, float))
+                for value in fields.values()
+                for item in (value if isinstance(value, list) else [value])
+            )
+        ):
+            raise ToolArgumentsError(tool_call)
     elif name == "finish":
         if set(args) - {"reason"} or not isinstance(args.get("reason", ""), str):
             raise ToolArgumentsError(tool_call)
@@ -771,6 +789,16 @@ async def execute_tool(
             timeout_sec,
             file=call.arguments.get("file"),
             web_batch=web_batch,
+        )
+        feedback = json.dumps(payload, ensure_ascii=False)
+    elif call.function_name == "web_submit" and web_origins and desktop is None:
+        payload = await web_submit(
+            call.arguments["url"],
+            call.arguments["fields"],
+            web_origins,
+            environment,
+            timeout_sec,
+            method=call.arguments.get("method", "POST"),
         )
         feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "read_pdf":

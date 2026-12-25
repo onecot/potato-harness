@@ -9,10 +9,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs
 
 from potato.desktop import desktop_for
 from potato.tools import tool_definitions
-from potato.web import web_get, web_origins
+from potato.web import web_get, web_origins, web_submit
 from potato.web_reader import (
     MAX_BATCH_FILE_BYTES,
     MAX_BATCH_URLS,
@@ -20,6 +21,7 @@ from potato.web_reader import (
     fetch,
     read_batch,
     read_web,
+    submit_web,
 )
 
 SITE = "http://shop.local:8080"
@@ -443,3 +445,146 @@ class WebBatchTest(TestCase):
         self.assertTrue(document["results"][0]["ok"])
         self.assertIn("byte limit", result["errors"][0]["error"])
         self.assertIn("byte limit", document["results"][1]["error"])
+
+
+CONFIRM_PAGE = (
+    "<title>Xác nhận thao tác</title><style>body{{color:red}}</style>"
+    '<h1>Xác nhận thao tác</h1><form method="post" action="/confirm">'
+    '<input type="hidden" name="id" value="{id}">'
+    '<input type="hidden" name="note" value="{note}">'
+    "<button>Đồng ý</button></form>"
+)
+
+
+class FormHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def reply(self, status, body="", location=None):
+        data = body.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        if location:
+            self.send_header("Location", location)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.server.requests.append(("GET", self.path, ""))
+        # An ordinary record page with its own POST forms.
+        self.reply(
+            200,
+            "<title>Phiếu 7</title><h1>Đã xác nhận</h1>"
+            '<form method="post" action="/comment"><input type="hidden" name="id" value="7">'
+            '<textarea name="text">nháp</textarea></form>'
+            '<form method="post" action="/logout"><input type="hidden" name="id" value="7"></form>',
+        )
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode("ascii")
+        self.server.requests.append(("POST", self.path, body))
+        self.server.cookies.append(self.headers["Cookie"])
+        fields = parse_qs(body)
+        if self.path == "/approve":
+            page = CONFIRM_PAGE.format(id=fields["id"][0], note=fields.get("note", [""])[0])
+            self.reply(200, page + f"<p>{self.headers['Cookie']}</p>")
+        elif self.path == "/redirect":
+            self.reply(303, location="/record")
+        elif self.path == "/keep":
+            self.reply(307, location="/comment")
+        elif self.path == "/offsite":
+            self.reply(303, location="http://elsewhere.local/record")
+        elif self.path == "/bad":
+            self.reply(400, "<title>Lỗi</title><p>Thiếu lý do</p>")
+        elif self.path == "/drop":
+            self.close_connection = True
+        else:
+            self.reply(200, "<title>Phiếu 7</title><p>Đã lưu</p>")
+
+
+class WebSubmitTest(TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), FormHandler)
+        self.server.requests, self.server.cookies = [], []
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.allowed = {("http", "127.0.0.1", self.server.server_port)}
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 3)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def submit(self, path, fields, method="POST"):
+        result = submit_web(
+            self.base + path, fields, method, self.allowed, "session=topsecret123"
+        )
+        if "data_path" in result:
+            self.addCleanup(Path(result["data_path"]).unlink, missing_ok=True)
+        return result
+
+    def test_success_sends_repeated_and_vietnamese_fields(self):
+        result = self.submit("/save", {"tag": ["a", "b"], "note": "Đã duyệt", "ok": True})
+        self.assertEqual((result["http_status"], result["needs_confirmation"]), (200, False))
+        self.assertIn("Đã lưu", result["text"])
+        self.assertEqual(
+            parse_qs(self.server.requests[0][2]),
+            {"tag": ["a", "b"], "note": ["Đã duyệt"], "ok": ["true"]},
+        )
+        self.assertEqual(self.server.cookies, ["session=topsecret123"])
+
+    def test_confirmation_page_is_flagged_without_css_or_cookie(self):
+        result = self.submit("/approve", {"id": 7, "note": "Đồng ý"})
+        self.assertTrue(result["needs_confirmation"])
+        self.assertEqual(result["confirm_actions"], [self.base + "/confirm"])
+        self.assertIn("web_get", result["next_step"])
+        self.assertEqual(
+            [field.get("value") for field in result["forms"][0]["fields"][:2]], ["7", "Đồng ý"]
+        )
+        self.assertNotIn("color:red", result["text"])
+        saved = Path(result["data_path"]).read_text(encoding="utf-8")
+        self.assertNotIn("topsecret123", saved + json.dumps(result))
+        done = self.submit("/confirm", {"id": "7", "note": "Đồng ý"})
+        self.assertFalse(done["needs_confirmation"])
+
+    def test_redirects_and_ordinary_pages(self):
+        result = self.submit("/redirect", {"id": "7"})
+        self.assertEqual(result["url"], self.base + "/record")
+        self.assertFalse(result["needs_confirmation"])
+        self.assertEqual(result["forms"][0]["fields"][1]["value"], "nháp")
+        self.assertEqual([r[:2] for r in self.server.requests], [("POST", "/redirect"), ("GET", "/record")])
+        self.server.requests.clear()
+        self.submit("/keep", {"id": "7"})
+        self.assertEqual(self.server.requests[-1], ("POST", "/comment", "id=7"))
+        self.server.requests.clear()
+        result = self.submit("/offsite", {"id": "7"})
+        self.assertEqual(result["outcome"], "unknown")
+        self.assertIn("outside the origins", result["error"])
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_error_pages_and_lost_responses_are_not_resent(self):
+        result = self.submit("/bad", {"id": "7"})
+        self.assertEqual(result["http_status"], 400)
+        self.assertIn("Thiếu lý do", result["text"])
+        self.server.requests.clear()
+        result = self.submit("/drop", {"id": "7"})
+        self.assertEqual(result["outcome"], "unknown")
+        self.assertEqual(len(self.server.requests), 1)
+        with patch("potato.web_reader.http.client.HTTPConnection") as connect:
+            connect.return_value.getresponse.side_effect = TimeoutError
+            result = self.submit("/save", {"id": "7"})
+        self.assertEqual(result["outcome"], "unknown")
+        self.assertIn("Do not resend", result["error"])
+        connect.return_value.request.assert_called_once()
+
+
+class WebSubmitWrapperTest(IsolatedAsyncioTestCase):
+    async def test_scoped_to_origins_and_exec_timeout_is_unknown(self):
+        env = AsyncMock()
+        result = await web_submit("http://other.local/x", {}, ORIGINS, env, 10)
+        self.assertIn("error", result)
+        env.exec.assert_not_awaited()
+        env.exec.side_effect = TimeoutError
+        result = await web_submit(SITE + "/x", {"a": "1"}, ORIGINS, env, 10)
+        self.assertEqual((result["source"], result["outcome"]), ("web_submit", "unknown"))
+        env.exec.assert_awaited_once()

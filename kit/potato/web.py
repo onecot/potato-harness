@@ -11,7 +11,11 @@ from .web_reader import (
     BATCH_SECONDS,
     MAX_BATCH_FILE_BYTES,
     MAX_BATCH_URLS,
+    MAX_SUBMIT_BYTES,
+    form_pairs,
     origin,
+    resolve_url,
+    unknown_outcome,
 )
 
 WEB_GET = {
@@ -61,6 +65,37 @@ WEB_GET_BATCH = {
                 },
             },
             "anyOf": [{"required": ["url"]}, {"required": ["urls"]}, {"required": ["file"]}],
+            "additionalProperties": False,
+        },
+    },
+}
+
+WEB_SUBMIT = {
+    "type": "function",
+    "function": {
+        "name": "web_submit",
+        "description": (
+            "Send a form to an absolute action URL on a site named in the task, using the "
+            "session cookie (application/x-www-form-urlencoded, UTF-8; no file uploads). "
+            "Include hidden fields; use an array for a repeated field. Sent exactly once. "
+            "Returns status, visible text, forms and needs_confirmation."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "maxLength": 4096},
+                "fields": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "anyOf": [
+                            {"type": ["string", "number", "boolean"]},
+                            {"type": "array", "items": {"type": "string"}},
+                        ]
+                    },
+                },
+                "method": {"type": "string", "enum": ["POST", "GET"]},
+            },
+            "required": ["url", "fields"],
             "additionalProperties": False,
         },
     },
@@ -173,3 +208,75 @@ async def web_get(
     return {
         "error": "The batch could not be read. Check the URLs and try again if needed."
     }
+
+
+async def web_submit(
+    url: str,
+    fields: dict,
+    allowed: tuple[tuple[str, str, int], ...],
+    environment: BaseEnvironment,
+    timeout_sec: int,
+    *,
+    method: str = "POST",
+) -> dict:
+    """Run one form request in the container. A lost response is never retried."""
+    try:
+        if len(url) > 4096 or origin(url) not in allowed:
+            return {"error": "Use an absolute URL on an origin named in the task."}
+    except ValueError:
+        return {"error": "Use an absolute HTTP(S) URL without credentials."}
+    payload = json.dumps(
+        {"url": url, "fields": fields, "method": method}, ensure_ascii=False
+    )
+    if len(payload.encode("utf-8", errors="replace")) > MAX_SUBMIT_BYTES:
+        return {"error": "Form data exceeds 64 KiB."}
+    command = shlex.join(
+        ["python3", "-I", "-c", SCRIPT, "--submit", payload, json.dumps(allowed)]
+    )
+    try:
+        result = await environment.exec(command, timeout_sec=min(timeout_sec, 30))
+        data = json.loads(result.stdout or "")
+        if result.return_code == 0 and isinstance(data, dict):
+            return {"source": "web_submit", **data}
+    except (ValueError, TimeoutError, RuntimeError):
+        pass
+    return {"source": "web_submit", **unknown_outcome(url, "No result.")}
+
+
+def track_confirmations(pending: list[dict], arguments: dict, result: dict) -> None:
+    """Keep the list of submits that still wait for their confirmation step."""
+    status = result.get("http_status")
+    method = arguments.get("method", "POST")
+    if method != "POST" or not isinstance(status, int) or status >= 400:
+        return
+    url = resolve_url(arguments["url"], arguments["url"])
+    sent = set(form_pairs(arguments["fields"]))
+    # This submit completes the step whose confirmation form it replays. With several
+    # operations sharing one action, the hidden values tell them apart.
+    same_action = [item for item in pending if url in item["forms"]]
+    done = [item for item in same_action if item["forms"][url] <= sent]
+    if not done and len(same_action) == 1:
+        done = same_action
+    done += [item for item in pending if item["request"] == (url, sent)]
+    pending[:] = [item for item in pending if item not in done]
+    if result.get("needs_confirmation"):
+        forms = {
+            form["action"]: {
+                (field["name"], field.get("value", ""))
+                for field in form["fields"]
+                if field["type"].lower() == "hidden"
+                and not re.search(r"csrf|token|^_", field["name"], re.IGNORECASE)
+            }
+            for form in result.get("forms", [])
+            if form["action"] in result.get("confirm_actions", [])
+        }
+        pending.append({"request": (url, sent), "forms": forms})
+
+
+def confirmation_issues(pending: list[dict]) -> list[str]:
+    return [
+        f"web_submit to {item['request'][0]} is still waiting for confirmation, so the change "
+        f"is not applied. Submit the confirmation form ({', '.join(item['forms'])}) and verify "
+        "with web_get, or correct the report."
+        for item in pending
+    ]

@@ -1,6 +1,7 @@
 """Potato V4.3: a shell, Python, HTTP, vision and desktop agent for Harbor."""
 
 import asyncio
+import json
 import os
 from functools import partial
 from time import monotonic, time
@@ -51,7 +52,7 @@ from .verify import (
     verify_files,
 )
 from .vision import VISION_MODEL, DocumentVision
-from .web import web_origins
+from .web import confirmation_issues, track_confirmations, web_origins
 
 MAX_TOKENS = 8192  # Shared by all trials, including those with thinking enabled.
 TIME_BUDGET = 570  # Leave 30 seconds before Harbor's 600-second cutoff.
@@ -89,9 +90,18 @@ WEB_PROMPT = """
 Use web_get for the task site's pages and attachments. Pass the entry URL or follow returned
 absolute links. For a large table or mailbox, load data_path with json.load in run_python
 and reuse it for analysis and pagination. Use file_path with read_pdf or other local tools
-for attachments. Use run_python for requested form submissions using the observed method
-and fields, then read back the changed record before reporting it. When all pages or all
-messages are requested, follow pagination until complete.
+for attachments. When all pages or all messages are requested, follow pagination until complete.
+"""
+
+WEB_SUBMIT_PROMPT = """
+Use web_submit for requested form submissions with the observed action, method and fields;
+do not write your own requests. HTTP 200 does not prove a change was saved: complete any
+confirmation step, then read back the changed record with web_get before reporting it.
+"""
+
+WEB_SCRIPT_PROMPT = """
+Use run_python for requested form submissions using the observed method and fields, then
+read back the changed record before reporting it.
 """
 
 WEB_BATCH_PROMPT = """
@@ -169,6 +179,7 @@ class PotatoOptions(AgentOptions):
     verify: bool = True
     web: bool = True
     web_batch: bool = False
+    web_submit: bool = True
     desktop: bool = True
     desktop_vision: Literal["off", "feedback", "targets"] = "targets"
     vision_facts: bool = False
@@ -525,6 +536,7 @@ class Potato(BaseAgent):
                 prompt += BROWSER_PROMPT
         elif origins:
             prompt += WEB_PROMPT
+            prompt += WEB_SUBMIT_PROMPT if self.options.web_submit else WEB_SCRIPT_PROMPT
             if self.options.web_batch:
                 prompt += WEB_BATCH_PROMPT
         copy_files_enabled = self.options.file_copy and bool(copy_paths) and desktop is None
@@ -553,6 +565,7 @@ class Potato(BaseAgent):
             pdf_render=self.options.pdf_render,
             file_copy=self.options.file_copy,
             output_paths=copy_paths,
+            web_forms=self.options.web_submit,
         )
         if planning:
             prompt += DELIVERY_PLAN_PROMPT if self.options.delivery_planning else PLAN_PROMPT
@@ -593,6 +606,11 @@ class Potato(BaseAgent):
                     **({"vision_facts": True} if self.options.vision_facts else {}),
                     **({"web_get": True} if origins else {}),
                     **(
+                        {"web_submit": True}
+                        if origins and self.options.web_submit
+                        else {}
+                    ),
+                    **(
                         {"web_batch": True}
                         if origins and self.options.web_batch
                         else {}
@@ -616,6 +634,7 @@ class Potato(BaseAgent):
         messages = [{"role": s.source, "content": s.message} for s in trajectory.steps]
         form_views: tuple[int, ...] = ()
         verify_blocks = 0
+        unconfirmed: list[dict] = []
         pending_checkpoint = False
         checkpoint_statuses: list[dict[str, str]] | None = None
         checkpoint_issues: list[str] | None = None
@@ -719,6 +738,7 @@ class Potato(BaseAgent):
                             pdf_render=self.options.pdf_render,
                             file_copy=copy_files_enabled,
                             output_paths=copy_paths,
+                            web_forms=self.options.web_submit,
                         )
                     except ToolArgumentsError as exc:
                         advertised = next(
@@ -787,6 +807,7 @@ class Potato(BaseAgent):
                                     instruction, environment, min(10, remaining_timeout(deadline)),
                                     legacy=not (progress_checkpoints or self.options.post_write_verify),
                                 )
+                            issues = [*issues, *confirmation_issues(unconfirmed)]
                         if issues:
                             verify_blocks += 1
                             step.extra["verify_blocked"] = issues
@@ -831,6 +852,8 @@ class Potato(BaseAgent):
                             vision=vision,
                             output_limit=EXTENDED_OUTPUT_CHARS if extended else OUTPUT_CHARS,
                         )
+                        if call.function_name == "web_submit" and origins:
+                            track_confirmations(unconfirmed, call.arguments, json.loads(feedback))
                         if post_write_action:
                             remaining = max(0, int(deadline - monotonic()))
                             post_action_snapshot = (
