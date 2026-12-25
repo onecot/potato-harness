@@ -12,6 +12,7 @@ import httpx
 from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories import Trajectory
+from harbor.utils.trajectory_utils import compute_model_usage
 from openai import APIConnectionError, APITimeoutError, RateLimitError
 from openai.types.chat import ChatCompletion
 from potato.agent import (
@@ -22,6 +23,7 @@ from potato.agent import (
     Potato,
 )
 from potato.tools import PLAN_LIMIT, parse_call, tool_definitions
+from potato.vision import VISION_MAX_TOKENS, VISION_MODEL
 
 
 def reply(*calls, response_id="response-1"):
@@ -49,6 +51,42 @@ def tool(arguments, name="run_shell", call_id="call-1"):
         "type": "function",
         "function": {"name": name, "arguments": arguments},
     }
+
+
+def facts_reply(content=None, response_id="vision-1"):
+    return ChatCompletion.model_validate(
+        {
+            "id": response_id,
+            "object": "chat.completion",
+            "model": VISION_MODEL,
+            "created": 1,
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": content
+                        if content is not None
+                        else json.dumps(
+                            {
+                                "facts": [
+                                    {
+                                        "fact": "Total is 123,456 VND",
+                                        "source": "total row",
+                                        "confidence": "high",
+                                        "uncertain": False,
+                                    }
+                                ],
+                                "uncertain": ["faint stamp"],
+                            }
+                        ),
+                    },
+                }
+            ],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050},
+        }
+    )
 
 
 class PlanningArgsTest(TestCase):
@@ -763,6 +801,132 @@ class PotatoTest(IsolatedAsyncioTestCase):
         source = result.content[0].source
         self.assertEqual(source.media_type, "image/png")
         self.assertEqual((self.agent.logs_dir / source.path).read_bytes(), base64.b64decode(png))
+
+    async def test_vision_facts_default_off_keeps_image_and_no_subcall(self):
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        self.create.side_effect = [
+            reply(tool('{"path":"/app/doc.png"}', "view_image", "image-id")),
+            reply(tool("{}", "finish", "done"), response_id="r2"),
+        ]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=png)
+        await self.agent.run("Inspect the document", self.env, self.context)
+        self.assertEqual(self.create.await_count, 2)
+        history = self.create.await_args_list[1].kwargs["messages"]
+        self.assertEqual(
+            history[-1]["content"][0],
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + png}},
+        )
+        trace = self.read_trace()
+        self.assertNotIn("vision_facts", trace.agent.extra)
+        self.assertTrue(all(step.model_name is None for step in trace.steps))
+
+    async def test_vision_facts_replaces_image_and_records_separate_model_usage(self):
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        self.agent.options = Potato.parse_options(
+            {"vision_facts": "true", "delivery_planning": False}
+        )
+        self.create.side_effect = [
+            reply(tool('{"path":"/app/doc.png"}', "view_image", "image-id")),
+            facts_reply(),
+            reply(tool("{}", "finish", "done"), response_id="r2"),
+        ]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=png)
+        await self.agent.run("Inspect the document", self.env, self.context)
+
+        calls = self.create.await_args_list
+        self.assertEqual(len(calls), 3)
+        vision_request = calls[1].kwargs
+        self.assertEqual(vision_request["model"], VISION_MODEL)
+        self.assertEqual(vision_request["max_tokens"], VISION_MAX_TOKENS)
+        self.assertLessEqual(vision_request["timeout"], 45)
+        vision_content = vision_request["messages"][-1]["content"]
+        self.assertEqual(
+            vision_content[1]["image_url"]["url"], "data:image/png;base64," + png
+        )
+        tool_message = calls[2].kwargs["messages"][-1]
+        self.assertIsInstance(tool_message["content"], str)
+        facts = json.loads(tool_message["content"])
+        self.assertEqual(facts["source"], "vision_facts")
+        self.assertEqual(facts["facts"][0]["fact"], "Total is 123,456 VND")
+        self.assertEqual(facts["facts"][0]["source"], "total row")
+        self.assertEqual(facts["uncertain"], ["faint stamp"])
+
+        trace = self.read_trace()
+        self.assertTrue(trace.agent.extra["vision_facts"])
+        self.assertEqual(len(trace.steps), 5)
+        self.assertEqual(trace.steps[2].metrics.prompt_tokens, 42)
+        self.assertEqual(trace.steps[3].model_name, VISION_MODEL)
+        self.assertEqual(trace.steps[3].metrics.prompt_tokens, 1000)
+        self.assertEqual(trace.steps[3].metrics.completion_tokens, 50)
+        self.assertEqual(trace.steps[3].extra["outcome"], "facts")
+        self.assertEqual(trace.steps[3].extra["vision_subcall"], True)
+        self.assertEqual(self.context.n_input_tokens, 42 + 1000 + 42)
+        self.assertEqual(self.context.n_output_tokens, 8 + 50 + 8)
+        usage = compute_model_usage(trace)
+        self.assertEqual(usage["test-model"].n_input_tokens, 84)
+        self.assertEqual(usage[VISION_MODEL].n_input_tokens, 1000)
+        self.assertEqual(usage[VISION_MODEL].n_output_tokens, 50)
+
+    async def test_vision_facts_failure_falls_back_to_original_image(self):
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        self.agent.options = Potato.parse_options(
+            {"vision_facts": "true", "delivery_planning": False}
+        )
+        self.create.side_effect = [
+            reply(tool('{"path":"/app/doc.png"}', "view_image", "image-id")),
+            RuntimeError("vision gateway failed"),
+            reply(tool("{}", "finish", "done"), response_id="r2"),
+        ]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=png)
+        await self.agent.run("Inspect the document", self.env, self.context)
+        history = self.create.await_args_list[2].kwargs["messages"]
+        self.assertEqual(
+            history[-1]["content"],
+            [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + png}}],
+        )
+        trace = self.read_trace()
+        self.assertTrue(trace.has_multimodal_content())
+        self.assertEqual(len(trace.steps), 4)
+
+    async def test_vision_facts_malformed_response_falls_back_and_records_usage(self):
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        self.agent.options = Potato.parse_options(
+            {"vision_facts": "true", "delivery_planning": False}
+        )
+        self.create.side_effect = [
+            reply(tool('{"path":"/app/doc.png"}', "view_image", "image-id")),
+            facts_reply(content="not json"),
+            reply(tool("{}", "finish", "done"), response_id="r2"),
+        ]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=png)
+        await self.agent.run("Inspect the document", self.env, self.context)
+        history = self.create.await_args_list[2].kwargs["messages"]
+        self.assertIsInstance(history[-1]["content"], list)
+        trace = self.read_trace()
+        self.assertEqual(trace.steps[3].extra["outcome"], "fallback")
+        self.assertEqual(trace.steps[3].metrics.prompt_tokens, 1000)
+
+    async def test_vision_facts_reuses_cached_facts_for_identical_content(self):
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        self.agent.options = Potato.parse_options(
+            {"vision_facts": "true", "delivery_planning": False}
+        )
+        self.create.side_effect = [
+            reply(tool('{"path":"/app/a.png"}', "view_image", "first")),
+            facts_reply(),
+            reply(tool('{"path":"/app/b.png"}', "view_image", "second"), response_id="r2"),
+            reply(tool("{}", "finish", "done"), response_id="r3"),
+        ]
+        self.env.exec.return_value = ExecResult(return_code=0, stdout=png)
+        await self.agent.run("Inspect both documents", self.env, self.context)
+        self.assertEqual(self.create.await_count, 4)
+        first_tool = self.create.await_args_list[2].kwargs["messages"][-1]["content"]
+        second_tool = self.create.await_args_list[3].kwargs["messages"][-1]["content"]
+        self.assertEqual(first_tool, second_tool)
+        self.assertEqual(json.loads(second_tool)["source"], "vision_facts")
+        trace = self.read_trace()
+        vision_steps = [s for s in trace.steps if s.model_name == VISION_MODEL]
+        self.assertEqual(len(vision_steps), 1)
 
     async def test_jpeg_payload_bypasses_shell_text_clipping(self):
         # Mock the JPEG boundary markers and a payload larger than the shell text limit.

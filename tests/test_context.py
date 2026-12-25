@@ -83,6 +83,37 @@ class ContextTest(TestCase):
         self.assertIn("rule 2", messages[7]["content"])
         self.assertIn("rule 0", self.history[3]["content"])
 
+    def test_old_vision_facts_stay_visible_and_bounded(self):
+        facts = {
+            "source": "vision_facts",
+            "facts": [
+                {
+                    "fact": "Invoice total 123,456 VND",
+                    "source": "total row",
+                    "confidence": "high",
+                    "uncertain": False,
+                },
+                *[
+                    {"fact": "detail " + str(i) + " " + "x" * 200, "source": "row"}
+                    for i in range(6)
+                ],
+            ],
+            "uncertain": ["faint stamp"],
+        }
+        self.add_pair(json.dumps(facts))
+        for _ in range(RECENT_PAIRS):
+            self.add_pair("OK")
+        before = deepcopy(self.history)
+        messages = request_messages(self.history, 12)
+        old = json.loads(messages[3]["content"])
+        self.assertEqual(old["source"], "vision_facts")
+        self.assertTrue(
+            any("Invoice total 123,456 VND" in str(item.get("fact", "")) for item in old["facts"])
+        )
+        self.assertLessEqual(len(messages[3]["content"]), 500)
+        self.assertEqual(self.history, before)
+        self.assertEqual(messages[-1]["content"], "OK")
+
     def test_file_status_replaces_stale_reminders(self):
         for _ in range(10):
             self.add_pair('{"return_code": 0, "stdout": "ok"}')

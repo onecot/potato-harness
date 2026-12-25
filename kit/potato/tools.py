@@ -717,6 +717,7 @@ async def execute_tool(
     pdf_render: bool = True,
     declared_outputs: list[str] | None = None,
     declared_inputs: list[str] | None = None,
+    vision=None,
 ) -> tuple[str | list[dict], ObservationResult]:
     """Return the API payload and its matching ATIF observation."""
     if desktop and (call.function_name in ACTIONS or call.function_name in desktop.actions):
@@ -783,6 +784,12 @@ async def execute_tool(
     elif call.function_name == "view_image":
         image = await view_image(call.arguments["path"], environment, timeout_sec, pdf_render=pdf_render)
         if isinstance(image, bytes):
+            if vision is not None:
+                facts = await vision.facts(image, call.arguments["path"])
+                if facts is not None:
+                    return facts, ObservationResult(
+                        source_call_id=call.tool_call_id, content=facts
+                    )
             return image_feedback(image, logs_dir, step_id, call.tool_call_id)
         feedback = image
     else:

@@ -4,6 +4,7 @@ import json
 from copy import deepcopy
 
 from .outputs import checkpoint_note, output_note, post_write_note
+from .vision import compact_vision_facts
 
 RECENT_PAIRS = 5
 OLD_TEXT_LIMIT = 500
@@ -184,6 +185,11 @@ def request_messages(
             result = json.loads(content)
             if result.get("source") == "pdftotext" and documents_left:
                 documents_left -= 1
+            elif i < recent_start and result.get("source") == "vision_facts":
+                messages[i] = {
+                    **message,
+                    "content": compact_vision_facts(content, OLD_TEXT_LIMIT),
+                }
             elif i < recent_start and result.get("source") == "web_get" and (
                 "data_path" in result or "result_path" in result
             ):

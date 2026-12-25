@@ -42,6 +42,7 @@ from .verify import (
     verify_browser_report,
     verify_files,
 )
+from .vision import VISION_MODEL, DocumentVision
 from .web import web_origins
 
 MAX_TOKENS = 8192  # Shared by all trials, including those with thinking enabled.
@@ -160,6 +161,7 @@ class PotatoOptions(AgentOptions):
     web_batch: bool = False
     desktop: bool = True
     desktop_vision: Literal["off", "feedback", "targets"] = "targets"
+    vision_facts: bool = False
 
     def select_model(self, default: str) -> str:
         if self.model_id is None:
@@ -205,6 +207,43 @@ def record_response(
         context.n_output_tokens = (context.n_output_tokens or 0) + usage.completion_tokens
         step.metrics = Metrics(
             prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens
+        )
+    trajectory.steps.append(step)
+    return step
+
+
+def record_vision_step(
+    trajectory: Trajectory, record: dict, context: AgentContext
+) -> Step:
+    response = record["response"]
+    choice = response.choices[0] if response.choices else None
+    content = choice.message.content if choice else ""
+    extra = {
+        "vision_subcall": True,
+        "path": record["path"],
+        "image_sha256": record["sha256"],
+        "outcome": "facts" if record["facts"] else "fallback",
+    }
+    if getattr(response, "id", None):
+        extra["response_id"] = response.id
+    if choice and choice.finish_reason:
+        extra["finish_reason"] = choice.finish_reason
+    if record["error"]:
+        extra["error_type"] = record["error"]
+    step = Step(
+        step_id=len(trajectory.steps) + 1,
+        source="agent",
+        llm_call_count=1,
+        model_name=VISION_MODEL,
+        message=content or "",
+        extra=extra,
+    )
+    if response.usage:
+        context.n_input_tokens = (context.n_input_tokens or 0) + response.usage.prompt_tokens
+        context.n_output_tokens = (context.n_output_tokens or 0) + response.usage.completion_tokens
+        step.metrics = Metrics(
+            prompt_tokens=response.usage.prompt_tokens,
+            completion_tokens=response.usage.completion_tokens,
         )
     trajectory.steps.append(step)
     return step
@@ -475,6 +514,12 @@ class Potato(BaseAgent):
                 "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
                 "Use page=N to render another page, then call view_image with the returned image_path."
             )
+        if self.options.vision_facts:
+            prompt += (
+                "\nview_image on a document image may return extracted facts as JSON with sources, "
+                "confidence and uncertainty instead of the image. Treat uncertain items as unverified; "
+                "if an image is returned, inspect it directly."
+            )
         if copy_files_enabled:
             prompt += (
                 "\nUse copy_files only for unchanged task inputs and declared output paths. "
@@ -525,6 +570,7 @@ class Potato(BaseAgent):
                     "planning": planning,
                     "delivery_planning": self.options.delivery_planning,
                     "verify": self.options.verify,
+                    **({"vision_facts": True} if self.options.vision_facts else {}),
                     **({"web_get": True} if origins else {}),
                     **(
                         {"web_batch": True}
@@ -563,6 +609,11 @@ class Potato(BaseAgent):
             async with AsyncOpenAI(
                 base_url=conn.resolved_base_url, api_key=conn.api_key, max_retries=0
             ) as client:
+                vision = (
+                    DocumentVision(client, deadline, clock=monotonic)
+                    if self.options.vision_facts
+                    else None
+                )
                 for turn in range(max_turns):
                     turns_left = max_turns - turn
                     # Once we have possible receipts, reserve the final call for
@@ -740,6 +791,7 @@ class Potato(BaseAgent):
                             pdf_render=self.options.pdf_render,
                             declared_outputs=copy_paths if copy_files_enabled else None,
                             declared_inputs=copy_inputs,
+                            vision=vision,
                         )
                         if post_write_action:
                             remaining = max(0, int(deadline - monotonic()))
@@ -785,6 +837,10 @@ class Potato(BaseAgent):
                                     pending_post_write_check = record
                                     post_check_prompt_key = prompt_key
                     step.observation = Observation(results=[observation])
+                    if vision is not None:
+                        for record in vision.take_records():
+                            record_vision_step(trajectory, record, context)
+                            self._save(trajectory)
                     if desktop:
                         if (
                             desktop.visual
