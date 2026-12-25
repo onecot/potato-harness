@@ -229,8 +229,11 @@ def page_setup(
     """Source that predefines web_pages, web_rows, web_code and maybe web_post in run_python."""
     # A module object keeps the reader's names out of the session and skips its main().
     origins = [list(item) for item in allowed]
-    names = "web_pages, web_rows, web_code, _named_rows" + (", web_post" if post else "")
-    loaded = "reader, reader.rows, module.code_search(), module.named_rows"
+    names = "web_pages, web_rows, web_code, _named_rows, _records" + (", web_post" if post else "")
+    loaded = (
+        "reader, reader.rows, module.code_search(), module.named_rows, "
+        "lambda rows: module.records(rows, reader.read)"
+    )
     if post:
         loaded += f", module.post_sender({origins!r}, {session_path!r}, {log_path!r})"
     return f"""def _load():
@@ -421,12 +424,15 @@ SITE_SETUP = f"""def _load():
     except (OSError, ValueError):
         texts = {{}}
     name_rows = globals().get("_named_rows")
-    for rows in data.values():
+    records = globals().get("_records")
+    for name, rows in data.items():
         for row in rows:
             if name_rows and "_page" in row:
                 name_rows(row["_page"])
             for file in row["_files"]:
                 file["text"] = texts.get(file["url"]) or file["text"]
+        if records:
+            data[name] = records(rows)
     return data
 _site = _load()
 if _site is not None:

@@ -169,6 +169,9 @@ class PrefetchTest(PrefetchBase):
         text = file_list(many)
         self.assertEqual(text.count(".pdf ("), 150)
         self.assertIn("200 files in total", text)
+        self.assertNotIn("Not installed", text)
+        text = file_list({**many, "folders": [], "missing": ["PIL", "docx"]})
+        self.assertEqual(text, "Files:\nNot installed in Python: PIL, docx")
 
     def test_rule_documents_come_first(self):
         def item(path, kind):

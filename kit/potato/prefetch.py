@@ -50,7 +50,7 @@ WORKBOOKS = (".xlsx", ".xlsm")
 
 # Lists the input files without opening them, except to count PDF pages.
 _LIST = r"""
-import json, os, re, shutil, subprocess, sys, time
+import importlib.util, json, os, re, shutil, subprocess, sys, time
 
 root, count_limit = sys.argv[1], int(sys.argv[2])
 deadline = time.monotonic() + 10
@@ -85,7 +85,9 @@ if total <= count_limit:
                 except subprocess.TimeoutExpired:
                     pass
 print(json.dumps({"folders": folders, "total": total,
-                  "session": os.path.isfile(os.path.join(root, ".session"))}))
+                  "session": os.path.isfile(os.path.join(root, ".session")),
+                  "missing": [name for name in ("PIL", "cv2", "numpy", "pandas", "docx", "fitz")
+                              if not importlib.util.find_spec(name)]}))
 """
 
 _LINKS = r"""
@@ -128,6 +130,8 @@ def file_list(listing: dict) -> str:
         lines.append(f"List cut at 150 entries; {listing['total']} files in total.")
     if listing["session"]:
         lines.append(f"{APP_ROOT}/.session (session cookie: use it in requests, never print it)")
+    if listing.get("missing"):
+        lines.append(f"Not installed in Python: {', '.join(listing['missing'])}")
     return "\n".join(lines)
 
 
@@ -183,10 +187,7 @@ def site_text(summary: dict) -> str:
     """One entry per list of `site`, the rows worth seeing, and how to use it."""
     pages = {
         "all": 'row["_page"] is there for every row',
-        "rows only": (
-            '"_page" in row only for the first row and the rows shown below; read the others that '
-            "you select with web_pages"
-        ),
+        "rows only": 'row["_page"] is read when you first use it: select the rows first',
         "none": "rows have no record page",
     }
     whole = {item["name"] for item in summary.get("shown", ()) if item["rows"] == item["count"]}

@@ -18,7 +18,7 @@ from potato.agent import SITE_PROMPT, Potato
 from potato.prefetch import site_documents, site_text, task_ids
 from potato.tools import ToolArgumentsError, parse_call, tool_definitions
 from potato.web import SITE_SETUP
-from potato.web_reader import Page, _shown, named_rows, page_reader, read_site
+from potato.web_reader import Page, _shown, named_rows, page_reader, read_site, records
 from test_agent import reply, tool
 from test_documents import PNG, Base
 from test_tools import run_local
@@ -266,6 +266,29 @@ class SiteTest(TestCase):
             full["Số lượng"]
 
 
+class RecordsTest(TestCase):
+    def test_record_pages_are_read_when_used(self):
+        calls = []
+
+        def read(urls):
+            calls.append(list(urls))
+            return [{"ok": u != "u4", "url": u, "error": "HTTP 404.", "text": u * 2} for u in urls]
+
+        rows = records([{"Mã": str(i), "_url": f"u{i}"} for i in range(6)] + [{"Mã": "x"}], read)
+        self.assertNotIn("_page", rows[1])
+        self.assertEqual(rows[1]["_page"]["text"], "u1u1")
+        self.assertEqual([row["_page"]["text"] for row in rows[:4]], ["u0u0", "u1u1", "u2u2", "u3u3"])
+        self.assertEqual(rows[5].get("_page")["text"], "u5u5")
+        self.assertEqual(calls, [["u1"], ["u0", "u2", "u3", "u4", "u5"]])
+        with self.assertRaisesRegex(KeyError, "u4: HTTP 404"):
+            rows[4]["_page"]
+        self.assertIsNone(rows[6].get("_page"))
+        self.assertEqual((rows[0].get("Mã"), rows[0].get("SL", 1)), ("0", 1))
+        with self.assertRaisesRegex(KeyError, r"'SL'; this row has \['Mã'\]"):
+            rows[6]["SL"]
+        self.assertEqual(json.loads(json.dumps(rows[6])), {"Mã": "x"})
+
+
 class SetupTest(TestCase):
     def test_site_is_defined_only_with_the_file(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -279,6 +302,10 @@ class SetupTest(TestCase):
         texts.write_text('{"u":"long text"}', encoding="utf-8")
         exec(source, namespace)
         self.assertEqual(namespace["site"]["L"][0]["_files"][0]["text"], "long text")
+        namespace = {"_records": lambda rows: records(rows, None)}
+        exec(source, namespace)
+        with self.assertRaisesRegex(KeyError, "this row has"):
+            namespace["site"]["L"][0]["Mã"]
 
 
 class UrlDocumentTest(Base):

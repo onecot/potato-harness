@@ -14,6 +14,7 @@ import threading
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
+from itertools import islice
 from pathlib import Path, PurePosixPath
 from time import monotonic
 from urllib.parse import (
@@ -1824,7 +1825,7 @@ def _rows_reader(read):
         )
         if problems:
             print(f"web_rows: WARNING, the list is INCOMPLETE: {'; '.join(problems[:3])}")
-        return rows
+        return records(rows, read)
 
     return web_rows
 
@@ -1862,6 +1863,47 @@ def named_rows(page: dict) -> dict:
             for row in table.get("rows") or ()
         ]
     return page
+
+
+class Record(dict):
+    """A row of a list. Its record page, row["_page"], is read when it is first used."""
+
+    def __init__(self, row: dict, load):
+        super().__init__(row)
+        self.load = load
+
+    def __missing__(self, key):
+        if key == "_page" and "_url" in self:
+            self.load(self)
+            return self[key]
+        raise KeyError(f"{key!r}; this row has {list(self)}")
+
+    def get(self, key, default=None):
+        return self[key] if key in self or key == "_page" and "_url" in self else default
+
+
+def records(rows: list[dict], read) -> list[Record]:
+    """The rows as Records. The first page is read alone, the next ones 200 at a time."""
+    result: list[Record] = []
+    used = False
+
+    def load(row: Record) -> None:
+        nonlocal used
+        todo = [row]
+        if used:
+            start = next((i + 1 for i, item in enumerate(result) if item is row), len(result))
+            later = (item for item in result[start:] if "_url" in item and "_page" not in item)
+            todo += islice(later, MAX_SESSION_URLS - 1)
+        used = True
+        pages = read([item["_url"] for item in todo])
+        for item, page in zip(todo, pages):
+            if page["ok"]:
+                item["_page"] = page
+        if not pages[0]["ok"]:
+            raise KeyError(f"'_page'; {pages[0]['url']}: {pages[0]['error']}")
+
+    result.extend(Record(row, load) for row in rows)
+    return result
 
 
 class Pages(list):
