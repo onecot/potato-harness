@@ -530,8 +530,9 @@ class Potato(BaseAgent):
         copy_files_enabled = self.options.file_copy and bool(copy_paths) and desktop is None
         if self.options.pdf_render and (desktop is None or desktop.backend.name == "x11"):
             prompt += (
-                "\nFor scanned PDFs, read_pdf automatically renders page 1 when no text is extractable. "
-                "Use page=N to render another page, then call view_image with the returned image_path."
+                "\nScanned PDFs: read_pdf returns page images; use pages=[...] to view several at once. "
+                "With several files, skim each first page to triage before reading deeply. "
+                "Note facts in Python variables."
             )
         if self.options.vision_facts:
             prompt += (

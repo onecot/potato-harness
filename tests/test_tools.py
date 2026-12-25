@@ -1,14 +1,24 @@
 """Bounded PDF rendering and exact file-copy fixtures."""
 
 import asyncio
+import json
 import shlex
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from harbor.environments.base import ExecResult
-from potato.tools import copy_files, read_pdf
+from harbor.models.trajectories import ToolCall
+from potato.tools import (
+    ToolArgumentsError,
+    copy_files,
+    execute_tool,
+    parse_call,
+    read_pdf,
+)
 
 
 async def run_local(command: str, timeout_sec: int = 10) -> ExecResult:
@@ -49,7 +59,7 @@ class ReadPdfTest(unittest.IsolatedAsyncioTestCase):
                 tools,
                 "pdftoppm",
                 f"import base64, pathlib, sys\npathlib.Path({str(marker)!r}).write_text(' '.join(sys.argv[1:]))\n"
-                "pathlib.Path(sys.argv[-1] + '.png').write_bytes(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/Yl8AAAAASUVORK5CYII='))\n",
+                "pathlib.Path(sys.argv[-1] + '.jpg').write_bytes(b'\\xff\\xd8\\xff\\xd9')\n",
             )
             env = AsyncMock()
             async def execute(command, timeout_sec):
@@ -68,12 +78,13 @@ class ReadPdfTest(unittest.IsolatedAsyncioTestCase):
             Path(resumed["text_path"]).unlink(missing_ok=True)
 
             source.write_bytes(b"scanned")
-            rendered = await read_pdf(str(source), env, 5)
+            rendered = await read_pdf(str(source), env, 5, pages=[1])
+            self.assertEqual(rendered["images"][0]["data"], b"\xff\xd8\xff\xd9")
             image = Path(rendered["image_path"])
             self.assertEqual(rendered["page"], 1)
             self.assertTrue(image.is_file())
             self.assertTrue(image.parent.name.startswith("potato-pdf-render-"))
-            self.assertEqual(marker.read_text(), "-f 1 -l 1 -singlefile -scale-to 1400 -png " + str(source) + " " + str(image.with_suffix("")))
+            self.assertEqual(marker.read_text(), "-f 1 -l 1 -singlefile -scale-to 1200 -gray -jpeg -jpegopt quality=80 " + str(source) + " " + str(image.with_suffix("")))
             self.assertEqual(source.read_bytes(), b"scanned")
             selected = await read_pdf(str(source), env, 5, page=3)
             self.assertEqual(selected["page"], 3)
@@ -81,7 +92,6 @@ class ReadPdfTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("-f 3 -l 3", marker.read_text())
             Path(selected["image_path"]).unlink(missing_ok=True)
             Path(selected["image_path"]).parent.rmdir()
-            Path(rendered["text_path"]).unlink(missing_ok=True)
             text_path.unlink(missing_ok=True)
             image.unlink(missing_ok=True)
             image.parent.rmdir()
@@ -119,6 +129,150 @@ class ReadPdfTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("not installed", result["diagnostic"])
             self.assertNotIn("image_path", result)
             Path(result.get("text_path", "/nonexistent")).unlink(missing_ok=True)
+
+
+def fake_poppler(root: Path, pages: int = 6, text: str = "", image_bytes: int = 4) -> Path:
+    """Fake poppler: page N is a JPEG of image_bytes; page 3 of a 'bad' file fails."""
+    tools = root / "bin"
+    tools.mkdir()
+    executable(
+        tools, "pdftotext",
+        f"import pathlib, sys\npathlib.Path(sys.argv[-1]).write_text({text!r} + '\\f' * {pages})\n",
+    )
+    executable(tools, "pdfinfo", f"print('Pages:          {pages}')\n")
+    executable(
+        tools, "pdftoppm",
+        "import pathlib, sys\n"
+        "if 'bad' in sys.argv[-2] and sys.argv[2] == '3': sys.exit('broken page')\n"
+        f"body = b'\\xff\\xd8\\xff' + bytes({image_bytes} - 5) + b'\\xff\\xd9' if {image_bytes} > 4 else b'\\xff\\xd8\\xff\\xd9'\n"
+        "pathlib.Path(sys.argv[-1] + '.jpg').write_bytes(body)\n",
+    )
+    return tools
+
+
+class MultiImageTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.logs = self.root / "logs"
+        self.logs.mkdir()
+
+    def env(self, tools: Path | None = None):
+        env = AsyncMock()
+        prefix = f"PATH={shlex.quote(str(tools))}:$PATH " if tools else ""
+
+        async def execute(command, timeout_sec):
+            return await run_local(prefix + command, timeout_sec)
+
+        env.exec.side_effect = execute
+        return env
+
+    async def read(self, name="scan.pdf", poppler=None, **kwargs):
+        source = self.root / name
+        source.write_bytes(b"pdf")
+        env = self.env(fake_poppler(self.root, **(poppler or {})))
+        result = await read_pdf(str(source), env, 10, **kwargs)
+        for item in result.get("images", []):
+            folder = Path(item["image_path"]).parent
+            self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        if result.get("text_path"):
+            self.addCleanup(Path(result["text_path"]).unlink, missing_ok=True)
+        return result
+
+    async def test_scan_returns_first_four_pages_without_another_call(self):
+        result = await self.read()
+        self.assertTrue(result["scanned"])
+        self.assertEqual(result["page_count"], 6)
+        self.assertEqual([i["page"] for i in result["images"]], [1, 2, 3, 4])
+        self.assertIn("pages", result["more_pages"])
+
+    async def test_text_pdf_returns_text_only(self):
+        result = await self.read(poppler={"text": "hello"})
+        self.assertEqual(result["source"], "pdftotext")
+        self.assertIn("hello", result["stdout"])
+        self.assertEqual(result["page_count"], 6)
+        self.assertNotIn("images", result)
+
+    async def test_failed_page_keeps_the_others(self):
+        result = await self.read("bad.pdf", pages=[2, 3, 5])
+        self.assertEqual([i["page"] for i in result["images"]], [2, 5])
+        self.assertEqual(result["page_errors"][0]["page"], 3)
+
+    async def test_total_image_budget_omits_pages(self):
+        result = await self.read(poppler={"image_bytes": 1_500_000}, pages=[1, 2, 3, 4])
+        self.assertEqual([i["page"] for i in result["images"]], [1, 2])
+        self.assertEqual(result["omitted_pages"], [3, 4])
+
+    async def test_bad_page_arguments_do_not_run_anything(self):
+        env = AsyncMock()
+        for kwargs in (
+            {"pages": []}, {"pages": [0]}, {"pages": [1, 1]}, {"pages": list(range(1, 8))},
+            {"pages": [True]}, {"pages": [1], "page": 2},
+        ):
+            self.assertIn("pages must", (await read_pdf("/a.pdf", env, 5, **kwargs))["error"])
+        env.exec.assert_not_awaited()
+
+    def test_parse_call_checks_pages_and_paths(self):
+        def parse(name, **args):
+            function = SimpleNamespace(name=name, arguments=json.dumps(args))
+            call = SimpleNamespace(type="function", id="c", function=function)
+            message = SimpleNamespace(tool_calls=[call])
+            choice = SimpleNamespace(message=message, finish_reason="tool_calls")
+            return parse_call(SimpleNamespace(choices=[choice]))
+
+        parse("read_pdf", path="/a.pdf", pages=[1, 2])
+        parse("view_image", paths=["/a.png"])
+        for name, args in (
+            ("read_pdf", {"path": "/a.pdf", "pages": []}),
+            ("read_pdf", {"path": "/a.pdf", "pages": [1], "page": 1}),
+            ("view_image", {"paths": []}),
+            ("view_image", {"paths": ["/a.png"] * 7}),
+            ("view_image", {"paths": "/a.png"}),
+            ("view_image", {"path": "/a.png", "paths": ["/b.png"]}),
+            ("view_image", {}),
+        ):
+            with self.assertRaises(ToolArgumentsError, msg=args):
+                parse(name, **args)
+
+    async def run_tool(self, name, env, step, **args):
+        call = ToolCall(tool_call_id="c", function_name=name, arguments=args)
+        return await execute_tool(call, env, 10, self.logs, step, None)
+
+    async def test_multiple_paths_report_errors_and_log_separate_files(self):
+        paths = []
+        for name in ("a.jpg", "b.jpg"):
+            (self.root / name).write_bytes(b"\xff\xd8\xff" + name.encode() + b"\xff\xd9")
+            paths.append(str(self.root / name))
+        paths.insert(1, str(self.root / "missing.jpg"))
+        feedback, observation = await self.run_tool("view_image", self.env(), 3, paths=paths)
+        self.assertEqual(
+            [part["type"] for part in feedback], ["text", "text", "image_url", "text", "image_url"]
+        )
+        self.assertIn("missing.jpg", feedback[0]["text"])
+        self.assertEqual(feedback[1]["text"], f"[image: {paths[0]}]")
+        logged = [part.source.path for part in observation.content if part.type == "image"]
+        self.assertEqual(logged, ["step-3-1.jpeg", "step-3-2.jpeg"])
+        self.assertEqual(len(list(self.logs.iterdir())), 2)
+
+        feedback, observation = await self.run_tool("view_image", self.env(), 4, paths=paths[:1])
+        self.assertEqual(observation.content[1].source.path, "step-4.jpeg")
+
+    async def test_read_pdf_images_reach_the_model_with_labels(self):
+        source = self.root / "scan.pdf"
+        source.write_bytes(b"pdf")
+        env = self.env(fake_poppler(self.root, pages=2))
+        feedback, observation = await self.run_tool("read_pdf", env, 5, path=str(source))
+        summary = json.loads(feedback[0]["text"])
+        self.assertNotIn("images", summary)
+        self.assertEqual(feedback[1]["text"], f"[image: {source} page 1]")
+        self.assertEqual(feedback[3]["text"], f"[image: {source} page 2]")
+        self.assertNotIn("base64", observation.model_dump_json())
+        self.assertEqual(
+            sorted(p.name for p in self.logs.iterdir()), ["step-5-1.jpeg", "step-5-2.jpeg"]
+        )
+        for page in summary["rendered_pages"]:
+            shutil.rmtree(Path(page["image_path"]).parent, ignore_errors=True)
 
 
 class CopyFilesTest(unittest.IsolatedAsyncioTestCase):
