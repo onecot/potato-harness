@@ -11,6 +11,7 @@ from time import time
 from harbor.environments.base import BaseEnvironment
 from openai import RateLimitError
 
+from .model_calls import create
 from .vision import VISION_MODEL, rate_limit_delay
 
 FALLBACK_MODEL = "vnptai-hackathon-2026/v-swift"
@@ -761,7 +762,8 @@ class DocumentReader:
             if left < 1:
                 return None, "time limit reached"
             try:
-                response = await self.client.chat.completions.create(
+                response, _ = await create(
+                    self.client,
                     model=model,
                     messages=[
                         {"role": "system", "content": TRANSCRIBE_PROMPT},

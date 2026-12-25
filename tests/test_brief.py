@@ -45,7 +45,7 @@ class WriteBriefTest(IsolatedAsyncioTestCase):
         text, record = await write_brief(client, "Do it", "x" * 70_000, 500)
         self.assertEqual((text, record["error"], record["model"]), ("target(row)", None, BRIEF_MODEL))
         sent = create.await_args.kwargs
-        self.assertEqual((sent["timeout"], sent["reasoning_effort"]), (75, "medium"))
+        self.assertEqual((sent["timeout"], sent["reasoning_effort"]), (90, "medium"))
         self.assertLess(len(sent["messages"][1]["content"]), 60_100)
         cut = answer("half", "b2")
         cut.choices[0].finish_reason = "length"

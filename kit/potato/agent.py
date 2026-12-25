@@ -30,6 +30,7 @@ from .context import request_messages
 from .desktop import desktop_for
 from .documents import DocumentReader
 from .helpers import HELPERS_SETUP
+from .model_calls import create
 from .outputs import (
     checkpoint_turns,
     compare_output_snapshots,
@@ -501,8 +502,13 @@ async def ask_model(
     tools: list[dict],
     *,
     browser: bool = False,
-) -> tuple[ChatCompletion, int, bool]:
-    """Retry only model requests, never replay desktop or shell actions."""
+) -> tuple[ChatCompletion, dict]:
+    """Retry only model requests, never replay desktop or shell actions.
+
+    Also returns what to record about the call: seconds, waits, copies and recovery.
+    """
+    clock = asyncio.get_running_loop().time
+    started = clock()
     waited = 0
     timeouts = 0
     rate_limits = 0
@@ -513,7 +519,8 @@ async def ask_model(
     request_limit = PRO_REQUEST_TIMEOUT if model.rsplit("/", 1)[-1] == "v-pro" else 60
     while True:
         try:
-            response = await client.chat.completions.create(
+            response, copies = await create(
+                client,
                 model=model,
                 messages=call_messages,
                 tools=tools,
@@ -557,7 +564,12 @@ async def ask_model(
                 await asyncio.sleep(1)
                 waited += 1
                 continue
-            return response, waited, length_retried
+            return response, {
+                "model_sec": round(clock() - started - waited, 1),
+                **({"retry_wait_sec": waited} if waited else {}),
+                **({"request_copies": copies} if copies > 1 else {}),
+                **({"length_recovery": True} if length_retried else {}),
+            }
         except RateLimitError as exc:
             rate_limits += 1
             if rate_limits > MAX_RATE_LIMIT_RETRIES:
@@ -916,14 +928,14 @@ class Potato(BaseAgent):
                         browser=browser,
                     )
                     try:
-                        response, waited, length_recovered = await ask(
+                        response, call_facts = await ask(
                             client, model, build_messages(extended=extended)
                         )
                     except BadRequestError:
                         # Usually a context overflow. The short history is the safe fallback.
                         if not extended:
                             raise
-                        response, waited, length_recovered = await ask(
+                        response, call_facts = await ask(
                             client, model, build_messages(extended=False)
                         )
                     pending_checkpoint = False
@@ -931,11 +943,7 @@ class Potato(BaseAgent):
                     checkpoint_issues = None
                     pending_post_write_check = None
                     step = record_response(trajectory, response, context)
-                    step.extra["turns_left"] = turns_left
-                    if waited:
-                        step.extra["retry_wait_sec"] = waited
-                    if length_recovered:
-                        step.extra["length_recovery"] = True
+                    step.extra.update(turns_left=turns_left, **call_facts)
                     self._save(trajectory)
                     try:
                         call = parse_call(

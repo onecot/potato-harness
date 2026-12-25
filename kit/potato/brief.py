@@ -1,12 +1,11 @@
 """Working rules for the task, written once by V Pro before the first turn."""
 
-import asyncio
-
+from .model_calls import create
 from .verify import rule_documents
 
 BRIEF_MODEL = "vnptai-hackathon-2026/v-pro"
 BRIEF_MAX_TOKENS = 12288
-BRIEF_TIMEOUT = 75  # 20 to 40 seconds are usual.
+BRIEF_TIMEOUT = 90  # 20 to 50 seconds are usual.
 BRIEF_INPUT_CHARS = 60_000
 BRIEF_CHARS = 8000
 MIN_RULE_CHARS = 300
@@ -56,19 +55,17 @@ async def write_brief(
     case = f"# TASK\n{instruction}\n\n# FIRST LOOK AT THE INPUTS\n{inputs[:BRIEF_INPUT_CHARS]}"
     timeout = min(BRIEF_TIMEOUT, timeout)
     try:
-        response = await asyncio.wait_for(
-            client.chat.completions.create(
-                model=BRIEF_MODEL,
-                messages=[
-                    {"role": "system", "content": BRIEF_PROMPT},
-                    {"role": "user", "content": case},
-                ],
-                max_tokens=BRIEF_MAX_TOKENS,
-                stream=False,
-                timeout=timeout,
-                reasoning_effort="medium",
-            ),
-            timeout,
+        response, _ = await create(
+            client,
+            model=BRIEF_MODEL,
+            messages=[
+                {"role": "system", "content": BRIEF_PROMPT},
+                {"role": "user", "content": case},
+            ],
+            max_tokens=BRIEF_MAX_TOKENS,
+            stream=False,
+            timeout=timeout,
+            reasoning_effort="medium",
         )
     except Exception:  # noqa: BLE001 - the task can be solved without the brief
         return "", None

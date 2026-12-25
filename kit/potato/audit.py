@@ -1,10 +1,11 @@
 """One independent review of the decisions, before the first change that cannot be undone."""
 
-import asyncio
 import json
 import re
 import shlex
 from time import monotonic as _monotonic
+
+from .model_calls import create
 
 AUDIT_MODEL = "vnptai-hackathon-2026/v-pro"
 FALLBACK_MODEL = "vnptai-hackathon-2026/v-flash"
@@ -226,19 +227,18 @@ class Auditor:
         self.model = model
         response, findings, error = None, None, None
         try:
-            response = await asyncio.wait_for(
-                self.client.chat.completions.create(
-                    model=model,
-                    messages=[
-                        {"role": "system", "content": AUDIT_PROMPT},
-                        {"role": "user", "content": case},
-                    ],
-                    max_tokens=AUDIT_MAX_TOKENS,
-                    stream=False,
-                    timeout=timeout,
-                    **thinking,
-                ),
-                timeout,
+            response, _ = await create(
+                self.client,
+                model=model,
+                messages=[
+                    {"role": "system", "content": AUDIT_PROMPT},
+                    {"role": "user", "content": case},
+                ],
+                max_tokens=AUDIT_MAX_TOKENS,
+                stream=False,
+                timeout=timeout,
+                hedge=False,  # A long review is normal and costs many tokens.
+                **thinking,
             )
             findings = parse_findings(response.choices[0].message.content)
         except Exception as exc:  # noqa: BLE001 - the review is optional

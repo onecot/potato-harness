@@ -6,6 +6,8 @@ import json
 import re
 from time import monotonic as _monotonic
 
+from .model_calls import create
+
 VISION_MODEL = "vnptai-hackathon-2026/v-flash"
 VISION_MAX_TOKENS = 512
 VISION_TIMEOUT = 45
@@ -168,7 +170,8 @@ class DocumentVision:
         facts = None
         error = None
         try:
-            response = await self.client.chat.completions.create(
+            response, _ = await create(
+                self.client,
                 model=VISION_MODEL,
                 messages=[
                     {"role": "system", "content": VISION_PROMPT},
