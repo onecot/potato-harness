@@ -56,6 +56,28 @@ track2 run -p tasks/examples -n 1 \
   --agent-import-path potato.agent:Potato
 ```
 
+### Chạy lô Public-100
+
+Một lô là một lượt chạy liền cả 100 bài với một cấu hình. Không sửa `kit/potato` khi lô chưa xong. Lệnh dưới chạy từ `kit/` với bộ tuỳ chọn đầy đủ của V4.4:
+
+```bash
+track2 batch run --batch-id <tên lô> -n 3 --env-file .env.team \
+  --agent-import-path potato.agent:Potato \
+  --ak model_id=vnptai-hackathon-2026/v-pro --ak desktop_model=vnptai-hackathon-2026/v-pro \
+  --ak thinking=true --ak extended=true --ak max_turns=60 --ak web_python=true \
+  --ak documents=true --ak prefetch=true --ak site_data=true --ak brief=true --ak audit=true \
+  --ak typed_hint=true --ak python_state=true --ak stream=true --ak code_check=true \
+  --ak second_solution=true --ak parallel_brief=true --ak double_read=true
+
+# Chạy tiếp lô bị ngắt, từ cùng thư mục và cùng mã nguồn
+track2 batch resume <tên lô> --env-file .env.team
+
+# Đóng gói để nộp
+track2 submit pack <tên lô> --harness-version <mã commit> --env-file .env.team
+```
+
+Giữ `-n 3`: mỗi khóa có 200.000 token mỗi phút cho cả ba model. Bốn bài D5 chạy cùng lúc đã chạm trần này và có bài phải chờ tới 159 giây trong hạn 600 giây.
+
 ### Theo dõi quota VNPT
 
 Từ thư mục gốc, chạy `python3 scripts/vnpt_quota.py`. Lệnh tự cộng usage của các lượt mới trong `kit/jobs`, lưu theo ID lượt chạy và báo số dư ước tính. Lệnh đọc log cục bộ nên không tốn quota API.

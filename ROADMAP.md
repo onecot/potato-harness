@@ -535,6 +535,11 @@ Lô `v43-20261226-c` (V4.3, commit `b50c0cc`, 4 bài song song) là lô Public-1
 | Chữ viết tay bị đọc sai | `double_read`: hai model đọc cùng bộ ảnh, nêu chỗ lệch để phóng to |
 | Model đọc danh sách trong cửa sổ phần mềm từ ảnh chụp | Chép danh sách của cửa sổ thành chữ |
 | Lượt rà soát mất vì bị cắt, HTTP 429 hoặc JSON sai dạng | Hỏi lại một lần, chờ hạn mức bằng thời gian còn dư, nhận cả mảng JSON trần |
+| Bài web nhiều tệp hết giờ: in nội dung 24 tệp từng nhóm năm tệp, mở lại ảnh đã chép, đọc lại cùng một danh sách năm lần | Hiện đủ nội dung tệp tới 32.000 ký tự, ghi rõ khi hai model đọc giống nhau, chặn `web_get` trùng khi trang chưa đổi, soạn quy tắc song song với các lượt đầu |
+| Thử tên trường của biểu mẫu nhiều lượt trước khi gửi được | Nêu đúng tên trường lấy từ biểu mẫu và mã của trang |
+| Làm thêm việc ngoài đề, như gửi báo giá cho thư hỏi giá | Bản quy tắc nêu nghĩa của câu “không thao tác nào khác”: bản ghi không thuộc trường hợp nào thì để nguyên |
+| Phải cắt ảnh bằng nhiều lượt để xem một vùng nhỏ | `view_image` nhận `regions`: nhiều vùng của nhiều ảnh, phóng to trong một lượt |
+| Bốn bài D5 song song chạm trần 200.000 token mỗi phút, có bài chờ 159 giây | Chạy ba bài song song |
 
 **Phép thử đã làm.** Lời giải thứ hai bắt đúng cả 8 ô sai của `d2.cong-theo-thang.s0100` và không báo nhầm ở sáu bài D2 đã đúng. V Flash làm người giải thứ hai thì báo nhầm nên không dùng. Với phiếu viết tay, V Flash và V Swift sai ở những chỗ khác nhau, nên chỗ lệch chỉ ra đúng nơi cần xem lại.
 
