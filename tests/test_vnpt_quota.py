@@ -500,6 +500,66 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(data["scan"]["new"], 0)
         self.assertEqual(data["scan"]["skipped_dup"], 1)
 
+    def test_daily_model_breakdown_and_v12_rate_limits(self):
+        from datetime import datetime
+
+        today = datetime.now().astimezone().date().isoformat()
+        t_swift = make_trial_result(
+            "id-today-swift",
+            model_name="openai/vnptai-hackathon-2026/v-swift",
+            n_input=3000,
+            n_output=200,
+        )
+        t_swift["finished_at"] = f"{today}T01:00:00+07:00"
+        t_pro = make_trial_result(
+            "id-today-pro",
+            trial_name="task.s0002__PRO",
+            model_name="openai/vnptai-hackathon-2026/v-pro",
+            agent_name="vnptai-hackathon-2026/v-pro",
+            n_input=4000,
+            n_output=500,
+        )
+        t_pro["finished_at"] = f"{today}T02:00:00+07:00"
+        jobs = temp_jobs_dir([t_swift, t_pro])
+        rc, out = self._run(
+            ["--state", str(self.tmp_db), "--jobs-dir", str(jobs), "--json"]
+        )
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        self.assertEqual(data["rate_limits"]["rpm"], 20)
+        self.assertEqual(data["rate_limits"]["tpm"]["total"], 200_000)
+        self.assertEqual(
+            data["today"]["by_model"]["vnptai-hackathon-2026/v-swift"]["used"], 3200
+        )
+        self.assertEqual(
+            data["today"]["by_model"]["vnptai-hackathon-2026/v-pro"]["used"], 4500
+        )
+        self.assertEqual(
+            data["today"]["by_model"]["vnptai-hackathon-2026/v-flash"]["daily_quota"],
+            60_000_000,
+        )
+        self.assertEqual(data["today"]["total"], 7700)
+
+        # Receipt with --model and --date is attributed cleanly
+        rc_r, _ = self._run(
+            [
+                "--state", str(self.tmp_db),
+                "receipt", "--id", "flash-probe",
+                "--input", "100", "--output", "50",
+                "--model", "v-flash", "--date", today,
+            ]
+        )
+        self.assertEqual(rc_r, 0)
+        rc2, out2 = self._run(
+            ["--state", str(self.tmp_db), "--jobs-dir", str(jobs), "--json"]
+        )
+        self.assertEqual(rc2, 0)
+        data2 = json.loads(out2)
+        self.assertEqual(
+            data2["today"]["by_model"]["vnptai-hackathon-2026/v-flash"]["used"], 150
+        )
+        self.assertEqual(data2["today"]["total"], 7850)
+
 
 if __name__ == "__main__":
     unittest.main()

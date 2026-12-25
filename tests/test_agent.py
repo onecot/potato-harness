@@ -1029,8 +1029,9 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.create.await_count, 3)
         self.env.exec.assert_not_awaited()
 
+    @patch("potato.agent.time", return_value=1_700_000_010.0)
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
-    async def test_throttling_is_bounded(self, sleep):
+    async def test_throttling_is_bounded(self, sleep, _now):
         self.create.side_effect = RateLimitError(
             "slow down",
             response=httpx.Response(429, request=httpx.Request("POST", "https://example.invalid")),
@@ -1038,9 +1039,17 @@ class PotatoTest(IsolatedAsyncioTestCase):
         )
         with self.assertRaises(RateLimitError):
             await self.agent.run("Inspect", self.env, self.context)
-        sleep.assert_awaited_once_with(30)
-        self.assertEqual(self.create.await_count, 2)
+        # 1_700_000_010 % 60 == 30 -> waits 60 - 30 + 2 = 32s into next minute, twice (3 calls max).
+        self.assertEqual([c.args[0] for c in sleep.await_args_list], [32, 32])
+        self.assertEqual(self.create.await_count, 3)
         self.env.exec.assert_not_awaited()
+
+    async def test_vpro_uses_120s_request_timeout(self):
+        with patch.dict("os.environ", {"VNPTAI_MODELS": "vnptai-hackathon-2026/v-pro"}):
+            self.agent.options = Potato.parse_options({"model_id": "vnptai-hackathon-2026/v-pro"})
+            self.create.return_value = reply(tool("{}", "finish", "done"))
+            await self.agent.run("Inspect", self.env, self.context)
+        self.assertEqual(self.create.await_args.kwargs["timeout"], 120)
 
     async def test_file_checkpoints_report_status_then_reserve_reconciliation(self):
         self.create.side_effect = [

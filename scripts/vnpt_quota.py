@@ -29,6 +29,7 @@ import argparse
 import json
 import sqlite3
 import sys
+from datetime import datetime
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -53,6 +54,31 @@ VNPT_MODELS: frozenset[str] = frozenset(
     }
 )
 
+# VNPT API Integration v1.2 §3.8 (6:5:4 split across models, reset per minute / per day).
+DAILY_MODEL_QUOTAS: dict[str, int] = {
+    "vnptai-hackathon-2026/v-flash": 60_000_000,
+    "vnptai-hackathon-2026/v-swift": 50_000_000,
+    "vnptai-hackathon-2026/v-pro": 40_000_000,
+}
+TPM_LIMITS: dict[str, int] = {
+    "vnptai-hackathon-2026/v-flash": 80_000,
+    "vnptai-hackathon-2026/v-swift": 66_700,
+    "vnptai-hackathon-2026/v-pro": 53_300,
+    "total": 200_000,
+}
+RPM_LIMIT = 20
+
+_SHORT_TO_FULL_MODEL: dict[str, str] = {
+    m.rsplit("/", 1)[-1]: m for m in VNPT_MODELS
+}
+
+
+def _normalize_vnpt_model(name: str | None) -> str | None:
+    stripped = _strip_provider((name or "").strip())
+    if stripped in VNPT_MODELS:
+        return stripped
+    return _SHORT_TO_FULL_MODEL.get(stripped)
+
 # Config-level model_name may carry a provider prefix like "openai/…".
 # Strip that prefix before checking against VNPT_MODELS.
 _PROVIDER_PREFIXES = ("openai/", "anthropic/", "google/")
@@ -73,12 +99,14 @@ def _strip_provider(model_name: str | None) -> str:
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS trial_usage (
-    trial_id    TEXT PRIMARY KEY,  -- Harbor trial UUID (result.json "id")
-    label       TEXT NOT NULL,     -- human-readable description
-    n_input     INTEGER NOT NULL DEFAULT 0,
-    n_output    INTEGER NOT NULL DEFAULT 0,
-    source      TEXT NOT NULL,     -- "harness" or "receipt"
-    imported_at TEXT NOT NULL DEFAULT (datetime('now'))
+    trial_id        TEXT PRIMARY KEY,  -- Harbor trial UUID (result.json "id")
+    label           TEXT NOT NULL,     -- human-readable description
+    n_input         INTEGER NOT NULL DEFAULT 0,
+    n_output        INTEGER NOT NULL DEFAULT 0,
+    source          TEXT NOT NULL,     -- "harness" or "receipt"
+    imported_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    model_breakdown TEXT,              -- JSON {model_id: {n_input, n_output}}
+    usage_date      TEXT               -- YYYY-MM-DD (local date)
 );
 """
 
@@ -87,6 +115,13 @@ def open_db(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.execute(SCHEMA_SQL)
+    existing_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(trial_usage)").fetchall()
+    }
+    if "model_breakdown" not in existing_cols:
+        conn.execute("ALTER TABLE trial_usage ADD COLUMN model_breakdown TEXT")
+    if "usage_date" not in existing_cols:
+        conn.execute("ALTER TABLE trial_usage ADD COLUMN usage_date TEXT")
     conn.commit()
     return conn
 
@@ -105,17 +140,47 @@ def insert_trial(
     n_input: int,
     n_output: int,
     source: str,
+    *,
+    model_breakdown: dict[str, dict[str, int]] | None = None,
+    usage_date: str | None = None,
 ) -> bool:
+    breakdown_json = (
+        json.dumps(model_breakdown, sort_keys=True) if model_breakdown else None
+    )
     cursor = conn.execute(
         """
-        INSERT INTO trial_usage (trial_id, label, n_input, n_output, source)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO trial_usage (
+            trial_id, label, n_input, n_output, source, model_breakdown, usage_date
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(trial_id) DO NOTHING
         """,
-        (trial_id, label, n_input, n_output, source),
+        (trial_id, label, n_input, n_output, source, breakdown_json, usage_date),
     )
     conn.commit()
     return cursor.rowcount == 1
+
+
+def backfill_metadata(
+    conn: sqlite3.Connection,
+    trial_id: str,
+    model_breakdown: dict[str, dict[str, int]] | None,
+    usage_date: str | None,
+) -> None:
+    """Populate model_breakdown/usage_date on legacy rows without altering totals."""
+    breakdown_json = (
+        json.dumps(model_breakdown, sort_keys=True) if model_breakdown else None
+    )
+    conn.execute(
+        """
+        UPDATE trial_usage
+        SET model_breakdown = COALESCE(model_breakdown, ?),
+            usage_date = COALESCE(usage_date, ?)
+        WHERE trial_id = ? AND (model_breakdown IS NULL OR usage_date IS NULL)
+        """,
+        (breakdown_json, usage_date, trial_id),
+    )
+    conn.commit()
 
 
 def upsert_receipt(
@@ -124,22 +189,82 @@ def upsert_receipt(
     label: str,
     n_input: int,
     n_output: int,
+    *,
+    model_breakdown: dict[str, dict[str, int]] | None = None,
+    usage_date: str | None = None,
 ) -> tuple[bool, bool]:
     """Return (was_new, changed).  Idempotent if tokens match."""
-    if insert_trial(conn, receipt_id, label, n_input, n_output, "receipt"):
+    if insert_trial(
+        conn,
+        receipt_id,
+        label,
+        n_input,
+        n_output,
+        "receipt",
+        model_breakdown=model_breakdown,
+        usage_date=usage_date,
+    ):
         return True, False
     source, = conn.execute(
         "SELECT source FROM trial_usage WHERE trial_id = ?", (receipt_id,)
     ).fetchone()
     if source != "receipt":
         raise ValueError("ID này đã được dùng cho một lượt chạy harness.")
+    breakdown_json = (
+        json.dumps(model_breakdown, sort_keys=True) if model_breakdown else None
+    )
     cursor = conn.execute(
-        "UPDATE trial_usage SET n_input=?, n_output=?, label=? "
+        "UPDATE trial_usage SET n_input=?, n_output=?, label=?, "
+        "model_breakdown=COALESCE(?, model_breakdown), "
+        "usage_date=COALESCE(?, usage_date) "
         "WHERE trial_id=? AND (n_input<>? OR n_output<>?)",
-        (n_input, n_output, label, receipt_id, n_input, n_output),
+        (
+            n_input,
+            n_output,
+            label,
+            breakdown_json,
+            usage_date,
+            receipt_id,
+            n_input,
+            n_output,
+        ),
     )
     conn.commit()
     return False, cursor.rowcount == 1
+
+
+def get_totals_by_model(
+    conn: sqlite3.Connection, *, usage_date: str | None = None
+) -> dict[str, dict[str, int]]:
+    query = "SELECT n_input, n_output, model_breakdown FROM trial_usage"
+    params: tuple[str, ...] = ()
+    if usage_date is not None:
+        query += " WHERE usage_date = ?"
+        params = (usage_date,)
+    rows = conn.execute(query, params).fetchall()
+    totals: dict[str, dict[str, int]] = {}
+    for n_in, n_out, raw_breakdown in rows:
+        if raw_breakdown:
+            try:
+                parsed = json.loads(raw_breakdown)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and parsed:
+                for model, counts in parsed.items():
+                    bucket = totals.setdefault(
+                        model, {"n_input": 0, "n_output": 0, "total": 0}
+                    )
+                    m_in = int(counts.get("n_input", 0))
+                    m_out = int(counts.get("n_output", 0))
+                    bucket["n_input"] += m_in
+                    bucket["n_output"] += m_out
+                    bucket["total"] += m_in + m_out
+                continue
+        bucket = totals.setdefault("unattributed", {"n_input": 0, "n_output": 0, "total": 0})
+        bucket["n_input"] += n_in
+        bucket["n_output"] += n_out
+        bucket["total"] += n_in + n_out
+    return totals
 
 
 def get_totals(conn: sqlite3.Connection) -> dict[str, int]:
@@ -165,64 +290,69 @@ def get_totals_by_source(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
 # Harness scan
 # ---------------------------------------------------------------------------
 
+def extract_vnpt_model_usage(result: dict) -> dict[str, dict[str, int]]:
+    """Return per-VNPT-model token breakdown, or empty dict if not a VNPT trial."""
+    agent_result = result.get("agent_result")
+    if agent_result is None:
+        return {}
+    model_usage = agent_result.get("model_usage") or {}
+    vnpt_entries = {k: v for k, v in model_usage.items() if k in VNPT_MODELS}
+    if vnpt_entries:
+        return {
+            k: {
+                "n_input": (v.get("n_input_tokens") or 0),
+                "n_output": (v.get("n_output_tokens") or 0),
+            }
+            for k, v in vnpt_entries.items()
+        }
+    if model_usage:
+        return {}
+    agent_info = result.get("agent_info") or {}
+    model_info = agent_info.get("model_info") or {}
+    mi_name = _strip_provider(model_info.get("name") or "")
+    if mi_name and mi_name not in VNPT_MODELS:
+        return {}
+    config = result.get("config") or {}
+    agent_cfg = config.get("agent") or {}
+    cfg_model = _strip_provider(agent_cfg.get("model_name") or "")
+    if cfg_model and cfg_model not in VNPT_MODELS:
+        return {}
+    chosen = mi_name if mi_name in VNPT_MODELS else cfg_model if cfg_model in VNPT_MODELS else ""
+    if chosen:
+        return {
+            chosen: {
+                "n_input": agent_result.get("n_input_tokens") or 0,
+                "n_output": agent_result.get("n_output_tokens") or 0,
+            }
+        }
+    return {}
+
+
+def extract_usage_date(result: dict) -> str | None:
+    raw = result.get("finished_at") or result.get("started_at")
+    if not isinstance(raw, str) or len(raw) < 10:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone()
+        return dt.date().isoformat()
+    except ValueError:
+        return raw[:10]
+
+
 def is_vnpt_trial(result: dict) -> tuple[bool, int, int]:
     """
     Determine whether a trial used VNPT models.
 
     Returns (is_vnpt, n_input, n_output).
-
-    Strategy (priority order):
-    1. model_usage dict – credit only keys in VNPT_MODELS.
-    2. agent_info.model_info.name – if it matches, use top-level
-       n_input_tokens / n_output_tokens as fallback.
-    3. config.agent.model_name – same fallback.
-    4. Otherwise: ignore (do not guess).
     """
-    agent_result = result.get("agent_result")
-    if agent_result is None:
+    breakdown = extract_vnpt_model_usage(result)
+    if not breakdown:
         return False, 0, 0
-
-    # --- Strategy 1: model_usage (most reliable) ---
-    model_usage = agent_result.get("model_usage") or {}
-    vnpt_entries = {
-        k: v for k, v in model_usage.items() if k in VNPT_MODELS
-    }
-    if vnpt_entries:
-        n_in = sum(
-            (v.get("n_input_tokens") or 0) for v in vnpt_entries.values()
-        )
-        n_out = sum(
-            (v.get("n_output_tokens") or 0) for v in vnpt_entries.values()
-        )
-        return True, n_in, n_out
-
-    # Non-VNPT model(s) present in model_usage → explicitly not VNPT, ignore.
-    if model_usage:
-        return False, 0, 0
-
-    # No model_usage at all – try identifier fallbacks.
-    # --- Strategy 2: agent_info ---
-    agent_info = result.get("agent_info") or {}
-    model_info = agent_info.get("model_info") or {}
-    mi_name = _strip_provider(model_info.get("name") or "")
-    if mi_name and mi_name not in VNPT_MODELS:
-        return False, 0, 0  # known non-VNPT
-
-    # --- Strategy 3: config model_name ---
-    config = result.get("config") or {}
-    agent_cfg = config.get("agent") or {}
-    cfg_model = _strip_provider(agent_cfg.get("model_name") or "")
-    if cfg_model and cfg_model not in VNPT_MODELS:
-        return False, 0, 0  # known non-VNPT
-
-    if mi_name in VNPT_MODELS or cfg_model in VNPT_MODELS:
-        # Fallback: use top-level aggregate tokens
-        n_in = agent_result.get("n_input_tokens") or 0
-        n_out = agent_result.get("n_output_tokens") or 0
-        return True, n_in, n_out
-
-    # No identifier found → ignore rather than misrepresent.
-    return False, 0, 0
+    n_in = sum(v["n_input"] for v in breakdown.values())
+    n_out = sum(v["n_output"] for v in breakdown.values())
+    return True, n_in, n_out
 
 
 def scan_jobs(jobs_dir: Path, conn: sqlite3.Connection) -> dict[str, int]:
@@ -260,10 +390,17 @@ def scan_jobs(jobs_dir: Path, conn: sqlite3.Connection) -> dict[str, int]:
             continue
 
         if already_imported(conn, trial_id):
+            try:
+                breakdown = extract_vnpt_model_usage(result)
+                if breakdown:
+                    backfill_metadata(conn, trial_id, breakdown, extract_usage_date(result))
+            except (AttributeError, TypeError, ValueError):
+                pass
             counts["skipped_dup"] += 1
             continue
 
         try:
+            breakdown = extract_vnpt_model_usage(result)
             is_vnpt, n_in, n_out = is_vnpt_trial(result)
         except (AttributeError, TypeError, ValueError):
             counts["errors"] += 1
@@ -275,7 +412,16 @@ def scan_jobs(jobs_dir: Path, conn: sqlite3.Connection) -> dict[str, int]:
         if any(type(value) is not int or value < 0 for value in (n_in, n_out)):
             counts["errors"] += 1
             continue
-        inserted = insert_trial(conn, trial_id, trial_name, n_in, n_out, "harness")
+        inserted = insert_trial(
+            conn,
+            trial_id,
+            trial_name,
+            n_in,
+            n_out,
+            "harness",
+            model_breakdown=breakdown,
+            usage_date=extract_usage_date(result),
+        )
         counts["new" if inserted else "skipped_dup"] += 1
 
     return counts
@@ -299,12 +445,26 @@ def _cmd_report(args: argparse.Namespace, conn: sqlite3.Connection) -> None:
     scan_counts = scan_jobs(Path(args.jobs_dir), conn)
 
     by_source = get_totals_by_source(conn)
+    by_model = get_totals_by_model(conn)
+    today_str = datetime.now().astimezone().date().isoformat()
+    today_by_model = get_totals_by_model(conn, usage_date=today_str)
+    today_total = sum(v["total"] for v in today_by_model.values())
     n_input = sum(row["n_input"] for row in by_source.values())
     n_output = sum(row["n_output"] for row in by_source.values())
     n_entries = sum(row["count"] for row in by_source.values())
     quota = args.quota
     total_tokens = n_input + n_output
     remaining = quota - total_tokens
+
+    today_model_report = {
+        model: {
+            "used": today_by_model.get(model, {}).get("total", 0),
+            "daily_quota": daily_limit,
+            "remaining_estimated": daily_limit - today_by_model.get(model, {}).get("total", 0),
+            "tpm_limit": TPM_LIMITS[model],
+        }
+        for model, daily_limit in DAILY_MODEL_QUOTAS.items()
+    }
 
     if args.json:
         output = {
@@ -316,19 +476,29 @@ def _cmd_report(args: argparse.Namespace, conn: sqlite3.Connection) -> None:
                 "n_entries": n_entries,
             },
             "by_source": by_source,
+            "by_model": by_model,
             "remaining_estimated": remaining,
+            "today": {
+                "date": today_str,
+                "total": today_total,
+                "daily_quota": sum(DAILY_MODEL_QUOTAS.values()),
+                "remaining_estimated": sum(DAILY_MODEL_QUOTAS.values()) - today_total,
+                "by_model": today_model_report,
+            },
+            "rate_limits": {"rpm": RPM_LIMIT, "tpm": TPM_LIMITS},
             "scan": scan_counts,
             "note": (
-                "Estimate from recorded usage. Reconcile with VNPT for the actual balance."
+                "Estimate from recorded usage (VNPT API v1.2 §3.8: 20 RPM, 200k TPM, "
+                "60M/50M/40M daily split). Reconcile with VNPT for the actual balance."
             ),
         }
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return
 
     # Human-readable output
-    sep = "─" * 52
+    sep = "─" * 58
     print(sep)
-    print("  VNPT API Quota – Theo dõi sử dụng token")
+    print("  VNPT API Quota – Theo dõi sử dụng token (API v1.2 §3.8)")
     print(sep)
 
     harness = by_source.get("harness", {})
@@ -357,12 +527,24 @@ def _cmd_report(args: argparse.Namespace, conn: sqlite3.Connection) -> None:
         print(f"    Tổng receipts : {r_total:>14,}")
 
     print(sep)
-    print(f"  Tổng đã ghi nhận: {total_tokens:>14,}  token")
+    print(f"  Tổng tích lũy   : {total_tokens:>14,}  token")
     print(f"  Quota cấu hình  : {quota:>14,}  token")
     if remaining >= 0:
         print(f"  Ước tính còn lại: {remaining:>14,}  token")
     else:
         print(f"  ⚠ Vượt quota    : {-remaining:>14,}  token")
+    print(sep)
+    print(f"  Hôm nay ({today_str}) – Hạn mức ngày (6:5:4) & TPM:")
+    for model, info in today_model_report.items():
+        short = model.rsplit("/", 1)[-1]
+        print(
+            f"    {short:<7} : {info['used']:>12,} / {info['daily_quota']:>11,} "
+            f"(TPM {info['tpm_limit']:,})"
+        )
+    print(
+        f"    Tổng ngày: {today_total:>11,} / {sum(DAILY_MODEL_QUOTAS.values()):>11,} "
+        f"(RPM {RPM_LIMIT}, TPM {TPM_LIMITS['total']:,})"
+    )
     print(sep)
     print(
         "  Ước tính từ usage đã ghi nhận. Đối chiếu VNPT để xác nhận số dư."
@@ -405,8 +587,23 @@ def _cmd_receipt(args: argparse.Namespace, conn: sqlite3.Connection) -> None:
         sys.exit(1)
 
     label = args.label or receipt_id
+    model_breakdown = None
+    if getattr(args, "model", None):
+        full_model = _normalize_vnpt_model(args.model)
+        if not full_model:
+            sys.exit(f"Lỗi: model không thuộc danh sách VNPT ({args.model}).")
+        model_breakdown = {full_model: {"n_input": n_input, "n_output": n_output}}
+    usage_date = getattr(args, "date", None) or datetime.now().astimezone().date().isoformat()
     try:
-        was_new, changed = upsert_receipt(conn, receipt_id, label, n_input, n_output)
+        was_new, changed = upsert_receipt(
+            conn,
+            receipt_id,
+            label,
+            n_input,
+            n_output,
+            model_breakdown=model_breakdown,
+            usage_date=usage_date,
+        )
     except ValueError as error:
         sys.exit(str(error))
 
@@ -491,6 +688,16 @@ Ví dụ:
         "--label",
         default=None,
         help="Nhãn mô tả (tùy chọn)",
+    )
+    rp.add_argument(
+        "--model",
+        default=None,
+        help="Model VNPT (v-flash, v-swift, v-pro hoặc tên đầy đủ, tùy chọn)",
+    )
+    rp.add_argument(
+        "--date",
+        default=None,
+        help="Ngày sử dụng dạng YYYY-MM-DD (mặc định: hôm nay)",
     )
 
     return parser
