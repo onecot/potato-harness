@@ -15,10 +15,22 @@ from urllib.parse import parse_qs
 
 from potato.desktop import desktop_for
 from potato.tools import tool_definitions
-from potato.web import page_setup, track_confirmations, web_get, web_origins, web_submit
+from potato.python_session import PythonSession
+from potato.tools import execute_tool
+from potato.web import (
+    SIMILAR_PAGE_CALLS,
+    PageGuard,
+    page_setup,
+    page_shape,
+    track_confirmations,
+    web_get,
+    web_origins,
+    web_submit,
+)
 from potato.web_reader import (
     MAX_BATCH_FILE_BYTES,
     MAX_BATCH_URLS,
+    Page,
     WebReadError,
     _plain_text,
     confirm_request,
@@ -177,6 +189,40 @@ class WebReaderTest(TestCase):
             (form["method"], form["action"]), ("POST", SITE + "/admin/save")
         )
         self.assertEqual(form["fields"][1]["options"][1]["value"], "B")
+
+    def test_editable_cells_and_record_details_are_read_like_a_browser_shows_them(self):
+        page = Page(SITE)
+        page.feed(
+            "<nav><a href=a>Kho</a><a href=b>Hàng hóa</a></nav>"
+            "<form method=post><input type=hidden name=m value=hang-hoa><table>"
+            "<tr><th>Mã<th>TT<th>Giá<th>Khóa</tr>"
+            "<tr><td>SP1<td><select name='TT[SP1]'><option>DB<option selected>NK</select>"
+            "<td><input name='GB[SP1]' value='253000'><td><input type=checkbox name=k checked></tr>"
+            "<tr><td>SP2<td><select name='TT[SP2]'><option>DB<option>NK</select>"
+            "<td><input name='GB[SP2]' value=''><td><input type=checkbox name=k></tr></table>"
+            "<textarea name=note>nháp</textarea></form>"
+            "<dl><dt>Mã VT</dt><dd>SP1</dd><dt>Tên:</dt><dd>Sữa <b>t</b>ươi</dd></dl>"
+            "<p>Đơn: <a href=c>DH-1</a> · Trạng thái: Đã giao · Ghi chú: </p>"
+            "<p>Giao lúc: 14:30 · tầng 2</p><p>Đơn: DH-9</p>"
+            "<table><tr><th>Số thuế</th><td>0221</td></tr></table>"
+        )
+        page.close()
+        data = page.snapshot(SITE)
+        self.assertEqual(
+            data["tables"][0]["rows"], [["SP1", "NK", "253000", "[x]"], ["SP2", "DB", "", "[ ]"]]
+        )
+        self.assertIn("Kho Hàng hóa", data["text"])
+        self.assertIn("Mã VT: SP1\nTên: Sữa tươi", data["text"])
+        self.assertEqual(
+            data["details"],
+            {
+                "Mã VT": "SP1", "Tên": "Sữa tươi", "Đơn": "DH-1", "Trạng thái": "Đã giao",
+                "Ghi chú": "", "Giao lúc": "14:30 · tầng 2", "Số thuế": "0221",
+            },
+        )
+        fields = {field["name"]: field for field in data["forms"][0]["fields"]}
+        self.assertEqual([o["text"] for o in fields["TT[SP1]"]["options"]], ["DB", "NK"])
+        self.assertEqual(fields["note"]["value"], "nháp")
 
     def test_binary_attachment_is_saved_with_an_appropriate_extension(self):
         headers = Message()
@@ -522,7 +568,7 @@ class WebPagesTest(TestCase):
         self.assertEqual([page["url"] for page in pages], urls)
         self.assertEqual(PageHandler.requests, ["/p/2", "/p/1"])
         self.assertEqual(
-            set(pages[0]), {"url", "title", "text", "tables", "forms", "links"}
+            set(pages[0]), {"url", "title", "text", "details", "tables", "forms", "links"}
         )
         self.assertEqual(pages[0]["tables"], [{"headers": ["Item"], "rows": [["Pen"]]}])
         self.assertIn("[redacted]", pages[0]["text"])
@@ -615,6 +661,42 @@ class WebPythonWrapperTest(IsolatedAsyncioTestCase):
             self.assertEqual(args[-1] == "--log", enabled)
         self.assertNotIn("post_sender(", page_setup(ORIGINS).split("return ")[-1])
         self.assertLess(len(shlex.quote(page_setup(ORIGINS))), 100_000)
+
+
+class PageGuardTest(IsolatedAsyncioTestCase):
+    def test_shape_ignores_ids_and_page_numbers(self):
+        self.assertEqual(page_shape(SITE + "/erp?m=don&id=DH-1"), page_shape(SITE + "/erp?m=don&id=DH-27#x"))
+        self.assertEqual(page_shape(SITE + "/don/DH-1"), "don/#")
+        self.assertNotEqual(page_shape(SITE + "/erp?m=don&id=DH-1"), page_shape(SITE + "/erp?m=kho&id=K1"))
+
+    async def test_similar_single_reads_move_to_web_pages(self):
+        env = AsyncMock()
+        env.exec.return_value = MagicMock(return_code=0, stdout="{}")
+        guard = PageGuard()
+
+        async def call(name, arguments):
+            tool = MagicMock(function_name=name, arguments=arguments, tool_call_id="c")
+            content, _ = await execute_tool(
+                tool, env, 10, None, 1, PythonSession(env), web_origins=ORIGINS,
+                web_python=True, guard=guard,
+            )
+            return json.loads(content)
+
+        for number in range(SIMILAR_PAGE_CALLS):
+            self.assertNotIn("error", await call("web_get", {"urls": [f"{SITE}/don/DH-{number}"]}))
+        sent = env.exec.await_count
+        blocked = await call("web_get", {"urls": [SITE + "/don/DH-9"]})
+        self.assertIn("web_pages(urls)", blocked["error"])
+        self.assertEqual(env.exec.await_count, sent)
+        # Other pages, and pages without an ID, stay available.
+        self.assertNotIn("error", await call("web_get", {"urls": [SITE + "/kho/K-1"]}))
+        for _ in range(SIMILAR_PAGE_CALLS + 1):
+            self.assertNotIn("error", await call("web_get", {"urls": [SITE + "/don"]}))
+        answers = [
+            await call("web_submit", {"url": f"{SITE}/don/DH-{n}/duyet", "fields": {}})
+            for n in range(SIMILAR_PAGE_CALLS)
+        ]
+        self.assertEqual(["next" in answer for answer in answers], [False, False, True])
 
 
 class FormHandler(BaseHTTPRequestHandler):

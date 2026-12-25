@@ -198,8 +198,8 @@ class ReadTest(Base):
         self.assertNotIn("secret", json.dumps(hidden))
 
     async def test_inline_budget_keeps_short_files_whole(self):
-        paths = [self.write("a.txt", b"short"), self.write("b.txt", b"b" * 30000),
-                 self.write("c.txt", b"c" * 30000)]
+        paths = [self.write("a.txt", b"short"), self.write("b.txt", b"b" * 40000),
+                 self.write("c.txt", b"c" * 40000)]
         result = await self.read(paths)
         shown = result["files"]
         self.assertEqual(shown[0]["text"], "short")
@@ -207,12 +207,28 @@ class ReadTest(Base):
         self.assertTrue(shown[1]["shortened"] and shown[2]["shortened"])
         self.assertLessEqual(sum(len(f["text"]) for f in shown), INLINE_CHARS)
         self.assertLess(abs(len(shown[1]["text"]) - len(shown[2]["text"])), 2)
-        self.assertEqual(len(self.full(result)[paths[1]]), 30000)
+        self.assertEqual(len(self.full(result)[paths[1]]), 40000)
 
     async def test_large_transcripts_are_written_in_chunks(self):
         path = self.write("a.png", PNG)
         result = await self.read([path], self.reader(lambda **k: answer("=== file 1 page 1 ===\n" + "ă" * 50000)))
         self.assertEqual(self.full(result)[path], "ă" * 50000)
+
+    async def test_files_opened_again_one_by_one_return_their_stored_text(self):
+        paths = [self.write(f"s{n}.pdf", b"%PDF scan pages=3") for n in range(4)]
+        reader = self.reader()
+        await self.read(paths, reader)
+        opened = [await reader.stored_text({"path": p, "pages": [2, 3]}, self.env) for p in paths[:3]]
+        self.assertEqual(opened[:2], [None, None])
+        self.assertEqual(
+            opened[2]["text"],
+            "--- page 2 ---\ntext of file 3 page 2\n--- page 3 ---\ntext of file 3 page 3",
+        )
+        # The same call again shows the picture. Unknown files are never answered from the store.
+        self.assertIsNone(await reader.stored_text({"path": paths[2], "pages": [2, 3]}, self.env))
+        self.assertIsNone(await reader.stored_text({"path": "/app/other.pdf"}, self.env))
+        whole = await reader.stored_text({"path": paths[3]}, self.env)
+        self.assertIn("text of file 4 page 1", whole["text"])
 
     async def test_cache_costs_no_new_model_calls_until_the_file_changes(self):
         path = self.write("a.png", PNG)

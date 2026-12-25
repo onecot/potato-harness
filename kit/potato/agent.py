@@ -60,6 +60,7 @@ from .verify import (
 from .typed_hint import typed_hint
 from .vision import VISION_MODEL, DocumentVision, rate_limit_delay
 from .web import (
+    PageGuard,
     compact_posts,
     confirmation_issues,
     html_parsing_hint,
@@ -773,6 +774,7 @@ class Potato(BaseAgent):
         post_check_prompt_key = None
         deadline = monotonic() + TIME_BUDGET
         python = PythonSession(environment, setup=page_setup(origins, post=web_post) if web_python else None)
+        page_guard = PageGuard() if web_python else None
 
         try:
             async with AsyncOpenAI(
@@ -1043,6 +1045,7 @@ class Potato(BaseAgent):
                             declared_inputs=copy_inputs,
                             vision=vision,
                             reader=reader,
+                            guard=page_guard,
                             output_limit=EXTENDED_OUTPUT_CHARS if extended else OUTPUT_CHARS,
                         )
                         if (self.options.rule_check or gate) and call.function_name in ("read_pdf", "read_documents"):

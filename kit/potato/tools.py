@@ -26,6 +26,7 @@ from .web import (
     WEB_GET_BATCH,
     WEB_GET_URLS,
     WEB_SUBMIT,
+    PageGuard,
     web_get,
     web_submit,
 )
@@ -941,6 +942,7 @@ async def execute_tool(
     declared_inputs: list[str] | None = None,
     vision=None,
     reader: DocumentReader | None = None,
+    guard: PageGuard | None = None,
     output_limit: int = OUTPUT_CHARS,
 ) -> tuple[str | list[dict], ObservationResult]:
     """Return the API payload and its matching ATIF observation."""
@@ -986,7 +988,8 @@ async def execute_tool(
         target = call.arguments.get("urls", call.arguments.get("url"))
         if web_python and isinstance(target, list) and len(target) == 1:
             target = target[0]  # One page keeps the richer single-page result.
-        payload = await web_get(
+        blocked = guard.before_read(target) if guard else None
+        payload = {"error": blocked} if blocked else await web_get(
             target,
             web_origins,
             environment,
@@ -1006,10 +1009,20 @@ async def execute_tool(
             method=call.arguments.get("method", "POST"),
             log=web_python,
         )
+        advice = guard.after_submit(call.arguments["url"]) if guard else None
+        if advice and "error" not in payload:
+            payload["next"] = advice
         feedback = json.dumps(payload, ensure_ascii=False)
     elif call.function_name == "read_documents" and reader is not None and desktop is None:
         payload = await reader.read(call.arguments["paths"], environment)
         feedback = json.dumps(payload, ensure_ascii=False)
+    elif (
+        call.function_name in ("read_pdf", "view_image")
+        and reader is not None
+        and "path" in call.arguments
+        and (stored := await reader.stored_text(call.arguments, environment))
+    ):
+        feedback = json.dumps(stored, ensure_ascii=False)
     elif call.function_name == "read_pdf":
         payload = await read_pdf(
             call.arguments["path"], environment, timeout_sec,

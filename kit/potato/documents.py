@@ -16,7 +16,9 @@ from .vision import VISION_MODEL, rate_limit_delay
 FALLBACK_MODEL = "vnptai-hackathon-2026/v-swift"
 MAX_PATHS = 60
 MAX_FILES = 80
-INLINE_CHARS = 14_000
+INLINE_CHARS = 30_000
+REOPEN_CALLS = 2  # Files opened again as pictures before the stored text is returned instead.
+STORED_CHARS = 8000
 GROUP_PAGES = 10
 GROUP_BYTES = 4 * 1024 * 1024
 PARALLEL = 3
@@ -522,6 +524,18 @@ print(json.dumps({"result_path": result_path, "files": [
     for e, t, n in zip(manifest["files"], texts, take)]}))
 """
 
+# Print the stored text of one file, or of some of its pages.
+_STORED = r"""
+import json, re, sys
+text = json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2], "")
+pages = json.loads(sys.argv[3])
+parts = re.split(r"(?m)^--- page (\d+) ---$", text)
+if pages and len(parts) > 1:
+    found = dict(zip(parts[1::2], parts[2::2]))
+    text = "\n".join("--- page %d ---%s" % (n, found.get(str(n), "").rstrip()) for n in pages)
+print(json.dumps(text[: int(sys.argv[4])]))
+"""
+
 _HEADER = re.compile(r"^[ \t]*===[ \t]*(.+?)[ \t]*===[ \t]*$", re.M)
 
 
@@ -575,10 +589,38 @@ class DocumentReader:
         self.clock = clock
         self.cache: dict[tuple, str] = {}
         self.records: list[dict] = []
+        self.complete: dict[str, str] = {}  # Files read without errors -> their result file.
+        self.reopened: set[tuple] = set()
 
     def take_records(self) -> list[dict]:
         records, self.records = self.records, []
         return records
+
+    async def stored_text(self, arguments: dict, environment: BaseEnvironment) -> dict | None:
+        """The known text when finished files are opened again one by one. None opens the file."""
+        path = arguments["path"]
+        pages = arguments.get("pages") or ([arguments["page"]] if arguments.get("page") else [])
+        key = (path, *pages)
+        if path not in self.complete or key in self.reopened:
+            return None
+        self.reopened.add(key)
+        if len(self.reopened) <= REOPEN_CALLS:
+            return None
+        command = _command(_STORED, self.complete[path], path, json.dumps(pages), str(STORED_CHARS))
+        text = await _run_json(environment, command, 10)
+        if not isinstance(text, str) or not text.strip():
+            return None
+        return {
+            "source": "read_documents",
+            "path": path,
+            "text": text,
+            "note": (
+                "This file was already read; this is its stored text. Do not open files one by "
+                f"one: docs = json.load(open({self.complete[path]!r})) has the full text of every "
+                "file. Parse them all in one run_python call. Only if this text is doubtful, "
+                "repeat this call to see the picture."
+            ),
+        }
 
     async def read(
         self,
@@ -776,6 +818,8 @@ class DocumentReader:
             item["text"] = shown["text"]
             if shown["shortened"]:
                 item["shortened"] = True
+            if "error" not in entry and entry["path"] not in lost and shown["text"].strip():
+                self.complete[entry["path"]] = output["result_path"]
             if "note" in entry:
                 item["note"] = entry["note"]
             files.append(item)

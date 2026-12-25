@@ -128,6 +128,49 @@ WEB_SUBMIT = {
     },
 }
 
+SIMILAR_PAGE_CALLS = 3  # web_get calls for pages of one kind before the loop must move to code.
+
+
+def page_shape(url: str) -> str:
+    """The URL with record IDs, page numbers and dates replaced, to tell pages of one kind."""
+    return re.sub(r"[^/?&=;,]*\d[^/?&=;,]*", "#", url.split("#")[0].split("://", 1)[-1].partition("/")[2])
+
+
+class PageGuard:
+    """Moves a loop that opens similar pages one call at a time into run_python. One per trial."""
+
+    def __init__(self):
+        self.reads: dict[str, int] = {}
+        self.submits: dict[str, int] = {}
+
+    def before_read(self, target) -> str | None:
+        """The reason not to run this web_get, or None."""
+        url = target[0] if isinstance(target, list) and target else target
+        shape = page_shape(url) if isinstance(url, str) else ""
+        if "#" not in shape:
+            return None
+        self.reads[shape] = self.reads.get(shape, 0) + 1
+        if self.reads[shape] <= SIMILAR_PAGE_CALLS:
+            return None
+        return (
+            f"Not opened: {SIMILAR_PAGE_CALLS} web_get calls already read pages like /{shape} . "
+            "Do not open them call by call. In ONE run_python call read all the pages you still "
+            "need: pages = web_pages(urls), with urls built in code from the list page, then "
+            "extract the needed fields in a loop and print them compactly."
+        )
+
+    def after_submit(self, url: str) -> str | None:
+        """Advice for the next similar change, or None."""
+        shape = page_shape(url)
+        self.submits[shape] = self.submits.get(shape, 0) + 1
+        if self.submits[shape] < SIMILAR_PAGE_CALLS:
+            return None
+        return (
+            "Do the remaining changes of this kind in ONE run_python loop with "
+            "web_post(url, fields), confirming with web_post(**r[\"confirm\"]) when needed."
+        )
+
+
 SCRIPT = Path(__file__).with_name("web_reader.py").read_text(encoding="utf-8")
 
 

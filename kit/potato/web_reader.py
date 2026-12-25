@@ -30,7 +30,8 @@ PAGE_TEXT_CHARS = 3000  # One page, when the web_python option is on.
 BATCH_TEXT_CHARS = 6000  # All inline texts of one batch together.
 PAGE_USAGE = (
     "Next, in run_python: page = web_pages(url)[0]; rows = page['tables'][0]['rows'] has every row "
-    "as a list in header order; page['links'] has text and url. Read all needed records in one "
+    "as a list in header order; page['details'] has the label: value pairs of a record page; "
+    "page['links'] has text and url. Read all needed records in one "
     "call: pages = web_pages([url for ...]) with the URLs built in code."
 )
 MAX_SESSION_URLS = 200
@@ -39,6 +40,11 @@ SESSION_SECONDS = 40
 POST_LOG = "/tmp/potato-posts.jsonl"  # One container per trial. Never holds the cookie.
 POST_LOG_READ_BYTES = 200_000
 BUTTON_TYPES = ("submit", "button", "reset", "image")
+# Tags that may split a word. All others keep neighbouring labels and values apart.
+WORD_TAGS = ("b", "strong", "i", "em", "u", "s", "mark", "font", "sub", "sup", "wbr")
+LINE_TAGS = ("p", "div", "tr", "li", "h1", "h2", "pre", "dd")
+SILENT_INPUTS = ("hidden", "password", "submit", "button", "reset", "image", "file")
+DETAIL = re.compile(r"([^:]{1,40}?)\s*:(?:\s+(.*))?")
 CANCEL_WORDS = re.compile(r"cancel|back|hủy|huỷ|quay lại", re.IGNORECASE)
 FILE_TYPES = {
     "application/pdf": ".pdf",
@@ -83,6 +89,22 @@ def resolve_url(base: str, reference: str) -> str:
     return quote(urljoin(base, reference.strip()), safe=":/?#[]@!$&'()*+,;=%")
 
 
+def line_details(text: str) -> dict[str, str]:
+    """The "label: value" pairs of a record page. The first use of a label wins."""
+    details: dict[str, str] = {}
+    for line in text.splitlines():
+        label = None
+        for part in line.split(" · "):
+            match = DETAIL.fullmatch(part.strip())
+            if match:
+                label = match[1] if match[1] not in details else None
+                if label:
+                    details[label] = match[2] or ""
+            elif label:
+                details[label] += " · " + part.strip()
+    return details
+
+
 class Page(HTMLParser):
     """Extract static HTML in document order, with table rows ready for Python."""
 
@@ -101,6 +123,11 @@ class Page(HTMLParser):
         self.select = None
         self.option = None
         self.textarea = None
+        self.shown = None  # (label parts, selected) of each option in an open select.
+        self.multiple = False
+        self.term = None  # Where an open <dt> starts in self.text.
+        self.plain = []  # The text outside tables.
+        self.details = {}
         self.headings = []
         self.heading = None
         self.tables = []
@@ -110,6 +137,8 @@ class Page(HTMLParser):
         attrs = {key: value or "" for key, value in attrs}
         if self.hidden:
             return
+        if tag not in WORD_TAGS:
+            self.handle_data("\n" if tag in ("br", "dt") else " ")
         if tag in ("script", "style", "template"):
             self.hidden = tag
         elif tag == "title":
@@ -151,6 +180,9 @@ class Page(HTMLParser):
         elif tag == "option" and self.select is not None:
             self.handle_endtag("option")
             self.option = (attrs.get("value"), "selected" in attrs, [])
+        elif tag in ("dt", "dd"):
+            self.handle_endtag("dt")
+            self.term = len(self.text) if tag == "dt" else None
         elif tag == "table":
             table = {"headers": [], "rows": []}
             self.tables.append(table)
@@ -161,14 +193,40 @@ class Page(HTMLParser):
             else:
                 self.handle_endtag("td")
                 self.stack[-1][2].append((tag, []))
-        if tag in ("br", "p", "div", "tr", "li", "td", "th", "h1", "h2", "pre"):
-            self.handle_data(" ")
+        if tag == "select":
+            self.shown, self.multiple = [], "multiple" in attrs
+        elif tag == "option" and self.shown is not None:
+            self.shown.append(([], "selected" in attrs))
+        elif tag == "input":
+            kind = attrs.get("type", "text").lower()
+            if kind in ("checkbox", "radio"):
+                self.handle_data("[x] " if "checked" in attrs else "[ ] ")
+            elif kind not in SILENT_INPUTS:
+                self.handle_data(attrs.get("value", "") + " ")
+
+    def close_select(self):
+        """Show what a browser shows: the chosen option, not the whole list."""
+        if self.shown is None:
+            return
+        self.handle_endtag("option")
+        labels = [clean(parts) for parts, selected in self.shown if selected]
+        if not labels and self.shown and not self.multiple:
+            labels = [clean(self.shown[0][0])]
+        self.shown = None
+        self.handle_data(" " + ", ".join(labels) + " ")
 
     def handle_endtag(self, tag):
         if self.hidden:
             if tag == self.hidden:
                 self.hidden = None
             return
+        if tag in ("select", "form", "table"):
+            self.close_select()
+        elif tag == "dt" and self.term is not None:
+            label = clean(self.text[self.term :])
+            self.term = None
+            if label and not label.endswith(":"):
+                self.handle_data(":")
         if tag in ("textarea", "form") and self.textarea is not None:
             field, parts = self.textarea
             field["value"] = "".join(parts)
@@ -205,6 +263,8 @@ class Page(HTMLParser):
                 cells.clear()
             if tag in ("tr", "table") and row:
                 values = [clean(parts) for _, parts in row]
+                if [kind for kind, _ in row] == ["th", "td"]:
+                    self.details.setdefault(values[0].rstrip(" :"), values[1])
                 if (
                     all(kind == "th" for kind, _ in row)
                     and not table["rows"]
@@ -216,8 +276,8 @@ class Page(HTMLParser):
                 row.clear()
             if tag == "table":
                 self.stack.pop()
-        if tag in ("p", "div", "tr", "li", "h1", "h2", "pre"):
-            self.handle_data("\n")
+        if tag not in WORD_TAGS:
+            self.handle_data("\n" if tag in LINE_TAGS else " ")
 
     def handle_data(self, value):
         if self.hidden:
@@ -225,7 +285,15 @@ class Page(HTMLParser):
         if self.inside_title:
             self.title.append(value)
             return
+        if self.option is not None:
+            self.option[2].append(value)
+        if self.shown is not None:
+            if self.shown:
+                self.shown[-1][0].append(value)
+            return
         self.text.append(value)
+        if not self.stack:
+            self.plain.append(value)
         if self.textarea is not None:
             self.textarea[1].append(value)
         if self.heading is not None:
@@ -234,10 +302,9 @@ class Page(HTMLParser):
             self.link["parts"].append(value)
         if self.stack and self.stack[-1][2]:
             self.stack[-1][2][-1][1].append(value)
-        if self.option is not None:
-            self.option[2].append(value)
 
     def snapshot(self, url: str) -> dict:
+        self.close_select()
         self.handle_endtag("a")
         while self.stack:
             self.handle_endtag("table")
@@ -246,14 +313,15 @@ class Page(HTMLParser):
         for form in self.forms:
             action = form["action"]
             form["action"] = resolve_url(self.base, action) if action else url
+        text, plain = (
+            "\n".join(filter(None, (clean([line]) for line in "".join(parts).splitlines())))
+            for parts in (self.text, self.plain)
+        )
         return {
             "url": url,
             "title": clean(self.title),
-            "text": "\n".join(
-                filter(
-                    None, (clean([line]) for line in "".join(self.text).splitlines())
-                )
-            ),
+            "text": text,
+            "details": {**line_details(plain), **self.details},
             "links": self.links,
             "forms": self.forms,
             "tables": self.tables,
