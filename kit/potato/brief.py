@@ -1,0 +1,79 @@
+"""Working rules for the task, written once by V Pro before the first turn."""
+
+import asyncio
+
+from .verify import rule_documents
+
+BRIEF_MODEL = "vnptai-hackathon-2026/v-pro"
+BRIEF_MAX_TOKENS = 12288
+BRIEF_TIMEOUT = 75  # 20 to 40 seconds are usual.
+BRIEF_INPUT_CHARS = 60_000
+BRIEF_CHARS = 8000
+MIN_RULE_CHARS = 300
+
+BRIEF_PROMPT = """You prepare a task for another agent. It writes code fast but applies written rules carelessly. You get the task, the text of its documents and a first look at the data. Write the exact working rules for this task. Do not solve it, do not decide single records, and do not invent data.
+
+The agent must never select the records of the requested period, person or group first and then add up what hangs on them: that loses rows that a clause moves in from elsewhere. Instead every source table is assigned completely, then grouped, and the requested value is read at the end. So write:
+
+A. Assignment. For each source table (orders, order lines, refunds, receipts, leave days and so on) one function over ALL its rows, all periods and owners included: target(row) = the period, person or total the row counts in, or none. Give each branch as "condition on the row and its parent record -> target", with the clause number. State dates as a rule ("closing day = day 05 of the month after the delivery month"), not only for the requested month. Leave this part out if the task has no totals, counts or lists over records.
+
+B. Requested items, in the order of the task. For each: which grouped values are combined and with which sign; extra filters that hold only for this item, with the clause number; filters of other items that must not be used here; ties, priority, inclusive or exclusive limits, rounding; output type and format, and what to write when data is missing.
+If the task decides or changes records: the checks in the order in which they apply, each with its condition, result or code, and clause number; what to read for each check; what must stay unchanged.
+If the task plans or optimizes: every hard constraint, then the goals in their order, to be solved by trying all combinations in code.
+
+C. 3 to 6 checks: the kinds of boundary and exception records to list in code before saving. If part A has a clause that moves rows, one check is: rows counted in a requested item although their parent record belongs elsewhere, and the reverse.
+
+If a clause can be read in two ways, say so and name the reading that fits the wording best. Name sources that use other definitions and must not be used. Leave out general advice, and rules that cannot matter for this task. Write short lines in the language of the task, at most 450 words.
+"""
+
+BRIEF_HEADER = (
+    "Working rules for this task, written before your first call by a colleague who compared "
+    "every clause of the documents. Carry them out in code step by step: assign every row of "
+    "every source table first, then group, then read each requested item. Where they differ from "
+    "a document, the document wins."
+)
+
+
+def needs_brief(found: dict | None) -> bool:
+    """True when the inputs contain written rules. found is a read_documents result."""
+    if not found:
+        return False
+    texts = list(rule_documents(found).values())
+    texts += [
+        item["text"]
+        for item in found.get("files", [])
+        if item["path"].startswith("/app/files/")
+        and item["path"].lower().endswith((".txt", ".md"))
+        and not item.get("shortened")
+    ]
+    return sum(len(text.strip()) for text in texts) >= MIN_RULE_CHARS
+
+
+async def write_brief(
+    client, instruction: str, inputs: str, timeout: float
+) -> tuple[str, dict | None]:
+    """The rules, or "" if V Pro gave none in time, and the model call to record."""
+    case = f"# TASK\n{instruction}\n\n# FIRST LOOK AT THE INPUTS\n{inputs[:BRIEF_INPUT_CHARS]}"
+    timeout = min(BRIEF_TIMEOUT, timeout)
+    try:
+        response = await asyncio.wait_for(
+            client.chat.completions.create(
+                model=BRIEF_MODEL,
+                messages=[
+                    {"role": "system", "content": BRIEF_PROMPT},
+                    {"role": "user", "content": case},
+                ],
+                max_tokens=BRIEF_MAX_TOKENS,
+                stream=False,
+                timeout=timeout,
+                reasoning_effort="medium",
+            ),
+            timeout,
+        )
+    except Exception:  # noqa: BLE001 - the task can be solved without the brief
+        return "", None
+    choice = response.choices[0] if response.choices else None
+    text = ((choice.message.content if choice else "") or "").strip()
+    error = None if text and choice.finish_reason == "stop" else "Incomplete"
+    record = {"response": response, "model": BRIEF_MODEL, "error": error}
+    return ("" if error else text[:BRIEF_CHARS]), record

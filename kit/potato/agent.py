@@ -25,6 +25,7 @@ from openai.types.chat import ChatCompletion
 from pydantic import Field
 
 from .audit import AUDIT_RULE_CHARS, AuditGate, Auditor, is_state_change
+from .brief import BRIEF_HEADER, needs_brief, write_brief
 from .context import request_messages
 from .desktop import desktop_for
 from .documents import DocumentReader
@@ -85,11 +86,11 @@ turn. Print results and send only new code. Reserve run_shell for shell commands
 Identify which rules apply to the actual inputs. Build a working solution for those inputs
 before handling hypothetical cases. When applying written rules or PDF policies, list every
 conditional branch, cutoff date and exception clause, and print boundary/exception records in
-run_python to verify them before saving outputs. For each requested number or list, state when any
-row of every source table counts, from the row's own fields, not from rows you already selected. A
-rule that moves records to another period, owner or total works both ways: take them out there and
-add the ones that arrive here. Build facts in code from the source file or page; never type dates,
-times, IDs or amounts from memory. For scheduling, matching or multi-constraint
+run_python to verify them before saving outputs. When rules decide in which period, owner or total a
+row counts, do not select the requested period first. Write a function that gives every row of each
+source table its target, run it over all rows, group, then read the requested item. This keeps the
+rows that a clause moves in from elsewhere. Build facts in code from the source file or page; never
+type dates, times, IDs or amounts from memory. For scheduling, matching or multi-constraint
 problems, solve constraints in run_python instead of reasoning at length. Save requested files
 early, then verify and correct them.
 Print compact summaries, not raw HTML, binary files or entire tables. Large old outputs
@@ -269,6 +270,7 @@ class PotatoOptions(AgentOptions):
     audit: bool = False
     documents: bool = False
     prefetch: bool = False
+    brief: bool = False  # Needs prefetch.
 
     def select_model(self, default: str) -> str:
         if self.model_id is None:
@@ -364,10 +366,12 @@ def record_vision_step(
     return step
 
 
-def record_audit_step(trajectory: Trajectory, record: dict, context: AgentContext) -> None:
+def record_audit_step(
+    trajectory: Trajectory, record: dict, context: AgentContext, kind: str = "audit"
+) -> None:
     response = record["response"]
     choice = response.choices[0] if response.choices else None
-    extra = {"audit": True}
+    extra = {kind: True}
     if getattr(response, "id", None):
         extra["response_id"] = response.id
     if choice and choice.finish_reason:
@@ -668,6 +672,7 @@ class Potato(BaseAgent):
         if prefetch:
             for single, several in PREFETCH_PROMPTS:
                 prompt = prompt.replace(single, several)
+        brief = self.options.brief and prefetch
         documents = self.options.documents and desktop is None
         if documents:
             for single, several in DOCUMENTS_PROMPTS:
@@ -742,6 +747,7 @@ class Potato(BaseAgent):
                     **({"vision_facts": True} if self.options.vision_facts else {}),
                     **({"documents": True} if documents else {}),
                     **({"prefetch": True} if prefetch else {}),
+                    **({"brief": True} if brief else {}),
                     **({"web_get": True} if origins else {}),
                     **(
                         {"web_submit": True}
@@ -827,6 +833,19 @@ class Potato(BaseAgent):
                     for record in reader.take_records() if reader else ():
                         record_vision_step(trajectory, record, context)
                     self._save(trajectory)
+                    if brief and needs_brief(found):
+                        started = monotonic()
+                        rules_text, record = await write_brief(
+                            client, instruction, text, deadline - started
+                        )
+                        overhead += monotonic() - started
+                        if record:
+                            record_audit_step(trajectory, record, context, kind="brief")
+                            self._save(trajectory)
+                        if rules_text:
+                            messages[1]["content"] += f"\n\n{BRIEF_HEADER}\n\n{rules_text}"
+                            if gate:
+                                gate.brief = rules_text
                 for turn in range(max_turns):
                     turns_left = max_turns - turn
                     if extended:

@@ -27,7 +27,7 @@ AUDIT_PROMPT = """You check finished office work done by someone else. Use only 
 
 Part 1, facts. The worker often types dates, times, IDs, names, amounts and limits into code or forms by hand and gets some wrong. Compare every typed fact with the source text in the documents or the log, field by field (whose, which date, which time, which record). Report each one that differs from its source, or that has no source in the case file.
 
-Part 2, rules. For every number, list and decision in the answer, write down the rule yourself from the task and the documents, before you look at how the worker did it. For every kind of source record that can matter (orders, refunds, receipts, busy slots, letters and so on), say when ANY such record counts for this item, from the record's own fields. Do not start from the worker's selection: when a clause moves or carries over a record from another period, order, page or person, that record counts here too. Then compare with the code or the decision. Report every clause that is not carried out, or that is used for an item it does not cover.
+Part 2, rules. For every number, list and decision in the answer, write down the rule yourself from the task and the documents, before you look at how the worker did it. For every kind of source record that can matter (orders, refunds, receipts, busy slots, letters and so on), say when ANY such record counts for this item, from the record's own fields and its parent record. Do not start from the worker's selection: when a clause moves or carries over a record from another period, order, page or person, that record counts here too. Then compare with the code or the decision. Report every clause that is not carried out, or that is used for an item it does not cover. If the case file has WORKING RULES, the worker got them before the start: check them against the documents, then check that the code carries out every line.
 
 Part 3, decisions. Decide every item again yourself. For a refused, rejected or unplaced item, check that the quoted condition is really true and that no allowed option was left. For an approved item, check that every condition holds. If items compete for the same resource or the best total is wanted, list all combinations.
 
@@ -151,7 +151,9 @@ def _work_log(steps, documents: dict[str, str]) -> str:
     return "\n\n".join(reversed(kept))
 
 
-def build_case(instruction: str, documents: dict[str, str], steps, outputs, held) -> str:
+def build_case(
+    instruction: str, documents: dict[str, str], steps, outputs, held, brief: str = ""
+) -> str:
     """Everything the reviewer sees. outputs comes from read_outputs."""
     rules = "\n\n".join(f"[{path}]\n{text.strip()}" for path, text in documents.items())
     if outputs is None:
@@ -169,6 +171,7 @@ def build_case(instruction: str, documents: dict[str, str], steps, outputs, held
     sections = (
         ("TASK", instruction),
         ("TASK DOCUMENTS", rules),
+        *([("WORKING RULES (can contain mistakes)", brief)] if brief else []),
         ("WORK LOG", _work_log(steps, documents)),
         (title, answer),
         (action, f"{held.function_name}\n{_call_text(held)}"),
@@ -253,6 +256,7 @@ class AuditGate:
         self.environment = environment
         self.auditor = auditor
         self.paths = paths
+        self.brief = ""  # The working rules the worker got, if any.
         self.plan_requested = False
         self.done = False
 
@@ -275,7 +279,7 @@ class AuditGate:
             return PLAN_REQUEST.format(path=", ".join(self.paths))
         self.done = True
         try:
-            case = build_case(self.instruction, documents, steps, outputs, call)
+            case = build_case(self.instruction, documents, steps, outputs, call, self.brief)
             findings = await auditor.review(case)
         except Exception:  # noqa: BLE001 - never lose the trial to the review
             findings = None

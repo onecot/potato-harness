@@ -1,0 +1,118 @@
+"""The working rules that V Pro writes before the first turn."""
+
+import json
+import tempfile
+from pathlib import Path
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
+
+from harbor.environments.base import ExecResult
+from harbor.models.agent.context import AgentContext
+from harbor.models.trajectories import Trajectory
+from potato.agent import Potato
+from potato.audit import build_case
+from potato.brief import BRIEF_HEADER, BRIEF_MODEL, BRIEF_PROMPT, needs_brief, write_brief
+from test_agent import reply, tool
+from test_audit import answer, call, verdict
+
+RULES = "Refunds made after the closing day count in the month they were made. " * 6
+
+
+def found(path="/app/files/rules.pdf", kind="pdf", text=RULES, **extra):
+    return {"files": [{"path": path, "kind": kind, "pages": 1, "text": text, **extra}], "errors": []}
+
+
+class NeedsBriefTest(TestCase):
+    def test_only_with_complete_written_rules_in_the_task_folder(self):
+        self.assertTrue(needs_brief(found()))
+        self.assertTrue(needs_brief(found("/app/files/guide.txt", "text")))
+        for other in (
+            None,
+            found(text="Short note."),
+            found("/app/files/invoices/1.pdf"),
+            found("/app/files/data.csv", "text"),
+            found("/app/files/data.xlsx", "xlsx"),
+            found(shortened=True),
+        ):
+            self.assertFalse(needs_brief(other))
+
+
+class WriteBriefTest(IsolatedAsyncioTestCase):
+    async def test_answer_failure_and_cut_answer(self):
+        client = AsyncMock()
+        create = client.chat.completions.create
+        create.return_value = answer(" target(row) ", "b1")
+        text, record = await write_brief(client, "Do it", "x" * 70_000, 500)
+        self.assertEqual((text, record["error"], record["model"]), ("target(row)", None, BRIEF_MODEL))
+        sent = create.await_args.kwargs
+        self.assertEqual((sent["timeout"], sent["reasoning_effort"]), (75, "medium"))
+        self.assertLess(len(sent["messages"][1]["content"]), 60_100)
+        cut = answer("half", "b2")
+        cut.choices[0].finish_reason = "length"
+        create.return_value = cut
+        text, record = await write_brief(client, "Do it", "x", 20)
+        self.assertEqual((text, record["error"]), ("", "Incomplete"))
+        create.side_effect = TimeoutError()
+        self.assertEqual(await write_brief(client, "Do it", "x", 20), ("", None))
+
+    def test_reviewer_sees_the_rules(self):
+        held = call("finish")
+        self.assertIn("# WORKING RULES (can contain mistakes)\ntarget(row)",
+                      build_case("T", {}, [], [], held, "target(row)"))
+        self.assertNotIn("WORKING RULES", build_case("T", {}, [], [], held))
+
+
+class AgentBriefTest(IsolatedAsyncioTestCase):
+    async def run_agent(self, options, responses, documents):
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = Potato(
+                logs_dir=Path(tmp), model_name="openai/test-model",
+                base_url="https://example.invalid/v1", model_api_key_name="TEST_KEY",
+                extra_env={"TEST_KEY": "not-a-real-key"},
+            )
+            agent.options = Potato.parse_options(
+                {"documents": True, "verify": False, "progress_checkpoints": False,
+                 "post_write_verify": False, **options}
+            )
+            env = AsyncMock()
+            env.exec.return_value = ExecResult(return_code=0, stdout=json.dumps([]))
+            read = AsyncMock(return_value=("Files: rules.pdf", documents))
+            with patch("potato.agent.AsyncOpenAI") as client, patch("potato.agent.read_inputs", read):
+                create = client.return_value.__aenter__.return_value.chat.completions.create
+                create.side_effect = responses
+                context = AgentContext()
+                await agent.run("Count the refunds.", env, context)
+            trace = Trajectory.model_validate_json((Path(tmp) / "trajectory.json").read_text())
+            return trace, create.await_args_list, context
+
+    async def test_rules_reach_the_worker_and_the_reviewer(self):
+        trace, calls, context = await self.run_agent(
+            {"prefetch": True, "brief": True, "audit": True},
+            [answer("target(row) = month", "brief-1"), reply(tool("{}", "finish")),
+             answer(verdict(), "audit-1")],
+            found(),
+        )
+        self.assertEqual(calls[0].kwargs["messages"][0]["content"], BRIEF_PROMPT)
+        self.assertIn("Files: rules.pdf", calls[0].kwargs["messages"][1]["content"])
+        first = calls[1].kwargs["messages"][1]["content"]
+        self.assertTrue(first.startswith("Count the refunds.\n\nFiles: rules.pdf"))
+        self.assertIn(f"{BRIEF_HEADER}\n\ntarget(row) = month", first)
+        self.assertIn("WORKING RULES", calls[2].kwargs["messages"][1]["content"])
+        step = next(s for s in trace.steps if (s.extra or {}).get("brief"))
+        self.assertEqual((step.extra["response_id"], step.model_name), ("brief-1", BRIEF_MODEL))
+        self.assertEqual(step.message, "target(row) = month")
+        self.assertEqual(context.n_input_tokens,
+                         sum(s.metrics.prompt_tokens for s in trace.steps if s.metrics))
+        self.assertTrue(trace.agent.extra["brief"])
+
+    async def test_no_call_without_rules_and_the_task_goes_on_after_a_failure(self):
+        end = reply(tool("{}", "finish"))
+        options = {"prefetch": True, "brief": True}
+        trace, calls, _ = await self.run_agent(options, [end], None)
+        self.assertEqual(len(calls), 1)
+        trace, calls, _ = await self.run_agent(options, [RuntimeError(), end], found())
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn(BRIEF_HEADER, calls[1].kwargs["messages"][1]["content"])
+        self.assertEqual(trace.extra["stop_reason"], "finish")
+        trace, calls, _ = await self.run_agent({"brief": True}, [end], found())
+        self.assertNotIn("brief", trace.agent.extra)
