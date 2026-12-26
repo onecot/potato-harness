@@ -105,10 +105,10 @@ class ListTextTest(IsolatedAsyncioTestCase):
         self.assertIn("read by another model", feedback[-1]["text"])
         self.assertTrue(feedback[-1]["text"].endswith("Name | Date | Sign"))
         url = reader.read_pictures.await_args.args[0][0]
-        data = base64.b64decode(url.removeprefix("data:image/png;base64,"))
+        data = base64.b64decode(url.removeprefix("data:image/jpeg;base64,"))
         picture = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-        self.assertGreater(picture.shape[0], 8 * 20)
-        self.assertLess(picture.shape[1], 420)
+        self.assertGreater(picture.shape[0], 2 * 8 * 20)  # At twice its size.
+        self.assertLess(picture.shape[1], 2 * 420)
         done = [rows[0] + " OK", *rows[1:]]  # One record was decided, another one is selected.
         self.assertNotIn("another model", str(await self.show(desktop, window(done, selected=1), reader)))
         self.assertEqual(reader.read_pictures.await_count, 1)

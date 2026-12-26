@@ -7,6 +7,9 @@ PNG_START = b"\x89PNG\r\n\x1a\n"
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_FILE_BYTES = 40 * 1024 * 1024  # Larger picture files are not fetched from the container.
 MAX_SIDE = 2400  # Pixels. A full page of small print stays readable, for about 4,000 tokens.
+# All models misread small print, above all accents: 1 of 4 names at 13 pixels, 1 of 20 at twice the size.
+# 1,000 pixels are one token, so a picture grows to at most this many of them.
+CLEAR_PIXELS = 2_400_000
 
 
 def as_jpeg(picture: np.ndarray, quality: int = 92) -> bytes:
@@ -33,6 +36,23 @@ def _on_white(data: bytes) -> tuple[np.ndarray | None, bool]:
 
 def decoded(data: bytes) -> np.ndarray | None:
     return _on_white(data)[0]
+
+
+def magnified(picture: np.ndarray, pixels: int) -> np.ndarray:
+    """A small picture at up to twice its size. One of about this many pixels or more stays as it is."""
+    height, width = picture.shape[:2]
+    factor = min(2, (pixels / (height * width)) ** 0.5, MAX_SIDE / max(height, width))
+    if factor < 1.2 or min(height, width) < 12:  # Too low for a line of text.
+        return picture
+    return cv2.resize(picture, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
+
+
+def clear(data: bytes, pixels: int = CLEAR_PIXELS) -> bytes:
+    """The file of a picture, larger if its print can be small."""
+    picture = decoded(data)
+    if picture is None or (larger := magnified(picture, pixels)) is picture:
+        return data
+    return as_jpeg(larger)
 
 
 def sendable(data: bytes) -> bytes | None:

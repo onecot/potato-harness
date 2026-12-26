@@ -86,7 +86,7 @@ class ReadPdfTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rendered["page"], 1)
             self.assertTrue(image.is_file())
             self.assertTrue(image.parent.name.startswith("potato-pdf-render-"))
-            self.assertEqual(marker.read_text(), "-f 1 -l 1 -singlefile -scale-to 1200 -gray -jpeg -jpegopt quality=80 " + str(source) + " " + str(image.with_suffix("")))
+            self.assertEqual(marker.read_text(), "-f 1 -l 1 -singlefile -scale-to 1600 -gray -jpeg -jpegopt quality=80 " + str(source) + " " + str(image.with_suffix("")))
             self.assertEqual(source.read_bytes(), b"scanned")
             selected = await read_pdf(str(source), env, 5, page=3)
             self.assertEqual(selected["page"], 3)

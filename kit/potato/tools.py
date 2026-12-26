@@ -23,8 +23,8 @@ from openai.types.chat import ChatCompletion
 
 from .context import DOCUMENT_LABEL
 from .desktop import Desktop, Reply
-from .documents import MAX_PATHS, READ_DOCUMENTS, DocumentReader
-from .pictures import MAX_FILE_BYTES, MAX_IMAGE_BYTES, as_jpeg, decoded, sendable
+from .documents import MAX_PATHS, READ_DOCUMENTS, DocumentReader, picture_url
+from .pictures import MAX_FILE_BYTES, MAX_IMAGE_BYTES, as_jpeg, clear, decoded, sendable
 from .python_session import PythonSession
 from .web import (
     WEB_GET,
@@ -616,7 +616,9 @@ async def view_images(
             image = "Image read timed out or the container command failed."
         if isinstance(image, str):
             errors.append({"path": path, "error": image})
-        elif used + len(image) > MAX_IMAGE_BYTES:
+            continue
+        image = clear(image)
+        if used + len(image) > MAX_IMAGE_BYTES:
             errors.append({"path": path, "error": "Omitted: total exceeds 4 MiB. View it separately."})
         else:
             used += len(image)
@@ -704,7 +706,7 @@ elif wanted:
             try:
                 result = subprocess.run(
                     ["pdftoppm", "-f", str(page), "-l", str(page), "-singlefile",
-                     "-scale-to", "1200", "-gray", "-jpeg", "-jpegopt", "quality=80",
+                     "-scale-to", "1600", "-gray", "-jpeg", "-jpegopt", "quality=80",
                      source, prefix],
                     capture_output=True, text=True, timeout=limit(20),
                 )
@@ -1072,8 +1074,9 @@ def image_feedback(
 
 
 DOCUMENT_TEXT = (
-    "The text of this document, read by another model. Take the exact words and numbers of rules from it. "
-    "Judge signatures, stamps and marks only by the picture:\n"
+    "The text of this document, read by another model from a larger picture. Take the exact words, names and "
+    "numbers from it. If you read an accent in another way, the reading that makes a usual word or a known "
+    "name is right. Judge signatures, stamps and marks only by the picture:\n"
 )
 
 
@@ -1083,10 +1086,7 @@ async def document_texts(pictures: list[tuple[str, bytes]], reader: DocumentRead
     for number, (label, image) in enumerate(pictures, 1):
         if DOCUMENT_LABEL in label:
             documents.setdefault(label.split(", part ")[0], []).append((number, image))
-    urls = [
-        ["data:image/png;base64," + base64.b64encode(image).decode() for _, image in parts]
-        for parts in documents.values()
-    ]
+    urls = [[picture_url(image) or "" for _, image in parts] for parts in documents.values()]
     texts = await asyncio.gather(*map(reader.read_pictures, urls))
     return {parts[-1][0]: DOCUMENT_TEXT + text for parts, text in zip(documents.values(), texts) if text}
 
@@ -1102,7 +1102,7 @@ async def list_text(pictures: list[tuple[str, bytes]], desktop: Desktop, reader:
     image = desktop.new_list()
     if image is None:
         return {}
-    text = await reader.read_pictures(["data:image/png;base64," + base64.b64encode(image).decode()])
+    text = await reader.read_pictures([picture_url(image) or ""])
     return {len(pictures): LIST_TEXT + text} if text else {}
 
 
@@ -1279,7 +1279,7 @@ async def execute_tool(
                     return facts, ObservationResult(
                         source_call_id=call.tool_call_id, content=facts
                     )
-            return image_feedback(image, logs_dir, step_id, call.tool_call_id)
+            return image_feedback(clear(image), logs_dir, step_id, call.tool_call_id)
         feedback = image
     else:
         raise ValueError("Expected an executable tool")

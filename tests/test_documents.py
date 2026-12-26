@@ -25,9 +25,10 @@ from potato.documents import (
     ALIKE,
     DOUBLE_PAGES,
     FALLBACK_MODEL,
+    FULL_PIXELS,
     INLINE_CHARS,
+    MANY_PIXELS,
     MAX_DIFFERENCES,
-    SMALL_SIDE,
     TRANSCRIBE_PROMPT,
     DocumentReader,
     page_groups,
@@ -202,22 +203,26 @@ class ReadTest(Base):
         pattern = re.search(r"re\.findall\(r'(.+?)', text\)", usage)[1]
         self.assertEqual(re.findall(pattern, Path(mixed).read_text(encoding="utf-8")), ["092 010 - 988 040"])
 
-    async def test_small_pictures_are_sent_at_twice_their_size_in_small_sets(self):
-        def size(width: int) -> tuple[bytes, tuple[int, int]]:
-            data = cv2.imencode(".png", np.full((60, width, 3), 200, np.uint8))[1].tobytes()
-            url = picture_url(base64.b64encode(data).decode(), True)
-            sent = np.frombuffer(base64.b64decode(url.split(",", 1)[1]), np.uint8)
-            return url[:15], cv2.imdecode(sent, cv2.IMREAD_COLOR).shape[:2]
+    async def test_small_pictures_are_sent_larger(self):
+        def picture(height: int, width: int) -> bytes:
+            return cv2.imencode(".png", np.full((height, width, 3), 200, np.uint8))[1].tobytes()
 
-        self.assertEqual(size(90), ("data:image/jpeg", (120, 180)))
-        self.assertEqual(size(SMALL_SIDE + 10), ("data:image/png;", (60, SMALL_SIDE + 10)))
-        self.assertIsNone(picture_url(base64.b64encode(b"no picture").decode(), True))
-        picture = cv2.imencode(".png", np.full((60, 90, 3), 200, np.uint8))[1].tobytes()
-        for count, kind in ((1, "data:image/jpeg"), (DOUBLE_PAGES + 1, "data:image/png;")):
-            paths = [self.write(f"set{count}/{n}.png", picture) for n in range(count)]
+        def height_of(url: str) -> int:
+            sent = np.frombuffer(base64.b64decode(url.split(",", 1)[1]), np.uint8)
+            return cv2.imdecode(sent, cv2.IMREAD_COLOR).shape[0]
+
+        self.assertEqual(height_of(picture_url(picture(60, 90))), 120)
+        self.assertEqual(height_of(picture_url(picture(2000, 1414))), 2000)  # A page as it is rendered.
+        self.assertIsNone(picture_url(b"no picture"))
+        # Many pages get less room each.
+        for count, most in ((1, FULL_PIXELS), (DOUBLE_PAGES + 1, MANY_PIXELS)):
+            paths = [self.write(f"set{count}/{n}.png", picture(1000, 1200)) for n in range(count)]
             await self.read(paths)
             content = self.create.await_args.kwargs["messages"][1]["content"]
-            self.assertEqual({part["image_url"]["url"][:15] for part in content if "image_url" in part}, {kind})
+            for part in content:
+                if "image_url" in part:
+                    height = height_of(part["image_url"]["url"])
+                    self.assertAlmostEqual(1.2 * height * height, most, delta=0.01 * most)
 
     async def test_image_docx_text_and_other_files(self):
         paths = [self.write("a.png", PNG), str(self.files / "b.docx"),

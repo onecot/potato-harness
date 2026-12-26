@@ -6,7 +6,9 @@ import struct
 from copy import deepcopy
 from unittest import TestCase
 
-from potato.context import RECENT_PAIRS, joined_notes, request_messages
+import cv2
+import numpy as np
+from potato.context import RECENT_PAIRS, joined_notes, picture_tokens, request_messages
 
 
 def picture(name: str, height: int = 2400) -> dict:
@@ -21,6 +23,15 @@ def text(content: str) -> dict:
 
 
 REMOVED = text("[older picture removed; use your notes]")
+
+
+class PictureTokensTest(TestCase):
+    def test_the_size_of_a_picture_is_in_its_header(self):
+        for kind in ("png", "jpeg"):
+            data = cv2.imencode(f".{kind}", np.full((1024, 700, 3), 200, np.uint8))[1].tobytes()
+            url = f"data:image/{kind};base64,{base64.b64encode(data).decode()}"
+            self.assertEqual(picture_tokens({"image_url": {"url": url}}), 701)
+        self.assertEqual(picture_tokens({"image_url": {"url": "data:image/gif;base64,R0lGODlh"}}), 1500)
 
 
 class ContextTest(TestCase):

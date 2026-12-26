@@ -10,12 +10,11 @@ from operator import itemgetter
 from time import monotonic as _monotonic
 from time import time
 
-import cv2
 from harbor.environments.base import BaseEnvironment
 from openai import APITimeoutError, RateLimitError
 
 from .model_calls import MAX_WAITS, create, outage_delay
-from .pictures import PNG_START, as_jpeg, decoded, sendable
+from .pictures import PNG_START, clear, sendable
 from .vision import VISION_MODEL, rate_limit_delay
 
 FALLBACK_MODEL = "v-swift"
@@ -39,7 +38,9 @@ CHUNK_CHARS = 60_000  # One exec argument is limited to about 128 KB.
 DOUBLE_PAGES = 10  # Up to this many pages are read by a second model too: one more request.
 DOUBLE_PATIENCE = 12  # Seconds to wait for the second reading when the first one is there.
 MAX_DIFFERENCES = 15
-SMALL_SIDE = 1200  # Pixels. Both readers misread small handwritten digits, but not at twice the size.
+# A page or picture grows to at most this many pixels. Both readers misread small print and handwritten digits.
+FULL_PIXELS = 4_000_000
+MANY_PIXELS = 1_800_000  # The same if there are many pages, for about 2,000 tokens each.
 ALIKE = "Two models read this file alike. Do not open it again to check the text."
 
 TRANSCRIBE_PROMPT = """Transcribe every page image exactly for a text-only reader. Return plain text only, no commentary.
@@ -164,12 +165,15 @@ def image_kind(data):
 def add_note(entry, note):
     entry["note"] = " ".join(filter(None, [entry.get("note"), note]))
 
-def render(entry, source, prefix, *pages):
+def render(entry, source, prefix, *pages, count=1):
     # Pages of a PDF as pictures for the reader. Returns what went wrong, or None.
     failure = None
+    # At 1200 the reader gets 1 of 90 codes in 10 point print wrong, at 1600 1 of 900.
+    few = len(files) <= 10 and sum(len(item["images"]) for item in files) + count <= 10
+    side = "2000" if few else "1600"
     try:
         result = subprocess.run(
-            ["pdftoppm", *pages, "-scale-to", "1200", "-gray", "-jpeg", "-jpegopt", "quality=80",
+            ["pdftoppm", *pages, "-scale-to", side, "-gray", "-jpeg", "-jpegopt", "quality=80",
              source, os.path.join(folder, prefix)],
             capture_output=True, timeout=limit(60),
         )
@@ -244,7 +248,7 @@ def read_pdf(entry, index, source):
         info = subprocess.run(["pdfinfo", source], capture_output=True, timeout=limit(5))
         found = re.search(rb"^Pages:\s+(\d+)", info.stdout, re.M)
         total = int(found.group(1)) if found else 0
-    failure = render(entry, source, "scan-%d" % index)
+    failure = render(entry, source, "scan-%d" % index, count=total)
     entry["pages"] = max([total] + [item["page"] for item in entry["images"]])
     if len(entry["images"]) < entry["pages"] or not entry["images"]:
         entry["error"] = "Some pages could not be rendered. " + (failure or "")
@@ -917,13 +921,12 @@ def reading_differences(first: str, second: str) -> list[str]:
     return found
 
 
-def picture_url(encoded: str, enlarge: bool) -> str | None:
-    """The data URL of a picture, at twice its size if it is small. None if it is not readable."""
-    data = sendable(base64.b64decode(encoded))
+def picture_url(data: bytes, pixels: int = FULL_PIXELS) -> str | None:
+    """The data URL of a picture, larger if it is small. None if it is not readable."""
+    data = sendable(data)
     if data is None:
         return None
-    if enlarge and (picture := decoded(data)) is not None and max(picture.shape[:2]) <= SMALL_SIDE:
-        data = as_jpeg(cv2.resize(picture, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC))
+    data = clear(data, pixels)
     kind = "png" if data.startswith(PNG_START) else "jpeg"
     return f"data:image/{kind};base64,{base64.b64encode(data).decode('ascii')}"
 
@@ -1136,7 +1139,7 @@ class DocumentReader:
         self, pages, environment, end, texts, failures, parallel: int = PARALLEL, double: bool = False
     ) -> None:
         limit = asyncio.Semaphore(parallel)
-        enlarge = len(pages) <= DOUBLE_PAGES  # A larger picture costs four times the tokens.
+        pixels = FULL_PIXELS if len(pages) <= DOUBLE_PAGES else MANY_PIXELS
 
         def keep(page: dict, text: str, complete: bool = True) -> None:
             texts.setdefault(str(page["index"]), {})[str(page["page"])] = text
@@ -1159,7 +1162,7 @@ class DocumentReader:
                     return
                 ready = []
                 for page, encoded in zip(group, data):
-                    if encoded and (url := picture_url(encoded, enlarge)):
+                    if encoded and (url := picture_url(base64.b64decode(encoded), pixels)):
                         ready.append({**page, "url": url})
                     else:
                         failures[page["label"]] = "image could not be read"

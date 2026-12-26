@@ -35,11 +35,17 @@ _IMAGE_LABEL = re.compile(r"\[image: (.*?)(?: page (\d+))?\]")
 
 def picture_tokens(part: dict) -> int:
     """VNPT API v1.2: about one token per 1,024 pixels."""
-    head = base64.b64decode(part["image_url"]["url"].split(",", 1)[1][:32])
-    if not head.startswith(b"\x89PNG"):
-        return 1500
-    width, height = struct.unpack(">II", head[16:24])
-    return width * height // 1024 + 1
+    head = base64.b64decode(part["image_url"]["url"].split(",", 1)[1][:80_000])
+    if head.startswith(b"\x89PNG"):
+        width, height = struct.unpack(">II", head[16:24])
+        return width * height // 1024 + 1
+    at = 2  # A JPEG file names its size in the first frame header.
+    while head[at : at + 1] == b"\xff" and at + 9 <= len(head):
+        if 0xC0 <= head[at + 1] <= 0xCF and head[at + 1] not in (0xC4, 0xC8, 0xCC):
+            height, width = struct.unpack(">HH", head[at + 5 : at + 9])
+            return width * height // 1024 + 1
+        at += 2 + int.from_bytes(head[at + 2 : at + 4], "big")
+    return 1500
 
 
 def kept_pictures(history: list[dict]) -> set[tuple[int, int]]:
