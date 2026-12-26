@@ -29,6 +29,25 @@ def history(pairs, stdout, code="print(1)"):
 
 
 class ExtendedContextTest(TestCase):
+    def test_documents_read_in_several_calls_in_a_row_stay_whole_for_the_next_call(self):
+        def turn(name: str, size: int) -> list[dict]:
+            result = {"source": name, "result_path": "/tmp/r.json", "files": [{"path": "/a", "kind": "text", "pages": 1, "text": "x" * size}]}
+            call = {"id": "1", "type": "function", "function": {"name": name, "arguments": "{}"}}
+            return [
+                {"role": "assistant", "content": "", "tool_calls": [call]},
+                {"role": "tool", "tool_call_id": "1", "content": json.dumps(result)},
+            ]
+
+        def whole(*turns: list[dict]) -> list[bool]:
+            start = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+            sent = request_messages([*start, *sum(turns, [])], 9, extended=True)
+            return [len(m["content"]) > 5000 for m in sent if m["role"] == "tool"]
+
+        read = turn("read_documents", 13_000)
+        self.assertEqual(whole(read, read), [True, True])
+        self.assertEqual(whole(read, read, read), [False, True, True])
+        self.assertEqual(whole(read, read, turn("other", 100)), [False, True, False])
+
     def test_small_results_stay_complete_beyond_the_fixed_window(self):
         messages = history(RECENT_PAIRS * 3, "x" * 900)
         self.assertIn("shortened", request_messages(messages, 10)[3]["content"])

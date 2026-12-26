@@ -16,6 +16,7 @@ OLD_TEXT_LIMIT = 500
 # Extended mode keeps results by size instead of a fixed number of calls. The budget
 # leaves room in a 64K-token context for the prompt, tools, images and 8,192 output tokens.
 EXTENDED_HISTORY_CHARS = 20_000
+READS_IN_A_ROW_CHARS = 32_000  # Documents that were just read in several calls stay as if read in one.
 OLD_CODE_LIMIT = 1200
 MAX_REQUEST_IMAGES = 12
 # A desktop request keeps as many pictures as fit into this many tokens.
@@ -107,10 +108,13 @@ def _text_size(message: dict) -> int:
 
 def extended_start(history: list[dict]) -> int:
     """Index of the oldest call kept in full. The latest pair always stays."""
-    start, used = len(history), 0
+    start, used, reading = len(history), 0, True
     while start > 3:
         used += _text_size(history[start - 1]) + _text_size(history[start - 2])
-        if used > EXTENDED_HISTORY_CHARS and start < len(history):
+        calls = history[start - 2].get("tool_calls") or [{}]
+        reading = reading and calls[0].get("function", {}).get("name") == "read_documents"
+        limit = READS_IN_A_ROW_CHARS if reading else EXTENDED_HISTORY_CHARS
+        if used > limit and start < len(history):
             break
         start -= 2
     return start

@@ -6,6 +6,7 @@ import json
 import re
 import shlex
 from difflib import SequenceMatcher
+from operator import itemgetter
 from time import monotonic as _monotonic
 from time import time
 
@@ -80,6 +81,10 @@ READ_DOCUMENTS = {
 USAGE = (
     "docs = json.load(open(result_path)) maps each path to its full text. Transcriptions can "
     "contain small reading errors, so check a doubtful page with read_pdf pages=[n] or view_image."
+)
+TABLES = (
+    "In CSV and XLSX files, the name of a value (such as a tax code) is in the header line, not in its own "
+    "line. Classify each value together with its column name."
 )
 GROUPED = (
     "Some numbers are written in groups with different separators, for example '{}'. A search must allow "
@@ -790,7 +795,8 @@ class DocumentReader:
         return (
             "Two models read this file. Its text here is the first reading. They differ here, "
             f"[first] or [second]: {'; '.join(found[:MAX_DIFFERENCES])}{more}. Where it matters, look at "
-            "that place once with view_image and regions. The rest needs no check."
+            "that place once with view_image and regions. In handwriting the strokes can mislead: take the "
+            "reading that makes a usual phrase or name. The rest needs no check."
         )
 
     async def _read_twice(self, ready, end, keep, failures) -> None:
@@ -992,5 +998,9 @@ class DocumentReader:
             "count": len(files),
             "files": files,
             "errors": errors,
-            "usage": f"{USAGE} {GROUPED.format(output['grouped'])}" if output.get("grouped") else USAGE,
+            "usage": " ".join(filter(None, [
+                USAGE,
+                TABLES if any(name.lower().endswith((".csv", ".xlsx")) for name in map(itemgetter("path"), files)) else "",
+                GROUPED.format(output["grouped"]) if output.get("grouped") else "",
+            ])),
         }

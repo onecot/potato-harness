@@ -176,6 +176,9 @@ class ReadTest(Base):
     async def test_numbers_in_groups_with_different_separators_are_pointed_out(self):
         plain = self.write("a.txt", "Mã 0004 2391 0983, ngày 2026-01-01, 1.250.000 đ, 079 557 115 195".encode())
         self.assertNotIn("written in groups", (await self.read([plain]))["usage"])
+        self.assertNotIn("header line", (await self.read([plain]))["usage"])
+        table = self.write("c.csv", "mst,hotline\n0308241316,19001234\n".encode())
+        self.assertIn("header line", (await self.read([plain, table]))["usage"])
         mixed = self.write("b.txt", "Số định danh | 092 010 - 988 040 | [tick]".encode())
         usage = (await self.read([plain, mixed]))["usage"]
         self.assertIn("for example '092 010 - 988 040'", usage)
