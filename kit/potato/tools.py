@@ -1112,7 +1112,9 @@ async def document_texts(pictures: list[tuple[str, bytes]], reader: DocumentRead
     return {parts[-1][0]: DOCUMENT_TEXT + text for parts, text in zip(documents.values(), texts) if text}
 
 
-async def browser_texts(pictures: list[tuple[str, bytes]], reader: DocumentReader) -> dict[int, str]:
+async def browser_texts(
+    pictures: list[tuple[str, bytes]], reader: DocumentReader, *, skip_last_page: bool = False
+) -> dict[int, str]:
     """Independent text transcriptions for both opened documents and newly read full browser pages."""
     groups: list[tuple[str, list[tuple[int, bytes]]]] = []
     by_key: dict[tuple[str, str], list[tuple[int, bytes]]] = {}
@@ -1128,6 +1130,11 @@ async def browser_texts(pictures: list[tuple[str, bytes]], reader: DocumentReade
             by_key[key] = []
             groups.append((kind, by_key[key]))
         by_key[key].append((number, image))
+    if skip_last_page:
+        for idx in range(len(groups) - 1, -1, -1):
+            if groups[idx][0] == "page":
+                groups.pop(idx)
+                break
     if not groups:
         return {}
     urls = [_picture_urls(parts) for _, parts in groups]
@@ -1210,7 +1217,14 @@ async def execute_tool(
             texts = None
             if reader:
                 if desktop.kind == "http":
-                    texts = await browser_texts(result.pictures, reader)
+                    skip_last = call.function_name != "read_records" and desktop.page_already_transcribed()
+                    texts = await browser_texts(result.pictures, reader, skip_last_page=skip_last)
+                    if (
+                        call.function_name != "read_records"
+                        and not skip_last
+                        and any(t.startswith(PAGE_TEXT_MARKER) for t in texts.values())
+                    ):
+                        desktop.mark_page_transcribed()
                 else:
                     doc_t, list_t = await asyncio.gather(
                         document_texts(result.pictures, reader),

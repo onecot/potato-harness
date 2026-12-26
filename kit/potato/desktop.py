@@ -257,6 +257,7 @@ class Desktop:
         self.without_files = 0  # Records read in a row that link to no file.
         self.pressed = False  # The last step pressed a button.
         self.read_rows: set[bytes] = set()  # Rows of lists in windows that new_list has given out.
+        self.transcribed_pages: dict[bytes, tuple[int, int]] = {}  # Address bar -> (height, link_count).
         self.error: tuple[str, int] = ("", 0)
         self.filled: tuple[Page | None, Target | None] = None, None  # The last input field and its page.
         self.environment: BaseEnvironment | None = None
@@ -335,6 +336,22 @@ class Desktop:
 
     def accepts(self, name: str) -> bool:
         return name in self.tools or name in ACTIONS
+
+    def page_already_transcribed(self) -> bool:
+        """True if the current browser page shares URL and layout with an already-transcribed page."""
+        if self.kind != "http" or self.page is None or self.page.address is None:
+            return False
+        prev = self.transcribed_pages.get(self.page.address.tobytes())
+        if prev is None:
+            return False
+        prev_h, prev_links = prev
+        return abs(len(self.page.picture) - prev_h) <= 120 and abs(len(self.page.links) - prev_links) <= 1
+
+    def mark_page_transcribed(self) -> None:
+        """Remember the current browser page's URL and layout after a successful transcription."""
+        if self.kind != "http" or self.page is None or self.page.address is None:
+            return
+        self.transcribed_pages[self.page.address.tobytes()] = (len(self.page.picture), len(self.page.links))
 
     def is_mutating_call(self, call) -> bool:
         """Whether a desktop call submits a planned report or mutates application state."""

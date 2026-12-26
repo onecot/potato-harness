@@ -543,6 +543,25 @@ class ScreenDocumentTest(Base):
         x11_pics = [("Current window", b"w"), ("The whole document of this panel, hidden parts included", b"panel")]
         x11_texts = await document_texts(x11_pics, reader)
         self.assertEqual(x11_texts, {2: DOCUMENT_TEXT + "read 1"})
+        # skip_last_page omits only the final page group while still reading opened documents.
+        skipped = await browser_texts(pictures, reader, skip_last_page=True)
+        self.assertEqual(sorted(skipped), [4])
+        self.assertEqual(skipped[4], DOCUMENT_TEXT + "read 1")
+        # Desktop tracks transcribed URL+layout so post-save banners skip re-OCR, while layout shifts re-OCR.
+        from potato.desktop import Desktop
+        from potato.screens import Page
+        from potato.targets import Target
+        d = Desktop("http")
+        addr = np.zeros((22, 700, 3), np.uint8)
+        d.page = Page(np.zeros((1800, 1264, 3), np.uint8), address=addr, links=[Target("link", 0, i * 30, 50, 16) for i in range(50)])
+        self.assertFalse(d.page_already_transcribed())
+        d.mark_page_transcribed()
+        # Banner adds 44px after Save, same 50 links -> already transcribed.
+        d.page = Page(np.zeros((1844, 1264, 3), np.uint8), address=addr.copy(), links=[Target("link", 0, i * 30, 50, 16) for i in range(50)])
+        self.assertTrue(d.page_already_transcribed())
+        # Filter narrows table to 3 rows -> height & link count change materially -> transcribe again.
+        d.page = Page(np.zeros((420, 1264, 3), np.uint8), address=addr.copy(), links=[Target("link", 0, i * 30, 50, 16) for i in range(3)])
+        self.assertFalse(d.page_already_transcribed())
 
     def test_slice_tall_png_cuts_between_rows_without_slicing_text(self):
         img = np.full((1300, 400, 3), 255, np.uint8)

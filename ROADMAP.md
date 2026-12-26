@@ -578,7 +578,7 @@ Kết quả kiểm tra ngày 26/12/2026:
 - Chín bài Public nặng (D2–D5, có hai bài màn hình, một bài thư và bốn bài nhiều ảnh quét), cũng chạy trong image: sáu bài tệp trùng với đáp án tự tính, ba bài còn lại trùng với bài của lô V4.3 đã kiểm tra tay.
 - Cả 15 lượt chạy trong image mở nhiều nhất 4 yêu cầu cùng lúc, 14 yêu cầu và 125 nghìn token mỗi phút (hạn mức là 5, 30 và 300 nghìn). Nạp harness mất 3–5 giây. Chín lượt có đo bộ nhớ dùng nhiều nhất 323 MB trong 4 GB.
 
-Lô Public-100 với đúng bản này, `v45-20261226-a`, chạy ngày 26/12/2026 trong 2 giờ 5 phút với `-n 3`. Bộ chấm chính thức cho lô **98,7 điểm**, lô V4.3 được 90,7. Cả lô dùng 17,0 triệu token đầu vào và 1,6 triệu token đầu ra. Mã của lô là commit `b425cac`, gắn tag `v4.5-98.7`.
+Lô Public-100 với đúng bản này, `v45-20261226-a`, chạy ngày 26/12/2026 trong 2 giờ 5 phút với `-n 3`. Bảng xếp hạng portal chính thức ghi nhận đội `Potato` đạt **98,3 điểm** (nộp lúc 26/12/2026 16:37, đính chính từ mức ghi nhầm 98,7 ở commit trước; tag git lịch sử `v4.5-98.7` giữ nguyên tên để không sửa lịch sử), lô V4.3 được 90,7. Cả lô dùng 17,0 triệu token đầu vào và 1,6 triệu token đầu ra. Mã của lô là commit `b425cac`.
 
 Khoản chờ do hết hạn mức trong các lượt chạy thử bên trong image đến từ việc chạy tới 6 bài cùng lúc trên một key, nên lô vẫn giữ `-n 3`.
 
