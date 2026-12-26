@@ -26,6 +26,10 @@ PICTURE_TOKENS = 10_000
 DOCUMENT_TOKENS = 5_000  # The part for documents such as the rules, which are opened early.
 DOCUMENT_LABEL = "Document that"
 MAX_NOTES = 12_000  # Characters of all desktop notes together.
+# The smallest form of a request, after the server refused the larger ones.
+BARE_TASK_CHARS = 40_000
+BARE_CHARS = 4000
+PICTURE_REFUSED = "[The model server refused this picture. Read it another way, such as in smaller parts.]"
 _IMAGE_LABEL = re.compile(r"\[image: (.*?)(?: page (\d+))?\]")
 
 
@@ -247,6 +251,37 @@ def omitted_images(content: list[dict], call: dict) -> str:
         f"{path} pages {', '.join(pages)}" if pages else path for path, pages in seen.items()
     )
     return f"Older images omitted. Already viewed: {viewed}. Use your notes; reopen only if needed."
+
+
+def plain_messages(history: list[dict], turns_left: int) -> list[dict]:
+    """The task and the latest calls as they are, for the case that request_messages breaks."""
+    first = f"{history[0]['content']}\nYou have {turns_left} calls left including this one and finish."
+    return [{**history[0], "content": first}, history[1], *history[2:][-2 * RECENT_PAIRS:]]
+
+
+def _text_only(content: list[dict]) -> str:
+    return "\n".join(part.get("text", PICTURE_REFUSED) for part in content)
+
+
+def drop_pictures(messages: list[dict]) -> None:
+    """Take all pictures out of the history for good. The server refuses every request with one of them."""
+    for message in messages:
+        if isinstance(message.get("content"), list):
+            message["content"] = _text_only(message["content"])
+
+
+def bare_messages(messages: list[dict]) -> list[dict]:
+    """A request without pictures and with the ends of long texts only."""
+    bare = []
+    for index, message in enumerate(messages):
+        content = message.get("content")
+        if isinstance(content, list):
+            content = _text_only(content)
+        limit = BARE_TASK_CHARS if index == 1 else BARE_CHARS
+        if index and isinstance(content, str) and len(content) > limit:
+            content = f"{content[: limit * 2 // 3]}\n[...]\n{content[-limit // 3 :]}"
+        bare.append(message if content is None else {**message, "content": content})
+    return bare
 
 
 def request_messages(

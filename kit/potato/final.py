@@ -29,6 +29,7 @@ class FinalOptions(PotatoOptions):
     parallel_brief: bool = True
     stream: bool = True
     keep_work: bool = True
+    stand_in: str | None = Field(default="v-flash", min_length=1)
 
 
 class FinalPotato(Potato):

@@ -162,8 +162,6 @@ def desktop_for(instruction: str) -> "Desktop | None":
         bool(re.search(r"http://gui\.local:8000(?=[/\s`),]|$)", instruction))
         and "/app/.gui_token" in instruction
     )
-    if http and x11:
-        raise ValueError("Ambiguous desktop instructions")
     if http:
         return Desktop("http", report="/app/output/answer.json" in instruction)
     return Desktop("x11") if x11 else None

@@ -1,8 +1,8 @@
-"""Potato V4.5: a shell, Python, HTTP, vision and desktop agent for Harbor."""
+"""Potato V4.6: a shell, Python, HTTP, vision and desktop agent for Harbor."""
 
 import asyncio
 import json
-import traceback
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from time import monotonic, time
@@ -32,13 +32,17 @@ from .brief import (
 )
 from .codes import KnownCodes, correct_codes
 from .container import Container
-from .context import request_messages
+from .context import bare_messages, drop_pictures, plain_messages, request_messages
 from .desktop import CALL_TIMEOUT, desktop_for
 from .documents import DocumentReader
 from .helpers import HELPERS_SETUP
 from .model_calls import (
+    LIMIT_PATIENCE,
+    PATIENCE,
+    STAND_IN_SECONDS,
     THINK_TOKENS,
     Gateway,
+    StandIn,
     create,
     listed_models,
     model_name,
@@ -57,6 +61,7 @@ from .outputs import (
 )
 from .prefetch import SITE_LIMIT, read_inputs
 from .python_session import PythonSession
+from .safety import Shield, place_of, sendable
 from .second import INPUT_CHARS, SecondSolution
 from .tools import (
     EXTENDED_OUTPUT_CHARS,
@@ -345,6 +350,12 @@ result, so write only new or corrected lines. Long repeated notes cost the time 
 
 
 FIRST_LOOK = "The screen now, read by the harness. This is the result of look, so do not call it first:"
+BROKEN_TURN = (
+    "The harness broke while it handled this call ({}). A part may be done: check the state first, then go on."
+)
+INPUTS_BROKEN = (
+    "The harness could not read all inputs. List them and read the documents yourself in your first calls."
+)
 
 
 class PotatoOptions(AgentOptions):
@@ -382,7 +393,8 @@ class PotatoOptions(AgentOptions):
     parallel_brief: bool = False  # Needs brief. For web tasks.
     stream: bool = False
     desktop_model: str | None = Field(default=None, min_length=1)  # For tasks with a desktop.
-    keep_work: bool = False  # An error after the first call ends the run, but does not fail it.
+    keep_work: bool = False  # An error costs the part of the harness where it happens, not the run.
+    stand_in: str | None = Field(default=None, min_length=1)  # Works while model_id is out of service.
 
     def select_model(self, default: str, desktop: bool = False) -> str:
         chosen = self.desktop_model if desktop and self.desktop_model else self.model_id
@@ -412,19 +424,18 @@ def thinking_params(model: str, enabled: bool) -> dict:
 def record_response(
     trajectory: Trajectory, response: ChatCompletion, context: AgentContext
 ) -> Step:
-    if not response.choices or not response.id:
-        raise ValueError("Missing model response or response ID")
-    choice = response.choices[0]
+    choice = response.choices[0] if response.choices else None
+    message = choice.message if choice else None
     step = Step(
         step_id=len(trajectory.steps) + 1,
         source="agent",
         llm_call_count=1,
-        message=choice.message.content or "",
-        reasoning_content=getattr(choice.message, "reasoning_content", None) or None,
+        message=(message.content if message else "") or "",
+        reasoning_content=getattr(message, "reasoning_content", None) or None,
         extra={
-            "response_id": response.id,
-            "finish_reason": choice.finish_reason,
-            "raw_tool_calls": [c.model_dump() for c in choice.message.tool_calls or []],
+            "response_id": response.id or "",
+            "finish_reason": choice.finish_reason if choice else None,
+            "raw_tool_calls": [c.model_dump() for c in (message.tool_calls if message else None) or []],
         },
     )
     if usage := response.usage:
@@ -511,10 +522,14 @@ def record_audit_step(
     trajectory.steps.append(step)
 
 
+class OutOfTime(TimeoutError):
+    """The time of the run is over. Other timeouts belong to one part of the harness."""
+
+
 def remaining_timeout(deadline: float, limit: int = 60) -> int:
     remaining = int(deadline - monotonic())
     if remaining < 1:
-        raise TimeoutError("Potato time budget exhausted")
+        raise OutOfTime("Potato time budget exhausted")
     return min(limit, remaining)
 
 
@@ -599,14 +614,6 @@ def _post_write_record(
     return record
 
 
-def place_of(exc: BaseException) -> str:
-    """Type and code line of an error. Its text stays out, it can hold data of the task."""
-    frames = traceback.extract_tb(exc.__traceback__)
-    own = [frame for frame in frames if Path(frame.filename).parent == Path(__file__).parent]
-    frame = (own or frames)[-1]
-    return f"{type(exc).__name__} at {Path(frame.filename).name}:{frame.lineno}"
-
-
 async def guarded_tool(call: ToolCall, *args, **more) -> tuple:
     """execute_tool with the place of an error as a third value. The model hears of the error and goes on."""
     try:
@@ -644,23 +651,32 @@ async def ask_model(
     tools: list[dict],
     *,
     stream: bool = False,
+    stand_in: StandIn | None = None,
 ) -> tuple[ChatCompletion, dict]:
     """Retry only model requests, never replay desktop or shell actions.
 
     In round 2 nobody runs a task again after an error of the gateway. So an error that can pass is
-    waited out for as long as the answer would still be of use.
+    waited out for as long as the answer would still be of use. If it lasts, or if the gateway refuses
+    this model, the stand-in is asked.
     Also returns what to record about the call: seconds, waits, copies and recovery.
     """
     clock = asyncio.get_running_loop().time
-    started = clock()
+    started = since = clock()
+    own_model = model
+    if stand_in and stand_in.model == model:
+        stand_in = None
+    if stand_in and started < stand_in.until:
+        model = stand_in.model
+    refused: set[str] = set()  # Models that the gateway will not serve, whatever the wait.
     waited = 0
     failures = 0
     unusable: list[str] = []  # Ids of answers without one complete tool call.
     cut_off = False
     call_thinking = thinking
     call_messages = messages
-    request_limit = PRO_REQUEST_TIMEOUT if model.rsplit("/", 1)[-1] == "v-pro" else 60
     while True:
+        slow = model.rsplit("/", 1)[-1] == "v-pro" and not (stand_in and stand_in.until)
+        request_limit = PRO_REQUEST_TIMEOUT if slow else 60
         try:
             response, copies = await create(
                 client,
@@ -695,13 +711,27 @@ async def ask_model(
                 **({"request_copies": copies} if copies > 1 else {}),
                 **({"length_recovery": True} if cut_off else {}),
                 **({"asked_again": len(unusable), "unusable_ids": unusable} if unusable else {}),
+                **({"stand_in": model} if model != own_model else {}),
             }
         except APIError as exc:
             failures += 1
+            patience = PATIENCE
             if isinstance(exc, RateLimitError):
-                delay = _rate_limit_delay(exc)
+                delay, patience = _rate_limit_delay(exc), LIMIT_PATIENCE
             else:
                 delay = 1 if isinstance(exc, APITimeoutError) else outage_delay(exc, failures)
+                if stand_in and stand_in.until and model == own_model:
+                    patience = 0  # It was out of service before, so one try is enough.
+            if stand_in and not isinstance(exc, BadRequestError):
+                if delay is None:
+                    refused.add(model)
+                other = stand_in.model if model == own_model else own_model
+                lasting = delay is None or clock() - since >= patience
+                if lasting and other not in refused and monotonic() + STOP_MARGIN < deadline:
+                    if model == own_model:
+                        stand_in.until = clock() + STAND_IN_SECONDS
+                    model, since, failures = other, clock(), 0
+                    continue
             if delay is None or failures > MAX_FAILURES or monotonic() + delay + STOP_MARGIN >= deadline:
                 raise
             await asyncio.sleep(delay)
@@ -719,7 +749,7 @@ class Potato(BaseAgent):
         return "Potato"
 
     def version(self) -> str:
-        return "4.5"
+        return "4.6"
 
     async def setup(self, environment: BaseEnvironment) -> None:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
@@ -919,9 +949,12 @@ class Potato(BaseAgent):
         rules_reviewed = False
         html_hinted = False
         typed_hints = 0
-        codes = KnownCodes(instruction) if self.options.code_check else None
         lost_turns = 0
+        shield = Shield(self.options.keep_work)
+        codes = shield.run(None, KnownCodes, instruction) if self.options.code_check else None
         use_tool = guarded_tool if self.options.keep_work else execute_tool
+        spare = model_name(self.options.stand_in, model) if self.options.stand_in else model
+        stand_in = StandIn(spare) if spare != model else None
         pending_checkpoint = False
         checkpoint_statuses: list[dict[str, str]] | None = None
         checkpoint_issues: list[str] | None = None
@@ -953,6 +986,23 @@ class Potato(BaseAgent):
                 gate.brief = rules_text
             return bool(rules_text)
 
+        async def late_brief() -> bool:
+            nonlocal brief_work
+            work, brief_work = brief_work, None
+            return add_brief(*await work, BRIEF_LATE)
+
+        async def note_posts(step: Step) -> None:
+            """Learn which changes web_post sent inside run_python."""
+            nonlocal post_offset
+            posts, post_offset = await read_web_posts(environment, post_offset, int(deadline - monotonic()))
+            for post in posts:
+                sent = {
+                    "url": post["url"], "fields": post["fields"], "method": "POST", "json": post.get("json"),
+                }
+                track_confirmations(unconfirmed, sent, post["result"])
+            if posts:
+                step.extra["web_posts"] = compact_posts(posts)
+
         try:
             async with AsyncOpenAI(
                 base_url=conn.execution_base_url, api_key=conn.api_key or "none", max_retries=0
@@ -976,70 +1026,75 @@ class Potato(BaseAgent):
                     auditor = Auditor(client, deadline, worker=model, clock=monotonic)
                     gate = AuditGate(instruction, environment, auditor, output_paths(instruction))
                 if prefetch:
-                    started = monotonic()
-                    text, found = await read_inputs(
-                        instruction, environment, reader, origins, web_post,
-                        site_data=site_data, tasks=site_tasks,
-                    )
-                    text = "\n\n".join(filter(None, [common_meanings(instruction), text]))
-                    site_end = monotonic() + SITE_LIMIT
-                    overhead += monotonic() - started
-                    trajectory.steps.append(
-                        Step(
-                            step_id=3, source="user", message=text,
-                            extra={"harness_context": True},
-                        )
-                    )
-                    # One message with the task, so every chat template accepts it.
-                    messages[1]["content"] = f"{instruction}\n\n{text}"
-                    if codes:
-                        codes.add(text)
-                    inputs = {"Inputs read before the work": text}
-                    if self.options.rule_check and found:
-                        remember_rules(rules, {"paths": []}, json.dumps(found))
-                    if (
-                        self.options.second_solution and gate and gate.paths and not origins
-                        and len(text) <= INPUT_CHARS and "\nNot read yet: " not in text
-                    ):
-                        second = gate.second = SecondSolution(
-                            client, environment, instruction, text, gate.paths, deadline, clock=monotonic
-                        )
-                    for record in reader.take_records() if reader else ():
-                        record_vision_step(trajectory, record, context)
-                    self._save(trajectory)
-                    if brief and needs_brief(found):
+                    try:
                         started = monotonic()
-                        writing = write_brief(client, instruction, text, deadline - started)
-                        if origins and self.options.parallel_brief:
-                            brief_work = asyncio.create_task(writing)
-                            messages[1]["content"] += f"\n\n{BRIEF_PENDING}"
-                        else:
-                            add_brief(*await writing, BRIEF_HEADER)
-                            overhead += monotonic() - started
-                    if site_tasks:
-                        started = monotonic()
-                        try:
-                            note = await asyncio.wait_for(
-                                site_tasks[0], max(0.01, min(site_end, deadline) - started)
-                            )
-                        except Exception as exc:  # noqa: BLE001 - optional help
-                            note = (
-                                f"Site documents: not read ({type(exc).__name__}). "
-                                "Read the ones you need with read_documents."
-                            )
+                        text, found = await read_inputs(
+                            instruction, environment, reader, origins, web_post,
+                            site_data=site_data, tasks=site_tasks,
+                        )
+                        text = "\n\n".join(filter(None, [common_meanings(instruction), text]))
+                        site_end = monotonic() + SITE_LIMIT
                         overhead += monotonic() - started
-                        messages[1]["content"] += f"\n\n{note}"
-                        if codes:
-                            codes.add(note)
-                        for record in reader.take_records():
-                            record_vision_step(trajectory, record, context)
                         trajectory.steps.append(
                             Step(
-                                step_id=len(trajectory.steps) + 1, source="user", message=note,
+                                step_id=3, source="user", message=text,
                                 extra={"harness_context": True},
                             )
                         )
+                        # One message with the task, so every chat template accepts it.
+                        messages[1]["content"] = f"{instruction}\n\n{text}"
+                        if codes:
+                            codes.add(text)
+                        inputs = {"Inputs read before the work": text}
+                        if self.options.rule_check and found:
+                            remember_rules(rules, {"paths": []}, json.dumps(found))
+                        if (
+                            self.options.second_solution and gate and gate.paths and not origins
+                            and len(text) <= INPUT_CHARS and "\nNot read yet: " not in text
+                        ):
+                            second = gate.second = SecondSolution(
+                                client, environment, instruction, text, gate.paths, deadline, clock=monotonic
+                            )
+                        for record in reader.take_records() if reader else ():
+                            record_vision_step(trajectory, record, context)
                         self._save(trajectory)
+                        if brief and needs_brief(found):
+                            started = monotonic()
+                            writing = write_brief(client, instruction, text, deadline - started)
+                            if origins and self.options.parallel_brief:
+                                brief_work = asyncio.create_task(writing)
+                                messages[1]["content"] += f"\n\n{BRIEF_PENDING}"
+                            else:
+                                add_brief(*await writing, BRIEF_HEADER)
+                                overhead += monotonic() - started
+                        if site_tasks:
+                            started = monotonic()
+                            try:
+                                note = await asyncio.wait_for(
+                                    site_tasks[0], max(0.01, min(site_end, deadline) - started)
+                                )
+                            except Exception as exc:  # noqa: BLE001 - optional help
+                                note = (
+                                    f"Site documents: not read ({type(exc).__name__}). "
+                                    "Read the ones you need with read_documents."
+                                )
+                            overhead += monotonic() - started
+                            messages[1]["content"] += f"\n\n{note}"
+                            if codes:
+                                codes.add(note)
+                            for record in reader.take_records():
+                                record_vision_step(trajectory, record, context)
+                            trajectory.steps.append(
+                                Step(
+                                    step_id=len(trajectory.steps) + 1, source="user", message=note,
+                                    extra={"harness_context": True},
+                                )
+                            )
+                            self._save(trajectory)
+                    except Exception as exc:  # noqa: BLE001 - the worker can read the inputs itself
+                        if not shield.note(exc):
+                            raise
+                        messages[1]["content"] += f"\n\n{INPUTS_BROKEN}"
                 if desktop:
                     started = monotonic()
                     call = ToolCall(tool_call_id="first-look", function_name="look", arguments={})
@@ -1067,404 +1122,423 @@ class Potato(BaseAgent):
                             trajectory.extra = {"stop_reason": "time_limit"}
                             return
                         turns_left = turns_within_time(turns_left, turn, elapsed, overhead)
-                    news = ""
-                    if brief_work and brief_work.done():
-                        if add_brief(*brief_work.result(), BRIEF_LATE):
+                    call = feedback = None  # The call of this turn and its result, once they are there.
+                    try:
+                        news = ""
+                        if brief_work and brief_work.done() and await shield.wait(False, late_brief()):
                             news = BRIEF_ARRIVED
-                        brief_work = None
-                    build_messages = partial(
-                        request_messages,
-                        messages,
-                        turns_left,
-                        python.names if self.options.python_state else None,
-                        missing,
-                        planning=planning,
-                        delivery_planning=self.options.delivery_planning,
-                        delivery_focus=(
-                            self.options.delivery_planning
-                            and turns_left <= max(1, (turn + turns_left + 4) // 5)
-                        ),
-                        desktop=desktop is not None,
-                        report_status=desktop.report_status if desktop else None,
-                        pressed=desktop.done() if desktop else "",
-                        checkpoint=pending_checkpoint,
-                        output_statuses=checkpoint_statuses if pending_checkpoint else None,
-                        structural_issues=checkpoint_issues if pending_checkpoint else None,
-                        post_write_check=pending_post_write_check,
-                        news=news,
-                    )
-                    ask = partial(
-                        ask_model,
-                        deadline=deadline,
-                        thinking=self.options.thinking,
-                        tools=tools,
-                        stream=self.options.stream,
-                    )
-                    try:
-                        response, call_facts = await ask(
-                            client, model, build_messages(extended=extended)
-                        )
-                    except BadRequestError:
-                        # Usually a context overflow. The short history is the safe fallback.
-                        if not extended:
-                            raise
-                        response, call_facts = await ask(
-                            client, model, build_messages(extended=False)
-                        )
-                    pending_checkpoint = False
-                    checkpoint_statuses = None
-                    checkpoint_issues = None
-                    pending_post_write_check = None
-                    step = record_response(trajectory, response, context)
-                    step.extra.update(turns_left=turns_left, **call_facts)
-                    self._save(trajectory)
-                    try:
-                        call = parse_call(
-                            response,
+                        build_messages = partial(
+                            request_messages,
+                            messages,
+                            turns_left,
+                            python.names if self.options.python_state else None,
+                            missing,
                             planning=planning,
-                            desktop=desktop,
-                            web=bool(origins),
-                            web_batch=self.options.web_batch,
-                            pdf_render=self.options.pdf_render,
-                            file_copy=copy_files_enabled,
-                            output_paths=copy_paths,
-                            web_forms=self.options.web_submit,
-                            documents=documents,
-                            web_python=web_python,
+                            delivery_planning=self.options.delivery_planning,
+                            delivery_focus=(
+                                self.options.delivery_planning
+                                and turns_left <= max(1, (turn + turns_left + 4) // 5)
+                            ),
+                            desktop=desktop is not None,
+                            report_status=desktop.report_status if desktop else None,
+                            pressed=shield.run("", desktop.done) if desktop else "",
+                            checkpoint=pending_checkpoint,
+                            output_statuses=checkpoint_statuses if pending_checkpoint else None,
+                            structural_issues=checkpoint_issues if pending_checkpoint else None,
+                            post_write_check=pending_post_write_check,
+                            news=news,
                         )
-                    except ToolArgumentsError as exc:
-                        call = exc.call
-                        feedback = _argument_schema_hint(tools, call.function_name)
-                        observation = ObservationResult(
-                            source_call_id=call.tool_call_id, content=feedback
+                        ask = partial(
+                            ask_model,
+                            deadline=deadline,
+                            thinking=self.options.thinking,
+                            tools=tools,
+                            stream=self.options.stream,
+                            stand_in=stand_in,
                         )
-                        step.tool_calls = [call]
-                        step.observation = Observation(results=[observation])
-                        step.extra["argument_error"] = {
-                            "source": "argument_validation",
-                            "tool": call.function_name,
-                        }
+
+                        def history(extended: bool, bare: bool) -> list[dict]:
+                            built = shield.run(None, build_messages, extended=extended)
+                            built = built or plain_messages(messages, turns_left)
+                            return bare_messages(built) if bare else built
+
+                        # If the server refuses the request itself, it gets less: usually the context is too long.
+                        attempts = [(model, extended, False)]
+                        if extended:
+                            attempts.append((model, False, False))
+                        if shield.on:
+                            attempts += [(name, False, True) for name in dict.fromkeys((model, spare))]
+                        for refused, (name, *view) in enumerate(attempts):
+                            try:
+                                response, call_facts = await ask(client, name, history(*view))
+                                break
+                            except BadRequestError:
+                                if refused == len(attempts) - 1:
+                                    raise
+                        if view[-1]:
+                            drop_pictures(messages)  # Otherwise every later request is refused too.
+                        pending_checkpoint = False
+                        checkpoint_statuses = None
+                        checkpoint_issues = None
+                        pending_post_write_check = None
+                        step = record_response(trajectory, response, context)
+                        if name != model or "stand_in" in call_facts:
+                            step.model_name = call_facts.pop("stand_in", name)
+                        step.extra.update(
+                            turns_left=turns_left, **({"refused_requests": refused} if refused else {}), **call_facts
+                        )
                         self._save(trajectory)
-                        messages.append(
-                            response.choices[0].message.model_dump(exclude_none=True)
-                        )
-                        messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": call.tool_call_id,
-                                "content": feedback,
-                            }
-                        )
-                        continue
-                    except ValueError:
-                        # No tool call after several tries. A new turn asks again from the start.
-                        lost_turns += 1
-                        if not self.options.keep_work or lost_turns > MAX_LOST_TURNS:
-                            raise
-                        step.extra["lost_turn"] = True
-                        self._save(trajectory)
-                        continue
-                    lost_turns = 0
-                    step.tool_calls = [call]
-                    post_action_snapshot = None
-                    post_action_structural_issues = None
-                    post_action_structure_checked = False
-                    post_write_action = (
-                        self.options.post_write_verify
-                        and paths
-                        and call.function_name in ("run_python", "run_shell", "copy_files")
-                    )
-                    held = None
-                    changing = is_state_change(call, web_post=web_post)
-                    if page_guard and changing:
-                        page_guard.changed()
-                    if codes:
-                        notes_of_model = getattr(response.choices[0].message, "reasoning_content", None)
-                        codes.spelling.add(notes_of_model or "", str(call.arguments.get("plan", "")))
-                    if brief_work and (changing or call.function_name == "finish"):
-                        started = monotonic()
-                        if add_brief(*await brief_work, BRIEF_LATE):
-                            held = BRIEF_FIRST
-                            step.extra["held_for_brief"] = True
-                        brief_work = None
-                        overhead += monotonic() - started
-                    if held:
-                        pass
-                    elif codes and (changing or desktop) and (hint := codes.hint(call)):
-                        held = f"Not sent yet. {hint} Then send {'the call' if desktop else 'the change'} again."
-                        step.extra["code_check"] = hint
-                    elif gate and changing:
-                        held = await gate.check(
-                            call, steps=trajectory.steps, documents=inputs or rules,
-                            turns_left=turns_left, extra=step.extra,
-                        )
-                        overhead += step.extra.get("audit", {}).get("seconds", 0)
-                    if held:
-                        post_write_action = False
-                        feedback = held
-                        observation = ObservationResult(
-                            source_call_id=call.tool_call_id, content=feedback
-                        )
-                    elif call.function_name == "finish":
-                        issues: list[str] = []
-                        if (
-                            self.options.verify
-                            and turns_left > 1
-                            and verify_blocks < MAX_VERIFY_BLOCKS
-                        ):
-                            if browser:
-                                issues = verify_browser_report(instruction, desktop.report_status)
-                            else:
-                                issues = await verify_files(
-                                    instruction, environment, min(10, remaining_timeout(deadline)),
-                                    legacy=not (progress_checkpoints or self.options.post_write_verify),
-                                )
-                            issues = [*issues, *confirmation_issues(unconfirmed, web_post=web_post)]
-                            if codes and desktop is None:  # Pictures can hold codes unknown here.
-                                issues += await codes.output_issues(
-                                    instruction, environment, min(6, remaining_timeout(deadline))
-                                )
-                        if issues:
-                            verify_blocks += 1
-                            step.extra["verify_blocked"] = issues
-                            feedback = (
-                                "Finish blocked. Fix these verified output issues before calling "
-                                "finish:\n- " + "\n- ".join(issues)
+                        try:
+                            call = parse_call(
+                                response,
+                                planning=planning,
+                                desktop=desktop,
+                                web=bool(origins),
+                                web_batch=self.options.web_batch,
+                                pdf_render=self.options.pdf_render,
+                                file_copy=copy_files_enabled,
+                                output_paths=copy_paths,
+                                web_forms=self.options.web_submit,
+                                documents=documents,
+                                web_python=web_python,
                             )
+                        except ToolArgumentsError as exc:
+                            call = exc.call
+                            feedback = _argument_schema_hint(tools, call.function_name)
                             observation = ObservationResult(
                                 source_call_id=call.tool_call_id, content=feedback
                             )
-                        elif gate and (
-                            held := await gate.check(
+                            step.tool_calls = [call]
+                            step.observation = Observation(results=[observation])
+                            step.extra["argument_error"] = {
+                                "source": "argument_validation",
+                                "tool": call.function_name,
+                            }
+                            self._save(trajectory)
+                            messages.append(
+                                response.choices[0].message.model_dump(exclude_none=True)
+                            )
+                            messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": call.tool_call_id,
+                                    "content": feedback,
+                                }
+                            )
+                            continue
+                        except ValueError:
+                            # No tool call after several tries. A new turn asks again from the start.
+                            lost_turns += 1
+                            if not self.options.keep_work or lost_turns > MAX_LOST_TURNS:
+                                raise
+                            step.extra["lost_turn"] = True
+                            self._save(trajectory)
+                            continue
+                        lost_turns = 0
+                        step.tool_calls = [call]
+                        post_action_snapshot = None
+                        post_action_structural_issues = None
+                        post_action_structure_checked = False
+                        post_write_action = (
+                            self.options.post_write_verify
+                            and paths
+                            and call.function_name in ("run_python", "run_shell", "copy_files")
+                        )
+                        held = None
+                        changing = shield.run(False, is_state_change, call, web_post=web_post)
+                        if page_guard and changing:
+                            page_guard.changed()
+                        if codes:
+                            notes_of_model = getattr(response.choices[0].message, "reasoning_content", None)
+                            plan = str(call.arguments.get("plan", ""))
+                            shield.run(None, codes.spelling.add, notes_of_model or "", plan)
+                        if brief_work and (changing or call.function_name == "finish"):
+                            started = monotonic()
+                            if await shield.wait(False, late_brief()):
+                                held = BRIEF_FIRST
+                                step.extra["held_for_brief"] = True
+                            overhead += monotonic() - started
+                        if held:
+                            pass
+                        elif codes and (changing or desktop) and (hint := shield.run("", codes.hint, call)):
+                            held = f"Not sent yet. {hint} Then send {'the call' if desktop else 'the change'} again."
+                            step.extra["code_check"] = hint
+                        elif gate and changing:
+                            held = await shield.wait(None, gate.check(
                                 call, steps=trajectory.steps, documents=inputs or rules,
                                 turns_left=turns_left, extra=step.extra,
-                            )
-                        ):
-                            overhead += step.extra["audit"].get("seconds", 0)
+                            ))
+                            overhead += step.extra.get("audit", {}).get("seconds", 0)
+                        if held:
+                            post_write_action = False
                             feedback = held
                             observation = ObservationResult(
                                 source_call_id=call.tool_call_id, content=feedback
                             )
-                        elif (
-                            self.options.rule_check and not gate
-                            and rules and not rules_reviewed and turns_left > 2
-                        ):
-                            rules_reviewed = True
-                            step.extra["rule_review"] = sorted(rules)
-                            feedback = rule_review(rules)
-                            observation = ObservationResult(
-                                source_call_id=call.tool_call_id, content=feedback
-                            )
-                        else:
-                            for record in gate.auditor.take_records() if gate else ():
-                                record_audit_step(trajectory, record, context)
-                            missing_report = browser and desktop.report_status == ""
-                            trajectory.extra = {
-                                "stop_reason": "missing_report" if missing_report else "finish"
-                            }
-                            return
-
-                    else:
-                        before_snapshot = latest_output_snapshot
-                        if post_write_action and before_snapshot is None:
-                            remaining = max(0, int(deadline - monotonic()))
-                            before_snapshot = (
-                                await inspect_output_snapshot(environment, paths, min(3, remaining))
-                                if remaining
-                                else None
-                            )
-                            if before_snapshot is not None:
-                                latest_output_snapshot = before_snapshot
-                        started = monotonic()
-                        feedback, observation, *broken = await use_tool(
-                            call,
-                            environment,
-                            remaining_timeout(deadline, CALL_TIMEOUT if desktop else 60),
-                            self.logs_dir,
-                            step.step_id,
-                            python,
-                            desktop,
-                            web_origins=origins,
-                            web_batch=self.options.web_batch,
-                            web_python=web_python,
-                            web_post=web_post,
-                            pdf_render=self.options.pdf_render,
-                            declared_outputs=copy_paths if copy_files_enabled else None,
-                            declared_inputs=copy_inputs,
-                            vision=vision,
-                            reader=reader,
-                            guard=page_guard,
-                            output_limit=EXTENDED_OUTPUT_CHARS if extended else OUTPUT_CHARS,
-                        )
-                        step.extra["tool_sec"] = round(monotonic() - started, 1)
-                        if any(broken):
-                            step.extra["tool_error"] = broken[0]
-                        if (self.options.rule_check or gate) and call.function_name in ("read_pdf", "read_documents"):
-                            limit = AUDIT_RULE_CHARS if gate else MAX_RULE_CHARS
-                            remember_rules(rules, call.arguments, feedback, limit)
-                        if call.function_name == "web_submit" and origins:
-                            track_confirmations(unconfirmed, call.arguments, json.loads(feedback))
-                        if web_post and call.function_name == "run_python":
-                            posted = posted or "web_post" in call.arguments["code"]
-                            if posted:
-                                posts, post_offset = await read_web_posts(
-                                    environment, post_offset, int(deadline - monotonic())
-                                )
-                                for post in posts:
-                                    track_confirmations(
-                                        unconfirmed,
-                                        {
-                                            "url": post["url"], "fields": post["fields"],
-                                            "method": "POST", "json": post.get("json"),
-                                        },
-                                        post["result"],
+                        elif call.function_name == "finish":
+                            issues: list[str] = []
+                            if (
+                                self.options.verify
+                                and turns_left > 1
+                                and verify_blocks < MAX_VERIFY_BLOCKS
+                            ):
+                                if browser:
+                                    issues = shield.run(
+                                        [], verify_browser_report, instruction, desktop.report_status
                                     )
-                                if posts:
-                                    step.extra["web_posts"] = compact_posts(posts)
-                        if post_write_action:
-                            remaining = max(0, int(deadline - monotonic()))
-                            post_action_snapshot = (
-                                await inspect_output_snapshot(environment, paths, min(3, remaining))
-                                if remaining
-                                else None
-                            )
-                            if post_action_snapshot is not None:
-                                comparison = compare_output_snapshots(
-                                    before_snapshot, post_action_snapshot
+                                else:
+                                    issues = await shield.wait([], verify_files(
+                                        instruction, environment, min(10, remaining_timeout(deadline)),
+                                        legacy=not (progress_checkpoints or self.options.post_write_verify),
+                                    ))
+                                issues = [
+                                    *issues, *shield.run([], confirmation_issues, unconfirmed, web_post=web_post)
+                                ]
+                                if codes and desktop is None:  # Pictures can hold codes unknown here.
+                                    issues += await shield.wait([], codes.output_issues(
+                                        instruction, environment, min(6, remaining_timeout(deadline))
+                                    ))
+                            if issues:
+                                verify_blocks += 1
+                                step.extra["verify_blocked"] = issues
+                                feedback = (
+                                    "Finish blocked. Fix these verified output issues before calling "
+                                    "finish:\n- " + "\n- ".join(issues)
                                 )
-                                latest_output_snapshot = post_action_snapshot
+                                observation = ObservationResult(
+                                    source_call_id=call.tool_call_id, content=feedback
+                                )
+                            elif gate and (
+                                held := await shield.wait(None, gate.check(
+                                    call, steps=trajectory.steps, documents=inputs or rules,
+                                    turns_left=turns_left, extra=step.extra,
+                                ))
+                            ):
+                                overhead += step.extra.get("audit", {}).get("seconds", 0)
+                                feedback = held
+                                observation = ObservationResult(
+                                    source_call_id=call.tool_call_id, content=feedback
+                                )
+                            elif (
+                                self.options.rule_check and not gate
+                                and rules and not rules_reviewed and turns_left > 2
+                            ):
+                                rules_reviewed = True
+                                step.extra["rule_review"] = sorted(rules)
+                                feedback = rule_review(rules)
+                                observation = ObservationResult(
+                                    source_call_id=call.tool_call_id, content=feedback
+                                )
                             else:
-                                comparison = {"status": "unknown", "changed_paths": []}
-                            if comparison["status"] == "changed":
-                                post_action_structure_checked = True
+                                for record in gate.auditor.take_records() if gate else ():
+                                    shield.run(None, record_audit_step, trajectory, record, context)
+                                missing_report = browser and desktop.report_status == ""
+                                trajectory.extra = {
+                                    "stop_reason": "missing_report" if missing_report else "finish"
+                                }
+                                return
+
+                        else:
+                            before_snapshot = latest_output_snapshot
+                            if post_write_action and before_snapshot is None:
                                 remaining = max(0, int(deadline - monotonic()))
-                                post_action_structural_issues = (
-                                    await inspect_files(instruction, environment, min(3, remaining))
+                                before_snapshot = (
+                                    await inspect_output_snapshot(environment, paths, min(3, remaining))
                                     if remaining
                                     else None
                                 )
-                            record = _post_write_record(
-                                comparison["status"],
-                                comparison["changed_paths"],
-                                post_action_snapshot or latest_output_snapshot,
-                                post_action_structural_issues,
+                                if before_snapshot is not None:
+                                    latest_output_snapshot = before_snapshot
+                            started = monotonic()
+                            feedback, observation, *broken = await use_tool(
+                                call,
+                                environment,
+                                remaining_timeout(deadline, CALL_TIMEOUT if desktop else 60),
+                                self.logs_dir,
+                                step.step_id,
+                                python,
+                                desktop,
+                                web_origins=origins,
+                                web_batch=self.options.web_batch,
+                                web_python=web_python,
+                                web_post=web_post,
+                                pdf_render=self.options.pdf_render,
+                                declared_outputs=copy_paths if copy_files_enabled else None,
+                                declared_inputs=copy_inputs,
+                                vision=vision,
+                                reader=reader,
+                                guard=page_guard,
+                                output_limit=EXTENDED_OUTPUT_CHARS if extended else OUTPUT_CHARS,
                             )
-                            if post_action_snapshot is None:
-                                # Refresh the baseline before the next write-capable action.
-                                latest_output_snapshot = None
-                            step.extra["post_write_verify"] = record
-                            if comparison["status"] != "unchanged":
-                                prompt_key = (
-                                    comparison["status"],
-                                    tuple(
-                                        (item["path"], item.get("fingerprint"))
-                                        for item in (post_action_snapshot or latest_output_snapshot or [])
-                                    ),
+                            step.extra["tool_sec"] = round(monotonic() - started, 1)
+                            if any(broken):
+                                step.extra["tool_error"] = broken[0]
+                            if (self.options.rule_check or gate) and call.function_name in ("read_pdf", "read_documents"):
+                                limit = AUDIT_RULE_CHARS if gate else MAX_RULE_CHARS
+                                shield.run(None, remember_rules, rules, call.arguments, feedback, limit)
+                            if call.function_name == "web_submit" and origins:
+                                answer = shield.run({}, json.loads, feedback)
+                                shield.run(None, track_confirmations, unconfirmed, call.arguments, answer)
+                            if web_post and call.function_name == "run_python":
+                                posted = posted or "web_post" in call.arguments["code"]
+                                if posted:
+                                    await shield.wait(None, note_posts(step))
+                            if post_write_action:
+                                remaining = max(0, int(deadline - monotonic()))
+                                post_action_snapshot = (
+                                    await inspect_output_snapshot(environment, paths, min(3, remaining))
+                                    if remaining
+                                    else None
                                 )
-                                if prompt_key != post_check_prompt_key:
-                                    pending_post_write_check = record
-                                    post_check_prompt_key = prompt_key
-                        notes = {}
-                        if extended and origins and not html_hinted and call.function_name == "run_python":
-                            if hint := html_parsing_hint(call.arguments["code"]):
-                                html_hinted = True
-                                notes["hint"] = hint
-                        if self.options.typed_hint and typed_hints < 2 and call.function_name == "run_python":
-                            stored = next(iter(reader.complete.values()), "") if reader else ""
-                            hint = typed_hint(call.arguments["code"], instruction, stored)
-                            if hint and feedback.startswith("{"):
-                                typed_hints += 1
-                                notes["hint"] = " ".join(filter(None, (notes.get("hint"), hint)))
-                        if codes:
-                            codes.read(call, feedback)
-                            if hint := codes.hint(call):
-                                step.extra["code_check"] = hint
-                                notes["code_check"] = hint
-                        if (
-                            self.options.rule_check and not gate and rules and not rules_reviewed
-                            and step.extra.get("post_write_verify", {}).get("status") == "changed"
-                            and not post_action_structural_issues
-                        ):
-                            # The first valid output leaves more time to correct it than finish.
-                            rules_reviewed = True
-                            step.extra["rule_review"] = sorted(rules)
-                            notes["rule_review"] = rule_review(rules)
-                        if notes and isinstance(feedback, str) and feedback.startswith("{"):
-                            feedback = json.dumps({**json.loads(feedback), **notes}, ensure_ascii=False)
-                            observation = ObservationResult(
-                                source_call_id=call.tool_call_id, content=feedback
-                            )
-                    step.observation = Observation(results=[observation])
-                    for source in (vision, reader):
-                        for record in source.take_records() if source else ():
-                            record_vision_step(trajectory, record, context)
-                            self._save(trajectory)
-                    for record in gate.auditor.take_records() if gate else ():
-                        record_audit_step(trajectory, record, context)
-                    for record in second.take_records() if second else ():
-                        record_audit_step(trajectory, record, context, kind="second")
-                    if self.options.python_state and call.function_name == "run_python":
-                        step.extra["python_names"] = python.names
-                    completed_turn = turn + 1
-                    is_checkpoint = (
-                        progress_checkpoints
-                        and completed_turn in checkpoint_targets
-                        and completed_turn < max_turns
-                        and call.function_name != "finish"
-                    )
-                    if paths and self.options.early_output and call.function_name in ("run_python", "run_shell"):
-                        if post_write_action:
-                            statuses = _snapshot_statuses(post_action_snapshot)
-                            missing = (
-                                None
-                                if statuses is None
-                                else [
-                                    item["path"] for item in statuses
-                                    if item["status"] in {"missing", "wrong_kind", "empty_file"}
-                                ]
-                            )
-                        else:
-                            remaining = max(0, int(deadline - monotonic()))
-                            missing = (
-                                await missing_outputs(environment, paths, min(3, remaining))
-                                if remaining
-                                else None
-                            )
-                        step.extra["missing_outputs"] = missing
-                    if is_checkpoint:
-                        if post_write_action:
-                            statuses = _snapshot_statuses(post_action_snapshot)
-                        else:
-                            remaining = max(0, int(deadline - monotonic()))
-                            statuses = await inspect_outputs(
-                                environment, paths, min(3, remaining)
-                            ) if paths and remaining else ([] if not paths else None)
-                        observed = statuses or (
-                            [{"path": path.rstrip("/"), "status": "unknown"} for path in paths]
-                            if statuses is None
-                            else []
+                                if post_action_snapshot is not None:
+                                    comparison = compare_output_snapshots(
+                                        before_snapshot, post_action_snapshot
+                                    )
+                                    latest_output_snapshot = post_action_snapshot
+                                else:
+                                    comparison = {"status": "unknown", "changed_paths": []}
+                                if comparison["status"] == "changed":
+                                    post_action_structure_checked = True
+                                    remaining = max(0, int(deadline - monotonic()))
+                                    post_action_structural_issues = (
+                                        await inspect_files(instruction, environment, min(3, remaining))
+                                        if remaining
+                                        else None
+                                    )
+                                record = _post_write_record(
+                                    comparison["status"],
+                                    comparison["changed_paths"],
+                                    post_action_snapshot or latest_output_snapshot,
+                                    post_action_structural_issues,
+                                )
+                                if post_action_snapshot is None:
+                                    # Refresh the baseline before the next write-capable action.
+                                    latest_output_snapshot = None
+                                step.extra["post_write_verify"] = record
+                                if comparison["status"] != "unchanged":
+                                    prompt_key = (
+                                        comparison["status"],
+                                        tuple(
+                                            (item["path"], item.get("fingerprint"))
+                                            for item in (post_action_snapshot or latest_output_snapshot or [])
+                                        ),
+                                    )
+                                    if prompt_key != post_check_prompt_key:
+                                        pending_post_write_check = record
+                                        post_check_prompt_key = prompt_key
+                            notes = {}
+                            if extended and origins and not html_hinted and call.function_name == "run_python":
+                                if hint := shield.run("", html_parsing_hint, call.arguments["code"]):
+                                    html_hinted = True
+                                    notes["hint"] = hint
+                            if self.options.typed_hint and typed_hints < 2 and call.function_name == "run_python":
+                                stored = next(iter(reader.complete.values()), "") if reader else ""
+                                hint = shield.run("", typed_hint, call.arguments["code"], instruction, stored)
+                                if hint and feedback.startswith("{"):
+                                    typed_hints += 1
+                                    notes["hint"] = " ".join(filter(None, (notes.get("hint"), hint)))
+                            if codes:
+                                shield.run(None, codes.read, call, feedback)
+                                if hint := shield.run("", codes.hint, call):
+                                    step.extra["code_check"] = hint
+                                    notes["code_check"] = hint
+                            if (
+                                self.options.rule_check and not gate and rules and not rules_reviewed
+                                and step.extra.get("post_write_verify", {}).get("status") == "changed"
+                                and not post_action_structural_issues
+                            ):
+                                # The first valid output leaves more time to correct it than finish.
+                                rules_reviewed = True
+                                step.extra["rule_review"] = sorted(rules)
+                                notes["rule_review"] = rule_review(rules)
+                            if notes and isinstance(feedback, str) and feedback.startswith("{"):
+                                feedback = json.dumps({**json.loads(feedback), **notes}, ensure_ascii=False)
+                                observation = ObservationResult(
+                                    source_call_id=call.tool_call_id, content=feedback
+                                )
+                        step.observation = Observation(results=[observation])
+                        for source in (vision, reader):
+                            for record in source.take_records() if source else ():
+                                record_vision_step(trajectory, record, context)
+                                self._save(trajectory)
+                        for record in gate.auditor.take_records() if gate else ():
+                            record_audit_step(trajectory, record, context)
+                        for record in second.take_records() if second else ():
+                            record_audit_step(trajectory, record, context, kind="second")
+                        if self.options.python_state and call.function_name == "run_python":
+                            step.extra["python_names"] = python.names
+                        completed_turn = turn + 1
+                        is_checkpoint = (
+                            progress_checkpoints
+                            and completed_turn in checkpoint_targets
+                            and completed_turn < max_turns
+                            and call.function_name != "finish"
                         )
-                        if post_action_structure_checked:
-                            structural_issues = post_action_structural_issues
-                        else:
-                            remaining = max(0, int(deadline - monotonic()))
-                            structural_issues = (
-                                await inspect_files(instruction, environment, min(3, remaining))
-                                if paths and remaining
-                                else (None if paths else [])
+                        if paths and self.options.early_output and call.function_name in ("run_python", "run_shell"):
+                            if post_write_action:
+                                statuses = _snapshot_statuses(post_action_snapshot)
+                                missing = (
+                                    None
+                                    if statuses is None
+                                    else [
+                                        item["path"] for item in statuses
+                                        if item["status"] in {"missing", "wrong_kind", "empty_file"}
+                                    ]
+                                )
+                            else:
+                                remaining = max(0, int(deadline - monotonic()))
+                                missing = (
+                                    await missing_outputs(environment, paths, min(3, remaining))
+                                    if remaining
+                                    else None
+                                )
+                            step.extra["missing_outputs"] = missing
+                        if is_checkpoint:
+                            if post_write_action:
+                                statuses = _snapshot_statuses(post_action_snapshot)
+                            else:
+                                remaining = max(0, int(deadline - monotonic()))
+                                statuses = await inspect_outputs(
+                                    environment, paths, min(3, remaining)
+                                ) if paths and remaining else ([] if not paths else None)
+                            observed = statuses or (
+                                [{"path": path.rstrip("/"), "status": "unknown"} for path in paths]
+                                if statuses is None
+                                else []
                             )
-                        structural_status = "not_applicable"
-                        if paths:
-                            structural_status = "unknown" if structural_issues is None else "checked"
-                        step.extra["progress_checkpoint"] = {
-                            "turn": completed_turn,
-                            "outputs": observed,
-                            "structural_status": structural_status,
-                            **({"structural_issues": structural_issues} if structural_issues else {}),
-                        }
-                        pending_checkpoint = True
-                        checkpoint_statuses = observed
-                        checkpoint_issues = structural_issues
+                            if post_action_structure_checked:
+                                structural_issues = post_action_structural_issues
+                            else:
+                                remaining = max(0, int(deadline - monotonic()))
+                                structural_issues = (
+                                    await inspect_files(instruction, environment, min(3, remaining))
+                                    if paths and remaining
+                                    else (None if paths else [])
+                                )
+                            structural_status = "not_applicable"
+                            if paths:
+                                structural_status = "unknown" if structural_issues is None else "checked"
+                            step.extra["progress_checkpoint"] = {
+                                "turn": completed_turn,
+                                "outputs": observed,
+                                "structural_status": structural_status,
+                                **({"structural_issues": structural_issues} if structural_issues else {}),
+                            }
+                            pending_checkpoint = True
+                            checkpoint_statuses = observed
+                            checkpoint_issues = structural_issues
+                    except Exception as exc:  # noqa: BLE001 - what broke here is the harness, not the work
+                        over = isinstance(exc, (APIError, OutOfTime)) or lost_turns > MAX_LOST_TURNS
+                        if over or not (shield.note(exc) if feedback else shield.turn_may_go_on(exc)):
+                            raise
+                        if call is None:
+                            continue
+                        feedback = feedback or json.dumps({"error": BROKEN_TURN.format(type(exc).__name__)})
+                        if step.observation is None:
+                            seen = feedback if isinstance(feedback, str) else "[pictures]"
+                            step.observation = Observation(
+                                results=[ObservationResult(source_call_id=call.tool_call_id, content=seen)]
+                            )
                     self._save(trajectory)
 
                     # The next request needs both the assistant's action and its result.
@@ -1500,13 +1574,20 @@ class Potato(BaseAgent):
             if second:
                 await second.close()
                 for record in second.take_records():
-                    record_audit_step(trajectory, record, context, kind="second")
+                    shield.run(None, record_audit_step, trajectory, record, context, kind="second")
+            if shield.places:
+                trajectory.extra = {**(trajectory.extra or {}), "harness_errors": shield.places[:20]}
             try:
                 self._save(trajectory)
             finally:
                 await python.close()
 
     def _save(self, trajectory: Trajectory) -> None:
-        path = self.logs_dir / "trajectory.json"
-        data = trajectory.model_dump_json(indent=2, exclude_none=True)
-        path.write_text(data, encoding="utf-8")
+        """Write the trace. It is for people, so neither its content nor a full disk ends the run."""
+        try:
+            data = trajectory.model_dump_json(indent=2, exclude_none=True)
+        except ValueError:  # Half of a surrogate pair, see sendable.
+            whole = sendable(trajectory.model_dump(mode="json", exclude_none=True))
+            data = json.dumps(whole, ensure_ascii=False, indent=2)
+        with suppress(OSError):
+            (self.logs_dir / "trajectory.json").write_text(data, encoding="utf-8")

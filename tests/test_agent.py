@@ -790,7 +790,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
             )
         )
         trace = self.read_trace()
-        self.assertEqual(trace.agent.version, "4.5")
+        self.assertEqual(trace.agent.version, "4.6")
         self.assertFalse(trace.agent.extra["planning"])
         self.assertFalse(trace.agent.extra["delivery_planning"])
 
@@ -1236,7 +1236,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
             await self.agent.run("Inspect the workspace", self.env, self.context)
         self.assertEqual(self.create.await_args.kwargs["timeout"], 10)
         self.env.exec.assert_not_awaited()
-        self.assertEqual(self.read_trace().extra["error_type"], "TimeoutError")
+        self.assertEqual(self.read_trace().extra["error_type"], "OutOfTime")
 
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
     async def test_throttling_retries_only_the_current_request(self, sleep):
@@ -1478,7 +1478,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         trace = self.read_trace()
         self.assertEqual(self.create.await_count, 1)
         self.assertEqual(trace.extra["stop_reason"], "turn_limit")
-        self.assertEqual(trace.agent.version, "4.5")
+        self.assertEqual(trace.agent.version, "4.6")
         check = trace.steps[-1].extra["post_write_verify"]
         self.assertEqual(check["status"], "changed")
         self.assertEqual(check["changed_paths"], [path])
@@ -1512,7 +1512,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         request = self.create.await_args.kwargs
         self.assertIn("copy_files", [t["function"]["name"] for t in request["tools"]])
         trace = self.read_trace()
-        self.assertEqual(trace.agent.version, "4.5")
+        self.assertEqual(trace.agent.version, "4.6")
         self.assertEqual(trace.steps[-1].extra["post_write_verify"]["status"], "changed")
         self.assertEqual(
             trace.steps[-1].extra["post_write_verify"]["changed_paths"], ["/app/output/copied"]

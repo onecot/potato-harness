@@ -47,20 +47,25 @@ class HandInTest(TestCase):
         self.assertLessEqual(wanted, set((ROUND2 / "constraints.txt").read_text(encoding="utf-8").split()))
 
 
-class FinalTest(IsolatedAsyncioTestCase):
+class FinalBase(IsolatedAsyncioTestCase):
     read_trace = test_agent.PotatoTest.read_trace
+
+    def final_agent(self, base_url: str = "https://example.invalid/v1") -> FinalPotato:
+        return FinalPotato(
+            logs_dir=self.agent.logs_dir, model_name=f"openai/{MODELS[0]}",
+            base_url=base_url, model_api_key_name="TEST_KEY",
+            extra_env={"TEST_KEY": "not-a-real-key"},
+        )
 
     async def asyncSetUp(self):
         await test_agent.PotatoTest.asyncSetUp(self)
-        self.agent = FinalPotato(
-            logs_dir=self.agent.logs_dir, model_name=f"openai/{MODELS[0]}",
-            base_url="https://example.invalid/v1", model_api_key_name="TEST_KEY",
-            extra_env={"TEST_KEY": "not-a-real-key"},
-        )
+        self.agent = self.final_agent()
         self.enterContext(patch.dict("os.environ", VNPTAI_MODELS=",".join(MODELS)))
         self.enterContext(patch("potato.agent.asyncio.sleep", new_callable=AsyncMock))
         self.env.exec.return_value = ExecResult(return_code=0, stdout="ok")
 
+
+class FinalTest(FinalBase):
     async def work(self, *answers) -> dict:
         """Run with these answers for the worker. Requests of its helpers fail."""
         self.sent = []
@@ -91,7 +96,7 @@ class FinalTest(IsolatedAsyncioTestCase):
         self.assertEqual(changed, {
             "model_id", "desktop_model", "thinking", "max_turns", "extended", "python_state", "web_python",
             "site_data", "typed_hint", "code_check", "audit", "second_solution", "documents", "double_read",
-            "prefetch", "brief", "parallel_brief", "stream", "keep_work",
+            "prefetch", "brief", "parallel_brief", "stream", "keep_work", "stand_in",
         })
         for name in ("thinking", "extended", "python_state", "documents", "double_read", "prefetch", "brief", "audit"):
             self.assertTrue(trace.agent.extra[name], name)
@@ -115,10 +120,10 @@ class FinalTest(IsolatedAsyncioTestCase):
 
     async def test_an_error_after_the_first_call_keeps_the_work(self):
         gone = NotFoundError("gone", response=httpx.Response(404, request=REQUEST), body=None)
-        trace = await self.work(use("run_shell", command="ls"), gone)
+        trace = await self.work(use("run_shell", command="ls"), gone, gone)
         self.assertEqual((trace.extra["stop_reason"], trace.extra["error_type"]), ("error", "NotFoundError"))
         with self.assertRaises(NotFoundError):  # Nothing was done, so the caller may start again.
-            await self.work(gone)
+            await self.work(gone, gone)
 
     async def test_a_turn_without_a_tool_call_is_not_the_end(self):
         lost = [no_call() for _ in range(MAX_UNUSABLE + 1)]

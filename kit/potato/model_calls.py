@@ -4,10 +4,15 @@ import asyncio
 import os
 from collections.abc import Callable
 from time import time
+from uuid import uuid4
 
 import httpx
-from openai import APIError, APIStatusError, APITimeoutError, InternalServerError, RateLimitError
+from openai import (
+    APIConnectionError, APIError, APIStatusError, APITimeoutError, InternalServerError, RateLimitError,
+)
 from openai.types.chat import ChatCompletion
+
+from .safety import sendable
 
 # Now and then the gateway never answers a request, mostly one with images, while the same request
 # sent again returns in seconds. After this many seconds without an answer, send another copy and
@@ -24,6 +29,10 @@ MAX_WAITS = 2  # Of one request that helps the worker, after an error that can p
 # than half of these calls end at the length limit after 100 seconds, without an answer.
 THINK_TOKENS = 5000
 WORTH_WAITING = 25  # Seconds that must be left for the answer after waiting for a new minute.
+# Seconds of failed tries before the stand-in is asked, and how long it stays at work.
+PATIENCE = 45
+LIMIT_PATIENCE = 150  # After HTTP 429. Usually the next minute helps, and all models share the limit.
+STAND_IN_SECONDS = 120
 
 
 THOUGHTS = """Your last answer ended before it gave a result. This is what you thought:
@@ -55,6 +64,14 @@ class Gateway:
         self.chat = client.chat
         self.model = model  # The full name of the worker's model.
         self.places = asyncio.Semaphore(MAX_OPEN)
+
+
+class StandIn:
+    """The model that does the work while the gateway does not serve the worker's own model."""
+
+    def __init__(self, model: str):
+        self.model = model
+        self.until = 0.0  # It is asked at once before this time. Not 0 after the first outage.
 
 
 def estimated_tokens(text: str) -> float:
@@ -129,6 +146,8 @@ async def create(
     A streamed answer is stopped, with the finish reason "length", after think_tokens of thinking.
     """
     after = (SILENCE if stream else HEDGE_AFTER).get(model.rsplit("/", 1)[-1], 60)
+    if "messages" in request:
+        request["messages"] = sendable(request["messages"])
     loop = asyncio.get_running_loop()
     latest = loop.time() + max(timeout, limit)
     places = None
@@ -189,9 +208,12 @@ async def create(
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+_REQUEST = httpx.Request("POST", "https://gateway/chat/completions")
+
+
 def _no_answer() -> APITimeoutError:
     """The error of the client library for a request that got no complete answer in time."""
-    return APITimeoutError(httpx.Request("POST", "https://gateway/chat/completions"))
+    return APITimeoutError(_REQUEST)
 
 
 async def _streamed(
@@ -208,30 +230,38 @@ async def _streamed(
     calls: dict[int, dict] = {}
     finish, thought = None, 0
     async with pieces:
-        async for piece in pieces:
-            alive()
-            first = first or loop.time()
-            for key in ("id", "model", "created"):
-                answer.setdefault(key, getattr(piece, key, None))
-            if piece.usage:
-                answer["usage"] = piece.usage.model_dump()
-            for choice in piece.choices[:1]:
-                finish = choice.finish_reason or finish
-                thought += estimated_tokens(getattr(choice.delta, "reasoning_content", None) or "")
-                for key, parts in text.items():
-                    if part := getattr(choice.delta, key, None):
-                        parts.append(part)
-                for part in choice.delta.tool_calls or []:
-                    call = calls.setdefault(
-                        part.index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
-                    )
-                    call["id"] = call["id"] or part.id or ""
-                    if part.function:
-                        call["function"]["name"] = call["function"]["name"] or part.function.name or ""
-                        call["function"]["arguments"] += part.function.arguments or ""
-            if think_tokens and thought > think_tokens and not (finish or calls or text["content"]):
-                finish = "length"
-                break
+        try:
+            async for piece in pieces:
+                alive()
+                first = first or loop.time()
+                for key in ("id", "model", "created"):
+                    answer[key] = answer.get(key) or getattr(piece, key, None)
+                if piece.usage:
+                    answer["usage"] = piece.usage.model_dump()
+                for choice in (piece.choices or [])[:1]:
+                    finish = choice.finish_reason or finish
+                    thought += estimated_tokens(getattr(choice.delta, "reasoning_content", None) or "")
+                    for key, parts in text.items():
+                        if part := getattr(choice.delta, key, None):
+                            parts.append(part)
+                    for part in getattr(choice.delta, "tool_calls", None) or []:
+                        call = calls.setdefault(
+                            part.index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+                        )
+                        call["id"] = call["id"] or part.id or ""
+                        if part.function:
+                            call["function"]["name"] = call["function"]["name"] or part.function.name or ""
+                            call["function"]["arguments"] += part.function.arguments or ""
+                if think_tokens and thought > think_tokens and not (finish or calls or text["content"]):
+                    finish = "length"
+                    break
+        except ValueError as exc:  # A part of the stream that is not JSON.
+            raise APIConnectionError(message="Broken stream", request=_REQUEST) from exc
+    if first is None:  # No stream came at all. Maybe the answer comes in one piece, without streaming.
+        whole = await client.chat.completions.create(**request)
+        if not hasattr(whole, "choices"):
+            raise _no_answer()
+        return whole
     if finish is None:  # The connection ended in the middle of the answer.
         raise _no_answer()
     message = {"role": "assistant", "content": "".join(text["content"]) or None}
@@ -239,6 +269,8 @@ async def _streamed(
         message["reasoning_content"] = "".join(text["reasoning_content"])
     if calls:
         message["tool_calls"] = [calls[index] for index in sorted(calls)]
+        for call in message["tool_calls"]:
+            call["id"] = call["id"] or f"call-{uuid4().hex[:12]}"
     answer["choices"] = [{"index": 0, "finish_reason": finish, "logprobs": None, "message": message}]
     answer["first_piece_sec"] = round(first - started, 1)
     return ChatCompletion.construct(**answer)

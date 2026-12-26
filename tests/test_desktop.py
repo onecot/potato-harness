@@ -737,5 +737,4 @@ class DesktopForTest(TestCase):
         self.assertNotIn("save_report", desktop_for(web).tools)
         self.assertIn("save_report", desktop_for(web + " Save `/app/output/answer.json`.").tools)
         self.assertIsNone(desktop_for("Open http://gui.local:8000.evil/ with /app/.gui_token."))
-        with self.assertRaisesRegex(ValueError, "Ambiguous"):
-            desktop_for(web + " DISPLAY=:99")
+        self.assertEqual(desktop_for(web + " DISPLAY=:99").kind, "http")

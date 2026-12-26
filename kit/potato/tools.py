@@ -310,6 +310,8 @@ def parse_call(
     web_forms: bool = True, documents: bool = False, web_python: bool = False,
 ) -> ToolCall:
     """Validate the actual response before dispatching a tool."""
+    if not response.choices:
+        raise ValueError("Expected an answer")
     choice = response.choices[0]
     calls = choice.message.tool_calls or []
     if choice.finish_reason == "length" or len(calls) != 1:
