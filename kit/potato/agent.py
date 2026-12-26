@@ -59,7 +59,7 @@ from .outputs import (
     output_paths,
     write_target,
 )
-from .prefetch import SITE_LIMIT, read_inputs
+from .prefetch import SITE_LIMIT, UNREAD, read_inputs
 from .python_session import PythonSession
 from .safety import Shield, place_of, sendable
 from .second import INPUT_CHARS, SecondSolution
@@ -973,6 +973,7 @@ class Potato(BaseAgent):
             setup.append(SITE_SETUP)
         site_tasks: list[asyncio.Task] = []  # The background read of the site documents.
         second: SecondSolution | None = None
+        reader: DocumentReader | None = None
         brief_work: asyncio.Task | None = None  # Rules that are written during the first calls.
         python = PythonSession(environment, setup="\n".join(setup) or None)
         page_guard = PageGuard() if web_python else None
@@ -1052,12 +1053,14 @@ class Potato(BaseAgent):
                         inputs = {"Inputs read before the work": text}
                         if self.options.rule_check and found:
                             remember_rules(rules, {"paths": []}, json.dumps(found))
+                        ahead = reader.ahead if reader else None
                         if (
                             self.options.second_solution and gate and gate.paths and not origins
-                            and len(text) <= INPUT_CHARS and "\nNot read yet: " not in text
+                            and len(text) <= INPUT_CHARS and (ahead or not UNREAD.search(text))
                         ):
                             second = gate.second = SecondSolution(
-                                client, environment, instruction, text, gate.paths, deadline, clock=monotonic
+                                client, environment, instruction, text, gate.paths, deadline, clock=monotonic,
+                                more=ahead,
                             )
                         for record in reader.take_records() if reader else ():
                             record_vision_step(trajectory, record, context)
@@ -1569,7 +1572,8 @@ class Potato(BaseAgent):
             if not self.options.keep_work or len(messages) <= 2:
                 raise
         finally:
-            background = [*site_tasks, *([brief_work] if brief_work else [])]
+            ahead = reader.ahead if reader else None
+            background = [*site_tasks, *(task for task in (brief_work, ahead) if task)]
             for task in background:
                 task.cancel()
             await asyncio.gather(*background, return_exceptions=True)
@@ -1577,6 +1581,8 @@ class Potato(BaseAgent):
                 await second.close()
                 for record in second.take_records():
                     shield.run(None, record_audit_step, trajectory, record, context, kind="second")
+            for record in reader.take_records() if reader else ():
+                shield.run(None, record_vision_step, trajectory, record, context)
             if shield.places:
                 trajectory.extra = {**(trajectory.extra or {}), "harness_errors": shield.places[:20]}
             try:

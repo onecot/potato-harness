@@ -146,13 +146,13 @@ class SolutionTest(Folders):
         self.assertEqual(think_tokens is None, "reasoning_effort" not in request)
         return await create_patiently(client, **request)
 
-    def solution(self, *responses, seconds=500):
+    def solution(self, *responses, seconds=500, inputs="Files: data.csv", more=None):
         self.client = AsyncMock()
         self.create = self.client.chat.completions.create
         self.create.side_effect = responses
         return SecondSolution(
-            self.client, self.environment(), "Sum it up.", "Files: data.csv",
-            [f"{self.mine}/answer.json"], monotonic() + seconds,
+            self.client, self.environment(), "Sum it up.", inputs,
+            [f"{self.mine}/answer.json"], monotonic() + seconds, more=more,
         )
 
     def path(self, text):
@@ -210,6 +210,33 @@ class SolutionTest(Folders):
         self.assertIn("Row 3 is late.", second_call["messages"][2]["content"])
         self.assertNotIn("Row 3 is late.", str(third["messages"]))
 
+    async def test_it_waits_for_the_documents_that_are_read_in_the_background(self):
+        (self.mine / "answer.json").write_text('{"total": 7}')
+        inputs = "Files: x\n\nNot read yet: /app/x. Use read_documents for them.\n\nDocuments:\nRule 1"
+        lost = {"path": "/app/x/a.pdf", "error": "Pages 3 incomplete: rate limited."}
+
+        async def read(result):
+            await asyncio.sleep(0.05)
+            return result or {}["failed"]
+
+        def found(*errors, text="Row 1: 7"):
+            document = {"path": "/app/x/a.pdf", "kind": "scan", "pages": 1, "text": text}
+            return {"result_path": "/tmp/r.json", "files": [document], "errors": [*errors]}
+
+        for result, calls in (
+            (found(), 2), (found({"path": "/app/x/b", "error": "File not found."}), 2), (found(lost), 0),
+            ({"error": "Not enough time"}, 0), (None, 0), (found(text="x" * second.INPUT_CHARS), 0),
+        ):
+            more = asyncio.create_task(read(result))
+            solution = self.solution(answer(self.path(program(7))), answer("OK"), inputs=inputs, more=more)
+            self.assertEqual(await solution.check({}), "" if calls else None)
+            self.assertEqual(self.create.await_count, calls)
+            if calls:
+                request = solution.messages[1]["content"]
+                self.assertNotIn("Not read yet", request)
+                self.assertIn("Documents:\nRule 1\n\nMore documents; the full texts are in /tmp/r.json", request)
+                self.assertIn("[/app/x/a.pdf | scan | pages: 1]\nRow 1: 7", request)
+
     async def test_no_result(self):
         cut = answer(program(1))
         cut.choices[0].finish_reason = "length"
@@ -230,7 +257,7 @@ class SolutionTest(Folders):
 
 
 class AgentSecondTest(IsolatedAsyncioTestCase):
-    async def run_agent(self, feedback, *responses, **options):
+    async def run_agent(self, feedback, *responses, read=None, **options):
         with tempfile.TemporaryDirectory() as tmp:
             agent = Potato(
                 logs_dir=Path(tmp), model_name="openai/test-model",
@@ -255,7 +282,7 @@ class AgentSecondTest(IsolatedAsyncioTestCase):
                         extra["audit"] = {"status": "second", "seconds": 1}
                     return feedback
 
-            read = AsyncMock(return_value=("Files: data.csv", None))
+            read = read or AsyncMock(return_value=("Files: data.csv", None))
             with (
                 patch("potato.agent.AsyncOpenAI") as client, patch("potato.agent.read_inputs", read),
                 patch("potato.agent.SecondSolution", Fake),
@@ -284,6 +311,19 @@ class AgentSecondTest(IsolatedAsyncioTestCase):
     async def test_without_a_second_result_the_review_is_asked(self):
         trace, calls, _ = await self.run_agent(None, reply(tool("{}", "finish")), answer('{"problems": []}'))
         self.assertEqual((len(calls), trace.extra["stop_reason"]), (2, "finish"))
+
+    async def test_folders_left_for_the_worker_must_be_read_in_the_background(self):
+        async def read(instruction, environment, reader, *_, **__):
+            if ahead:
+                reader.ahead = asyncio.create_task(asyncio.sleep(30))
+            return "Files: x\n\nNot read yet: /app/x. Use read_documents for them.\n", None
+
+        for ahead in (False, True):
+            _, _, solutions = await self.run_agent(
+                "", reply(tool("{}", "finish")), answer('{"problems": []}'), read=read
+            )
+            self.assertEqual(len(solutions), int(ahead))
+        self.assertTrue(solutions[0].more.cancelled())
 
     async def test_off_by_default(self):
         _, _, solutions = await self.run_agent(

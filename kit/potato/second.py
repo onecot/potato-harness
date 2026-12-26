@@ -8,6 +8,7 @@ from time import monotonic as _monotonic
 
 from .helpers import HELPERS_SETUP
 from .model_calls import THINK_TOKENS, create_patiently, thoughts
+from .prefetch import UNREAD, document_text
 
 SECOND_MODEL = "v-pro"
 SECOND_MAX_TOKENS = 12288
@@ -40,6 +41,7 @@ _CHECK = """The program ran. Files written: {files}. Its log:
 {log}
 
 Compare the log with the task, rule by rule: records on and next to every limit, months at the turn of the year, double entries, cancelled records, every typed text, empty cells, records left out, sums. If something is wrong, answer with the complete corrected program. If all is right, answer only OK."""
+_MORE = "More documents; the full texts are in {path} (JSON path -> text).\n{text}"
 _FAILED = """The program did not finish the task: {problem}
 {log}
 
@@ -306,13 +308,14 @@ class SecondSolution:
 
     def __init__(
         self, client, environment, instruction: str, inputs: str, paths: list[str],
-        deadline: float, *, clock=_monotonic,
+        deadline: float, *, clock=_monotonic, more: asyncio.Task | None = None,
     ) -> None:
         self.client = client
         self.environment = environment
         self.paths = paths
         self.deadline = deadline
         self.clock = clock
+        self.more = more  # Reads the rest of the documents, see DocumentReader.read_ahead.
         self.folder = ""  # Of the last program that wrote every output.
         self.records: list[dict] = []
         self.messages = [
@@ -329,7 +332,20 @@ class SecondSolution:
         self.work.cancel()
         await asyncio.gather(self.work, return_exceptions=True)
 
+    async def _add_more(self) -> bool:
+        """Put the rest of the documents into the request. False if a part of them is missing."""
+        await asyncio.wait([self.more])  # Not a plain await: the worker needs the read if this work ends.
+        result = {"error": "Failed"} if self.more.cancelled() or self.more.exception() else self.more.result()
+        if "error" in result or any("incomplete:" in item["error"] for item in result["errors"]):
+            return False
+        request = self.messages[1]
+        text = _MORE.format(path=result["result_path"], text=document_text(result))
+        request["content"] = f"{UNREAD.sub('', request['content'])}\n\n{text}"
+        return len(request["content"]) <= INPUT_CHARS
+
     async def _solve(self) -> None:
+        if self.more is not None and not await self._add_more():
+            return
         for number in range(1, SECOND_CALLS + 1):
             left = self.deadline - RESERVE - self.clock()
             if left < MIN_CALL:

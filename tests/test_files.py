@@ -1,8 +1,11 @@
 """Kinds of input files that the public tasks do not have. Container steps run locally."""
 
+import gzip
+import io
 import json
 import sqlite3
 import struct
+import tarfile
 import unittest
 import zipfile
 from email.message import EmailMessage
@@ -161,7 +164,37 @@ class FileKindsTest(Base):
         result = await self.read([str(path)])
         self.assertEqual(result["count"], 1)
         self.assertIn("... 120 files in total", result["files"][0]["text"])
-        self.assertIn("unpack them first", result["files"][0]["note"])
+        self.assertIn("open them with Python's zipfile", result["files"][0]["note"])
+
+    async def test_tar_archives_show_their_files(self):
+        def packed(name: str) -> str:
+            path = self.files / name
+            with tarfile.open(path, "w:gz") as archive:
+                for n in range(2):
+                    info = tarfile.TarInfo(f"so/{n}.txt")
+                    info.size = 5
+                    archive.addfile(info, io.BytesIO(b"row %d" % n))
+            return str(path)
+
+        result = await self.read([packed("a.tar.gz")])
+        self.assertEqual([item["text"] for item in result["files"]], ["so/0.txt (5 B)\nso/1.txt (5 B)", "row 0", "row 1"])
+        self.assertIn("read below, from a copy", result["files"][0]["note"])
+        result = await self.read([packed(f"{n}.tgz") for n in range(4)])  # Such as a set of backups.
+        self.assertEqual([item["text"] for item in result["files"]], ["so/0.txt (5 B)\nso/1.txt (5 B)"] * 4)
+        self.assertIn("open them with Python's tarfile", result["files"][0]["note"])
+        whole = (self.files / "a.tar.gz").read_bytes()
+        for data in (whole[: len(whole) // 2], whole[:40] + b"\0" * 9 + whole[49:], b"no archive"):
+            item = (await self.read([self.write("broken.tar.gz", data)]))["files"][0]
+            self.assertIn("The archive is damaged", item["note"])
+
+    async def test_compressed_files_are_read_as_text(self):
+        lines = "\n".join(f"dòng {n * n}" for n in range(3000))
+        item, text = await self.text(self.write("app.log.gz", gzip.compress(lines.encode())))
+        self.assertEqual((item["kind"], text), ("text", lines))
+        self.assertIn("gzip.open", item["note"])
+        item, text = await self.text(self.write("cut.log.gz", gzip.compress(lines.encode())[:-500]))
+        self.assertTrue(len(text) > 1000 and lines.startswith(text.rstrip("\ufffd")))
+        self.assertIn("damaged behind this text", item["note"])
 
     async def test_database_and_slides_show_their_content(self):
         path = self.files / "kho hàng?.db"

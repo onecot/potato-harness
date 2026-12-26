@@ -173,6 +173,23 @@ class ReadTest(Base):
         self.assertEqual(result["errors"], [])
         self.assertIn("json.load", result["usage"])
 
+    async def test_a_read_in_the_background_holds_only_calls_for_the_same_folders(self):
+        ready = asyncio.Event()
+
+        async def slow(**kwargs):
+            await ready.wait()
+            return transcribe(**kwargs)
+
+        reader = self.reader(slow)
+        self.write("a/scan.pdf", b"%PDF scan pages=1")
+        other = self.write("b/c.txt", b"x")
+        reader.read_ahead([str(self.files / "a")], self.env)
+        self.assertEqual((await self.read([other], reader))["count"], 1)
+        self.assertFalse(reader.ahead.done())
+        asyncio.get_running_loop().call_later(0.1, ready.set)
+        self.assertEqual((await self.read([str(self.files)], reader))["errors"], [])
+        self.assertEqual(self.create.await_count, 1)
+
     async def test_numbers_in_groups_with_different_separators_are_pointed_out(self):
         plain = self.write("a.txt", "Mã 0004 2391 0983, ngày 2026-01-01, 1.250.000 đ, 079 557 115 195".encode())
         self.assertNotIn("written in groups", (await self.read([plain]))["usage"])

@@ -4,8 +4,9 @@ import asyncio
 import json
 import re
 import shlex
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from time import monotonic
+from typing import NamedTuple
 
 from harbor.environments.base import BaseEnvironment
 
@@ -18,7 +19,13 @@ from .web_reader import _dump, _fit_map
 APP_ROOT = "/app"
 TIME_LIMIT = 75
 INLINE_CHARS = 16_000
-OTHER_LIMIT = 40  # Files and pages beyond which only /app/files is read.
+OTHER_LIMIT = 40  # Files and pages beyond which only /app/files and light folders are read.
+LIGHT_BYTES = 1024 * 1024  # A light folder has no scans or pictures, few files and at most this size.
+LIGHT_CHARS = 6000  # What the files of light folders show together then.
+SAMPLES = 3  # Files of each type that are read of a folder with more data.
+AHEAD_FILES, AHEAD_PAGES = 80, 120  # The other folders are read beside the first calls up to here.
+COUNT_LIMIT = 200  # Beyond so many files their pages are not counted.
+UNREAD = re.compile(r"^Not read yet: .*\n?", re.M)
 PAGE_CHARS = 2500
 MAX_LINKS = 40
 MAX_URLS = 2
@@ -84,13 +91,16 @@ if total <= count_limit:
             lower = item["name"].lower()
             if lower.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")):
                 item["pages"] = 1
-            elif lower.endswith(".pdf") and shutil.which("pdfinfo") and time.monotonic() < deadline:
+            elif lower.endswith(".pdf"):
+                item["pages"] = 1
+                if not shutil.which("pdfinfo") or time.monotonic() > deadline:
+                    continue
                 try:
                     info = subprocess.run(
                         ["pdfinfo", os.path.join(folder["path"], item["name"])],
                         capture_output=True, timeout=3)
                     found = re.search(rb"^Pages:\s+(\d+)", info.stdout, re.M)
-                    item["pages"] = int(found.group(1)) if found else 0
+                    item["pages"] = int(found.group(1)) if found else 1
                 except subprocess.TimeoutExpired:
                     pass
 print(json.dumps({"folders": folders, "total": total,
@@ -144,19 +154,46 @@ def file_list(listing: dict) -> str:
     return "\n".join(lines)
 
 
-def documents_to_read(listing: dict) -> tuple[list[str], list[str]]:
-    """Paths to read now, and the folders left for the model."""
-    task = f"{APP_ROOT}/files"
+class Choice(NamedTuple):
+    """What is read before the first call."""
+
+    paths: list[str]
+    unread: list[str]  # Folders with too many pages.
+    sampled: list[str]  # Folders with much data, of which some files are read.
+    everything: bool
+
+
+def _samples(files: list[dict]) -> list[dict]:
+    kinds = {}
+    for item in files:
+        kinds.setdefault(PurePosixPath(item["name"]).suffix.lower(), []).append(item)
+    return [item for items in kinds.values() for item in items[:SAMPLES]]
+
+
+def documents_to_read(listing: dict) -> Choice:
     folders = listing["folders"]
     pages = sum(item["pages"] for folder in folders for item in folder["files"])
     everything = listing["total"] <= OTHER_LIMIT and pages <= OTHER_LIMIT
-    paths, unread = [], []
+    choice = Choice([], [], [], everything)
     for folder in folders:
-        if everything or folder["path"] == task:
-            paths += [f"{folder['path']}/{item['name']}" for item in folder["files"]]
-        else:
-            unread.append(folder["path"])
-    return paths, unread
+        files = folder["files"]
+        if not everything and folder["path"] != f"{APP_ROOT}/files":
+            if listing["total"] > COUNT_LIMIT or any(item["pages"] for item in files):
+                choice.unread.append(folder["path"])
+                continue
+            if len(files) > OTHER_LIMIT or sum(item["size"] for item in files) > LIGHT_BYTES:
+                choice.sampled.append(folder["path"])
+                files = _samples(files)
+        choice.paths.extend(f"{folder['path']}/{item['name']}" for item in files)
+    return choice
+
+
+def can_read_ahead(listing: dict, unread: list[str]) -> bool:
+    files = [item for folder in listing["folders"] if folder["path"] in unread for item in folder["files"]]
+    return (
+        listing["total"] <= COUNT_LIMIT and len(files) <= AHEAD_FILES
+        and 0 < sum(item["pages"] for item in files) <= AHEAD_PAGES
+    )
 
 
 def document_text(result: dict) -> str:
@@ -404,7 +441,7 @@ async def read_inputs(
         except Exception as exc:  # noqa: BLE001 - prefetch is optional help
             return f"{name}: failed ({type(exc).__name__})."
 
-    async def read(paths: list[str], sources: dict[str, str]) -> str:
+    async def read(paths: list[str], sources: dict[str, str], everything: bool) -> str:
         nonlocal documents
         result = await reader.read(
             paths,
@@ -412,6 +449,7 @@ async def read_inputs(
             inline_chars=INLINE_CHARS,
             limit=end - monotonic() - 1,
             first=f"{APP_ROOT}/files/",
+            other_chars=0 if everything else LIGHT_CHARS,
         )
         if "error" in result:
             return f"Documents: {result['error']}"
@@ -422,11 +460,11 @@ async def read_inputs(
         return document_text(result)
 
     async def inputs() -> list[str]:
-        listing = None
+        listing, unread = None, []
 
         async def list_files() -> str:
             nonlocal listing
-            found = await _script(environment, _LIST, APP_ROOT, str(OTHER_LIMIT))
+            found = await _script(environment, _LIST, APP_ROOT, str(COUNT_LIMIT))
             listing = found
             return file_list(found)
 
@@ -440,10 +478,14 @@ async def read_inputs(
         if any(name.endswith(WORKBOOKS) for name in names):
             work.append(part("openpyxl", _openpyxl(environment)))
         if reader is not None:
-            paths, unread = documents_to_read(listing) if listing is not None else ([], [])
-            if unread:
+            choice = documents_to_read(listing or {"folders": [], "total": 0})
+            if unread := choice.unread:
                 sections.append(
                     f"Not read yet: {', '.join(unread)}. Use read_documents for them."
+                )
+            if choice.sampled:
+                sections.append(
+                    f"Much data: {', '.join(choice.sampled)}. Below are samples only; read all files in code."
                 )
             # Documents linked on the site are read together with the local files.
             if entries:
@@ -460,9 +502,12 @@ async def read_inputs(
                         sources[item["path"]] = item["url"]
                     else:
                         sections.append(f"Document {item['url']}: not downloaded ({item['error']}).")
-            if paths or sources:
-                work.append(part("Documents", read([*paths, *sources], sources)))
-        return sections + await asyncio.gather(*work)
+            if choice.paths or sources:
+                work.append(part("Documents", read([*choice.paths, *sources], sources, choice.everything)))
+        done = await asyncio.gather(*work)
+        if reader is not None and unread and can_read_ahead(listing, unread):
+            reader.read_ahead(unread, environment)
+        return sections + done
 
     links: list[str] = []
     site: list[dict] = []

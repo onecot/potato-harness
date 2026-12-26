@@ -23,6 +23,9 @@ from potato.prefetch import (
     WHEEL_FOLDER,
     WHEELS,
     document_text,
+    AHEAD_PAGES,
+    LIGHT_CHARS,
+    can_read_ahead,
     documents_to_read,
     file_list,
     read_inputs,
@@ -183,14 +186,36 @@ class PrefetchTest(PrefetchBase):
         self.assertNotIn("old.txt", text)
         self.assertNotIn("openpyxl", text)
 
-    async def test_many_files_read_only_the_task_folder(self):
+    async def test_of_many_data_files_only_samples_are_read(self):
         self.extra("data", 41)
-        text, result = await read_inputs("Do it.", self.env, self.reader(), ())
-        self.assertEqual(result["count"], 1)
-        self.assertIn(f"Not read yet: {self.app}/data. Use read_documents", text)
+        reader = self.reader()
+        text, result = await read_inputs("Do it.", self.env, reader, ())
+        names = [Path(item["path"]).name for item in result["files"]]
+        self.assertEqual(names, ["00.txt", "01.txt", "02.txt", "rules.txt"])
+        self.assertIn(f"Much data: {self.app}/data. Below are samples only", text)
+        self.assertNotIn("Not read yet", text)
+        self.assertIsNone(reader.ahead)
         self.assertIn("41 files in total", text)
         self.assertIn("09.txt", text)
         self.assertNotIn("10.txt", text)
+
+    async def test_light_folders_are_read_at_once_and_scans_beside_the_first_calls(self):
+        self.extra("logs", 2)
+        (self.app / "logs" / "long.txt").write_text("y" * 20_000)
+        (self.app / "scans").mkdir()
+        scan = self.app / "scans" / "a.pdf"
+        scan.write_bytes(b"%PDF scan pages=41")
+        reader = self.reader()
+        text, result = await read_inputs("Do it.", self.env, reader, ())
+        names = [Path(item["path"]).name for item in result["files"]]
+        self.assertEqual(names, ["rules.txt", "00.txt", "01.txt", "long.txt"])
+        self.assertEqual(sum(len(item["text"]) for item in result["files"][1:]), LIGHT_CHARS)
+        self.assertIn(f"Not read yet: {self.app}/scans. Use read_documents for them.\n", text)
+        # The call of the worker waits for these pages. Each is read once.
+        own = await reader.read([str(self.app)], self.env)
+        self.assertTrue(reader.ahead.done())
+        self.assertIn("page 41 ---\ntext of file 1 page 41", self.full(own)[str(scan)])
+        self.assertEqual(self.create.await_count, 5)
 
     def test_page_limit_and_list_limit(self):
         folder = lambda path, n, pages=0: {
@@ -199,9 +224,12 @@ class PrefetchTest(PrefetchBase):
         with patch("potato.prefetch.APP_ROOT", "/app"):
             listing = {"folders": [folder("/app/files", 1, 30), folder("/app/x", 1, 11)],
                        "total": 2, "session": False}
-            self.assertEqual(documents_to_read(listing), (["/app/files/0.pdf"], ["/app/x"]))
+            self.assertEqual(documents_to_read(listing), (["/app/files/0.pdf"], ["/app/x"], [], False))
+            self.assertTrue(can_read_ahead(listing, ["/app/x"]))
+            listing["folders"][1]["files"][0]["pages"] = AHEAD_PAGES + 1
+            self.assertFalse(can_read_ahead(listing, ["/app/x"]))
             listing["folders"][1]["files"][0]["pages"] = 10
-            self.assertEqual(documents_to_read(listing)[1], [])
+            self.assertEqual(documents_to_read(listing).unread, [])
         many = {"folders": [folder(f"/app/{n}", 25) for n in range(8)], "total": 200,
                 "session": False}
         text = file_list(many)

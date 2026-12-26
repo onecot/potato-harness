@@ -94,7 +94,7 @@ GROUPED = (
 
 # Runs in the task container. Texts stay there; only the manifest is printed.
 _PROCESS = r"""
-import codecs, datetime, html, itertools, json, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, zipfile
+import codecs, datetime, html, itertools, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 
 paths = json.loads(sys.argv[1])
@@ -104,6 +104,9 @@ LIMIT = 4 * 1024 * 1024
 PICTURE_LIMIT = 40 * 1024 * 1024
 TEXT_LIMIT = 2 * 1024 * 1024
 UNPACK_FILES, UNPACK_SIZE = 20, 40 * 1024 * 1024
+ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
+MANY = 3  # Of more archives than this only the lists of files are shown.
+PACKED = {".gz": "gzip", ".bz2": "bz2", ".xz": "lzma"}  # Single files, such as old logs.
 FEW_CHARS = 200  # A page with a picture and less text than this can be a scan or a signed page.
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 folder = tempfile.mkdtemp(prefix="potato-docs-", dir="/tmp")
@@ -142,6 +145,7 @@ for given in paths:
             add(path)
     else:
         add(path, "File not found.")
+unpack = sum(entry["path"].lower().endswith(ARCHIVES) for entry in files) <= MANY
 
 def save(entry, index, text):
     entry["text_file"] = os.path.join(folder, "text-%d.txt" % index)
@@ -602,22 +606,59 @@ def read_mail(entry, index, source):
     save(entry, index, "\n".join(lines))
     return True
 
+def packed_files(source):
+    # Name, size and a way to read each file of an archive. A damaged archive fails here or in between.
+    if zipfile.is_zipfile(source):
+        with zipfile.ZipFile(source) as archive:
+            for item in archive.infolist():
+                if not item.is_dir():
+                    yield item.filename, item.file_size, None if item.flag_bits & 1 else lambda: archive.read(item)
+    else:
+        with tarfile.open(source) as archive:
+            for item in archive:
+                if item.isfile():
+                    yield item.name, item.size, lambda: archive.extractfile(item).read()
+
 def read_archive(entry, index, source):
-    with zipfile.ZipFile(source) as archive:
-        items = [item for item in archive.infolist()
-                 if not item.is_dir() and not os.path.basename(item.filename).startswith(".")]
-        lines = ["%s (%d B)" % (item.filename, item.file_size) for item in items[:100]]
-        if len(items) > 100:
-            lines.append("... %d files in total" % len(items))
-        small = len(items) <= UNPACK_FILES and sum(item.file_size for item in items) <= UNPACK_SIZE
-        if small and not any(item.flag_bits & 1 for item in items):
-            for item in items:
-                keep(index, item.filename, archive.read(item))
-            add_note(entry, "Its files are read below, from a copy in %s/inside-%d." % (folder, index))
-        else:
-            add_note(entry, "Its files are not read yet: unpack them first (Python's zipfile).")
+    lines, inside, size, count, problem, locked = [], [], 0, 0, None, False
+    try:
+        for name, length, read in packed_files(source):
+            count, size, locked = count + 1, size + length, locked or read is None
+            if size <= UNPACK_SIZE and read:
+                data = read()  # Also shows whether this part is whole.
+                if count <= UNPACK_FILES:
+                    inside.append((name, data))
+            if count <= 100 and not os.path.basename(name).startswith("."):
+                lines.append("%s (%d B)" % (name, length))
+    except Exception as exc:
+        problem = (str(exc) or type(exc).__name__)[:200]
+    if count > 100:
+        lines.append("... %d files in total" % count)
+    tool = "zipfile" if source.lower().endswith(".zip") else "tarfile"
+    if problem:
+        add_note(entry, "The archive is damaged%s: %s" % (" behind these files" if lines else "", problem))
+    elif unpack and count <= UNPACK_FILES and size <= UNPACK_SIZE and not locked:
+        for name, data in inside:
+            if not os.path.basename(name).startswith("."):
+                keep(index, name, data)
+        add_note(entry, "Its files are read below, from a copy in %s/inside-%d." % (folder, index))
+    else:
+        add_note(entry, "Its files are not read yet: open them with Python's %s." % tool)
     entry["kind"], entry["pages"] = "archive", 1
     save(entry, index, "\n".join(lines))
+
+def unpacked(entry, source, module):
+    # The start of a compressed file. What stands before a damaged place counts too.
+    parts, size = [], 0
+    add_note(entry, "Compressed: open it with %s.open(path, 'rt', encoding='utf-8')." % module)
+    with __import__(module).open(source, "rb") as f:
+        try:
+            while size <= TEXT_LIMIT and (part := f.read1(65536)):
+                parts.append(part)
+                size += len(part)
+        except Exception as exc:
+            add_note(entry, "It is damaged behind this text: %s" % (str(exc) or type(exc).__name__)[:200])
+    return b"".join(parts)[:TEXT_LIMIT + 1]
 
 def read_slides(entry, index, archive, names):
     A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -693,8 +734,10 @@ def read_file(entry, index):
     if name.endswith(".docx"):
         return read_docx(entry, index, source)
     try:
-        if is_zip:
+        if is_zip or name.endswith(ARCHIVES[1:]) and info.st_size <= UNPACK_SIZE:
             return read_archive(entry, index, source)
+        if module := PACKED.get(os.path.splitext(name)[1]):
+            head = unpacked(entry, source, module)
         if head.startswith(b"SQLite format 3\x00"):
             return read_database(entry, index, source)
         if name.endswith(".eml") and read_mail(entry, index, source):
@@ -745,6 +788,7 @@ import base64, json, os, re, sys
 folder, budget = sys.argv[1], int(sys.argv[2])
 first = sys.argv[3]
 aliases = json.loads(sys.argv[4])
+other_budget = int(sys.argv[5])  # What files outside `first` share, if they have their own amount.
 with open(os.path.join(folder, "manifest.json")) as f:
     manifest = json.load(f)
 with open(os.path.join(folder, "pages.b64")) as f:
@@ -790,10 +834,12 @@ for i, (entry, text) in enumerate(zip(manifest["files"], texts)):
         take[i] = len(text)
         rules += len(text)
         left -= len(text)
-order = sorted((i for i in range(len(texts)) if i not in whole), key=lambda i: len(texts[i]))
-for position, i in enumerate(order):
-    take[i] = min(len(texts[i]), left // (len(order) - position))
-    left -= take[i]
+others = {i for i, entry in enumerate(manifest["files"]) if other_budget and not entry["path"].startswith(first)}
+for group, left in ((set(range(len(texts))) - whole - others, left), (others, other_budget)):
+    order = sorted(group, key=lambda i: len(texts[i]))
+    for position, i in enumerate(order):
+        take[i] = min(len(texts[i]), left // (len(order) - position))
+        left -= take[i]
 
 def cut(entry, text, size):
     if size >= len(text):
@@ -920,12 +966,28 @@ class DocumentReader:
         self.records: list[dict] = []
         self.complete: dict[str, str] = {}  # Files read without errors -> their result file.
         self.reopened: set[tuple] = set()
+        self.ahead: asyncio.Task | None = None  # The read of ahead_paths beside the first calls.
+        self.ahead_paths: list[str] = []
         # With web_python: download(urls, environment) -> [{url, path}] or [{url, error}].
         self.download = None
 
     def take_records(self) -> list[dict]:
         records, self.records = self.records, []
         return records
+
+    def read_ahead(self, paths: list[str], environment: BaseEnvironment) -> None:
+        """Start to read what the worker will ask for. Its own call then finds every page read."""
+        self.ahead_paths = paths
+        self.ahead = asyncio.create_task(self.read(paths, environment))
+
+    async def _wait_ahead(self, paths: list[str], limit: float) -> None:
+        """Wait for the read in the background instead of reading the same pages twice."""
+        if self.ahead is None or self.ahead.done() or self.ahead is asyncio.current_task():
+            return
+        given = [path.rstrip("/") + "/" for path in paths]
+        begun = [path.rstrip("/") + "/" for path in self.ahead_paths]
+        if any(a.startswith(b) or b.startswith(a) for a in given for b in begun):
+            await asyncio.wait([self.ahead], timeout=max(0, limit))
 
     async def stored_text(self, arguments: dict, environment: BaseEnvironment) -> dict | None:
         """The known text when finished files are opened again one by one. None opens the file."""
@@ -963,6 +1025,7 @@ class DocumentReader:
         first: str = "",
         aliases: dict[str, str] | None = None,  # Saved path -> the name to report.
         parallel: int = PARALLEL,
+        other_chars: int = 0,  # Shown of files outside `first`, beside inline_chars. 0: all share those.
     ) -> dict:
         aliases, unfetched = dict(aliases or {}), []
         urls = [path for path in paths if path.startswith(("http://", "https://"))]
@@ -979,7 +1042,8 @@ class DocumentReader:
         if budget < 10:
             return {"error": "Not enough time left for read_documents. Use what you have."}
         end = start + budget
-        step = min(90, int(budget))
+        await self._wait_ahead(paths, budget - 30)
+        step = min(90, max(10, int(end - self.clock())))
         manifest = await _run_json(
             environment,
             _command(_PROCESS, json.dumps(paths), str(max(1, step - 3)), str(MAX_FILES)),
@@ -1012,7 +1076,7 @@ class DocumentReader:
             if note := self._second_opinion(entry):
                 entry["note"] = " ".join(filter(None, [entry.get("note"), note]))
         result = await self._assemble(
-            manifest, texts, pending, failures, environment, end, inline_chars, first, aliases
+            manifest, texts, pending, failures, environment, end, inline_chars, first, aliases, other_chars
         )
         if unfetched and "errors" in result:
             result["errors"] += unfetched
@@ -1194,7 +1258,7 @@ class DocumentReader:
                 await asyncio.sleep(delay)
 
     async def _assemble(
-        self, manifest, texts, pending, failures, environment, end, inline_chars, first, aliases
+        self, manifest, texts, pending, failures, environment, end, inline_chars, first, aliases, other_chars=0
     ) -> dict:
         folder = manifest["folder"]
         store = shlex.quote(f"{folder}/pages.b64")
@@ -1215,7 +1279,7 @@ class DocumentReader:
             environment,
             _command(
                 _ASSEMBLE, folder, str(inline_chars), first,
-                json.dumps(aliases, separators=(",", ":")),
+                json.dumps(aliases, separators=(",", ":")), str(other_chars),
             ),
             max(10, min(30, end - self.clock())),
         )
