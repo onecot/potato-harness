@@ -578,7 +578,9 @@ Kết quả kiểm tra ngày 26/12/2026:
 - Chín bài Public nặng (D2–D5, có hai bài màn hình, một bài thư và bốn bài nhiều ảnh quét), cũng chạy trong image: sáu bài tệp trùng với đáp án tự tính, ba bài còn lại trùng với bài của lô V4.3 đã kiểm tra tay.
 - Cả 15 lượt chạy trong image mở nhiều nhất 4 yêu cầu cùng lúc, 14 yêu cầu và 125 nghìn token mỗi phút (hạn mức là 5, 30 và 300 nghìn). Nạp harness mất 3–5 giây. Chín lượt có đo bộ nhớ dùng nhiều nhất 323 MB trong 4 GB.
 
-Chưa chạy: cả 100 bài Public với đúng bản này. Khoản chờ do hết hạn mức trong các lượt trên đến từ việc chạy tới 6 bài cùng lúc trên một key, nên lô vẫn giữ `-n 3`.
+Lô Public-100 với đúng bản này, `v45-20261226-a`, chạy ngày 26/12/2026 trong 2 giờ 5 phút với `-n 3`. Bộ chấm chính thức cho lô **98,7 điểm**, lô V4.3 được 90,7. Cả lô dùng 17,0 triệu token đầu vào và 1,6 triệu token đầu ra. Mã của lô là commit `b425cac`, gắn tag `v4.5-98.7`.
+
+Khoản chờ do hết hạn mức trong các lượt chạy thử bên trong image đến từ việc chạy tới 6 bài cùng lúc trên một key, nên lô vẫn giữ `-n 3`.
 
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 
