@@ -18,7 +18,7 @@ import cv2
 import httpx
 import numpy as np
 import test_agent
-from openai import APITimeoutError, InternalServerError, RateLimitError
+from openai import APITimeoutError, BadRequestError, InternalServerError, RateLimitError
 from potato.agent import DOCUMENTS_PROMPTS, SYSTEM_PROMPT, WEB_PROMPT, Potato
 from potato.context import RECENT_PAIRS, request_messages
 from potato.documents import (
@@ -414,6 +414,21 @@ class RequestTest(Base):
         self.assertEqual([call.args for call in sleep.await_args_list], [(4,), (8,)])
         self.assertEqual(result["errors"], [])
         self.assertEqual({call.kwargs["model"] for call in self.create.await_args_list}, {VISION_MODEL})
+
+    async def test_both_readers_are_asked_for_the_same_text_in_every_run(self):
+        path = self.write("a.png", PNG)
+        await self.reader(double=True).read([path], self.env)
+        asked = [(call.kwargs["model"], call.kwargs["temperature"]) for call in self.create.await_args_list]
+        self.assertCountEqual(asked, [(VISION_MODEL, 0), (FALLBACK_MODEL, 0)])
+
+        def strict(**kwargs):
+            if "temperature" in kwargs:
+                raise BadRequestError("unknown", response=httpx.Response(400, request=REQUEST), body=None)
+            return transcribe(**kwargs)
+
+        result = await self.read([path], self.reader(strict))
+        self.assertEqual(result["errors"], [])
+        self.assertEqual([call.kwargs["model"] for call in self.create.await_args_list], [VISION_MODEL] * 2)
 
 
 class DoubleReadTest(Base):

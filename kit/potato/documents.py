@@ -11,7 +11,7 @@ from time import monotonic as _monotonic
 from time import time
 
 from harbor.environments.base import BaseEnvironment
-from openai import APITimeoutError, RateLimitError
+from openai import APITimeoutError, BadRequestError, RateLimitError
 
 from .model_calls import MAX_WAITS, create, outage_delay
 from .pictures import PNG_START, clear, sendable
@@ -1228,6 +1228,8 @@ class DocumentReader:
         for page in group:
             content.append({"type": "text", "text": f"Label: {page['label']}"})
             content.append({"type": "image_url", "image_url": {"url": page["url"]}})
+        # At 0 both readers get fewer names wrong, and nearly every page has the same text in all runs.
+        exact = {"temperature": 0}
         waits, failures = 0, 0
         while True:
             left = end - self.clock()
@@ -1245,6 +1247,7 @@ class DocumentReader:
                     stream=True,
                     timeout=min(REQUEST_TIMEOUT, max(1, int(left))),
                     limit=left,
+                    **exact,
                 )
                 return response, None
             except RateLimitError as exc:
@@ -1254,6 +1257,9 @@ class DocumentReader:
                     return None, "rate limited"
                 await asyncio.sleep(delay)
             except Exception as exc:  # noqa: BLE001 - one failed request must not fail the call
+                if isinstance(exc, BadRequestError) and exact:
+                    exact = {}  # In case a gateway does not take it.
+                    continue
                 failures += 1
                 delay = None if isinstance(exc, APITimeoutError) else outage_delay(exc, failures)
                 if delay is None or failures > MAX_WAITS or delay + 2 >= end - self.clock():
