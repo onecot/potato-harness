@@ -131,6 +131,95 @@ class BrowserTest(IsolatedAsyncioTestCase):
         reply = await self.act({"action": "fill", "mark": 1, "value": "PC-4402"})
         self.assertEqual(self.browser.log[-1], ("type", "PC-4402"))
 
+    def options(self, *more: Item) -> None:
+        """Rows with a checkbox and no text beside it, and a form with round options."""
+        self.browser.shows_arrow = True
+        rows = [Item("check", 40, 104 + 40 * i, "", on=i == 1) for i in range(3)]
+        rows += [Item("link", 100, 100 + 40 * i, f"DH-{310 + i}", "record") for i in range(3)]
+        form = [
+            Item("text", 40, 20, "Orders"), Item("option", 40, 304, "Paid"), Item("option", 140, 304, "Unpaid"),
+            Item("check", 40, 344, "Checked twice"), Item("button", 40, 400, "Send", "saved"),
+        ]
+        self.browser.pages["start"] = FakePage([*rows, *form, *more])
+
+    async def test_boxes_are_ticked_by_number_and_by_the_text_beside_them(self):
+        self.options()
+        reply = await self.desktop.run("look", {}, self.env, 60)
+        self.assertIn("checkboxes and round options: 1-6 (ticked: 2); buttons: 7", reply.note)
+        reply = await self.act(
+            {"action": "click", "mark": 1}, {"action": "click", "mark": 2}, {"action": "click", "label": "Unpaid"},
+            {"action": "click", "label": "Checked twice"},
+        )
+        self.assertIn("1. click 1: ticked now.", reply.note)
+        self.assertIn("2. click 2: not ticked now.", reply.note)
+        self.assertIn('3. click "Unpaid": ticked now.', reply.note)
+        self.assertIn('4. click "Checked twice": ticked now.', reply.note)
+        self.assertIn("(ticked: 1, 5-6)", reply.note)
+        self.assertEqual([entry[0] for entry in self.browser.log], ["check", "check", "option", "check"])
+        reply = await self.act({"action": "click", "label": "Paid"})
+        self.assertIn("(ticked: 1, 4, 6)", reply.note)
+        reply = await self.act({"action": "click", "label": "Send"})
+        self.assertIn('click 1 (ticked now), click 2 (not ticked now), click "Unpaid" (ticked now)', self.desktop.done())
+
+    async def test_a_box_that_does_not_change_is_reported(self):
+        self.options()
+        self.browser.pages["start"].items[0].disabled = True
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "mark": 1})
+        self.assertIn("did not change. This one is not ticked, it may be disabled", reply.note)
+        reply = await self.act({"action": "fill", "mark": 1, "value": "x"})
+        self.assertIn("is a checkbox", reply)
+        self.assertEqual(self.browser.log, [])
+
+    async def test_the_same_text_at_two_options_is_not_guessed(self):
+        self.options(Item("option", 340, 304, "Paid"), Item("check", 340, 344, "Send"))
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "label": "Paid"})
+        self.assertIn("2 options have this text", reply)
+        reply = await self.act({"action": "click", "label": "Send"})
+        self.assertIn("and also an option", reply)
+        self.assertEqual(self.browser.log, [])
+
+    async def test_a_record_is_not_ticked_when_it_is_read(self):
+        self.options()
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.desktop.run("read_records", {"records": ["DH-310", "Checked twice", "1"]}, self.env, 60)
+        self.assertEqual(self.browser.log, [("open", "record")])
+        self.assertEqual(reply.note.count("This is a checkbox or an option, not a record"), 2)
+
+    async def test_a_sign_without_a_number_is_reached_with_the_numbers_of_everything(self):
+        self.browser.pages["start"] = FakePage(
+            [Item("text", 60, 60, "Voucher PC-1"), Item("text", 400, 60, "X", "record"), Item("field", 60, 120)]
+        )
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.desktop.run("look", {"all": True}, self.env, 60)
+        self.assertIn("input fields: 1. Click links by their text. Other texts and signs, only until they change: 2-3.", reply.note)
+        self.assertEqual([title for title, _ in reply.pictures], ["The part in view, everything numbered"])
+        reply = await self.act({"action": "double_click", "mark": 2}, {"action": "click", "mark": 3})
+        self.assertIn("1. click twice 2: the screen did not change.", reply.note)
+        self.assertEqual(self.browser.log[0][0], "double click")
+        self.assertEqual(self.browser.log[-1], ("open", "record"))
+        reply = await self.act({"action": "click", "mark": 3})
+        self.assertIn("is on an older picture", reply)
+
+    async def test_only_the_part_in_view_is_numbered_completely(self):
+        reply = await self.desktop.run("look", {"all": "true"}, self.env, 60)
+        self.assertIn("Other texts and signs", reply.note)
+        self.assertGreater(self.size(reply)[1], 1450)
+        self.assertLess(self.size(reply, 1)[1], 700)
+        before = set(self.desktop.others)
+        await self.desktop.run("look", {"all": True}, self.env, 60)
+        self.assertFalse(before & self.desktop.others)
+
+    async def test_a_form_that_comes_back_with_another_choice_is_shown_again(self):
+        self.options()
+        await self.desktop.run("look", {}, self.env, 60)
+        await self.act({"action": "click", "label": "DH-310"})
+        self.browser.pages["start"].items[7].on = True
+        reply = await self.act({"action": "back"})
+        self.assertIn("(ticked: 2, 4)", reply.note)
+        self.assertIn("checkboxes and round options: 1-6", reply.note)
+
     def lists(self) -> None:
         """Two search forms above a list. Each search shows other rows."""
         def rows(*names):

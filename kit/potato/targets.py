@@ -13,7 +13,7 @@ BUTTON_FACE = 239  # Gray of Chromium's own buttons.
 
 @dataclass(frozen=True)
 class Target:
-    kind: str  # field, select, button, link or row
+    kind: str  # field, select, check, button, link, row or text, any other sign that marks() has found
     x: int
     y: int
     w: int
@@ -168,6 +168,114 @@ def _focused(image: np.ndarray) -> list[Target]:
     return found
 
 
+def _plain(area: np.ndarray, spread: int = 10) -> bool:
+    return bool(area.size) and np.ptp(area.reshape(-1, 3), axis=0).max() <= spread
+
+
+def _is_tick(mark: np.ndarray) -> bool:
+    """Whether a drawn sign goes down from its left end and then up to the right, like a tick."""
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mark.astype(np.uint8), connectivity=8)
+    if count < 2 or not 0.05 <= mark.mean() <= 0.5 or stats[1:, cv2.CC_STAT_AREA].max() < 0.8 * mark.sum():
+        return False
+    rows, columns = np.nonzero(mark)
+    height, width = mark.shape
+    left, right = rows[columns == columns.min()].mean(), rows[columns == columns.max()].mean()
+    lowest = columns[rows == rows.max()].mean()
+    return (
+        np.ptp(columns) >= 0.4 * width and right < 0.45 * height
+        and 0.35 * height < left < 0.85 * height and lowest < 0.55 * width
+    )
+
+
+def ticked(image: np.ndarray, t: Target) -> bool | None:
+    """The state of a checkbox, a round option or a switch. None if this place looks like none of them."""
+    crop = image[t.y : t.y + t.h, t.x : t.x + t.w].astype(np.int16)
+    h, w = crop.shape[:2]
+    if min(h, w) < 9:
+        return None
+    middle = slice(w // 2 - 1, w // 2 + 1)
+    if np.abs(crop[0, middle] - 130).max() <= 12 and crop[-1, middle].min() >= 250:
+        return _tk_ticked(crop)
+    if min(h, w) < 11:
+        return None
+    if w > 1.4 * h:
+        return _switched(crop)
+
+    def color(area: np.ndarray) -> np.ndarray:
+        return np.median(area.reshape(-1, 3), axis=0)
+
+    def far(area: np.ndarray, other: np.ndarray) -> np.ndarray:
+        return np.abs(area - other).max(axis=-1)
+
+    cut = max(3, round(0.3 * min(h, w)))
+    sides = np.concatenate([crop[0, cut:-cut], crop[-1, cut:-cut], crop[cut:-cut, 0], crop[cut:-cut, -1]])
+    if far(sides, color(sides)).max() <= 14:  # A box.
+        inside = crop[3:-3, 3:-3]
+        if _plain(inside):
+            return None if far(color(inside), color(sides)) < 24 else False
+        inside = crop[2:-2, 2:-2]
+        sign = far(inside, color(inside))
+        return sign.max() >= 24 and _is_tick(sign >= 0.4 * sign.max()) or None
+    # A ring looks the same from all sides. A letter O does not.
+    turned = np.abs(crop - np.rot90(crop)).max(axis=2) if h == w else np.full(1, 255)
+    if turned.max() > 90 or turned.mean() > 12:
+        return None
+    away = np.hypot(*(np.indices((h, w)) - (h - 1) / 2)) / (h / 2)
+    ring, dot = color(crop[(away > 0.86) & (away < 0.95)]), crop[away < 0.35]
+    if _plain(crop[away < 0.66]):  # Empty, unless it is a colored dot with a soft edge.
+        return False if far(color(dot), ring) >= 24 and far(color(dot), crop[0, 0]) < far(ring, crop[0, 0]) else None
+    bands = [color(band) for start in (0.5, 0.6, 0.7, 0.8) if (band := crop[(away > start) & (away < start + 0.1)]).size]
+    apart = [float(far(band, color(dot))) for band in bands]
+    # A gap between the dot and the ring, or a light dot on a dark ground. The dot of a status has neither.
+    gap = max(apart) >= 24 and far(ring, color(dot)) + 12 < max(apart)
+    return _plain(dot, 24) and (gap or min(apart[:3]) >= 60) or None
+
+
+def _tk_ticked(crop: np.ndarray) -> bool | None:
+    """The state of a sunken box, diamond or circle of Tk: filled or with a black sign when it is ticked."""
+    inside = crop[3:-3, 3:-3].reshape(-1, 3)
+    if inside.min() >= 250:
+        return False
+    if np.mean(np.abs(inside - SELECTED).max(axis=1) <= 6) > 0.9:
+        return True
+    black = inside.max(axis=1) <= 40
+    return True if 0.1 <= black.mean() <= 0.9 and np.all(black | (inside.min(axis=1) >= 250)) else None
+
+
+def _switched(crop: np.ndarray) -> bool | None:
+    """The state of a switch: a bar with round ends and a light round knob at one of them."""
+    h, w = crop.shape[:2]
+    light = crop.min(axis=2) >= 235
+    middle = light[h // 2]
+    knob = np.flatnonzero(middle[2:-2]) + 2
+    if not 0.5 * h <= len(knob) <= h or np.ptp(knob) != len(knob) - 1:
+        return None
+    bar = np.delete(crop[h // 2 - 2 : h // 2 + 3], np.arange(max(0, knob[0] - 3), min(w, knob[-1] + 4)), axis=1)[:, 2:-2]
+    left, right = knob[0], w - 1 - knob[-1]
+    if not _plain(bar, 16) or not bar.size or min(left, right) > 0.3 * h or max(left, right) < 0.45 * h:
+        return None
+    return bool(left > right)
+
+
+def _checks(image: np.ndarray, least: int = 11, contrast: int = 24) -> list[Target]:
+    """Checkboxes, round options and switches: small figures apart from all text."""
+    edges = cv2.morphologyEx(image, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).max(axis=2) > contrast
+    count, _, stats, _ = cv2.connectedComponentsWithStats(edges.astype(np.uint8), connectivity=8)
+    found = []
+    for x, y, w, h, _ in stats[1:count].tolist():
+        # The edge takes in one more pixel on each side.
+        t = Target("check", x + 1, y + 1, w - 2, h - 2)
+        if not (least <= t.h <= 28 and (abs(t.w - t.h) <= 1 and t.w <= 26 or 1.4 * t.h < t.w <= 2.6 * t.h)):
+            continue
+        around = image[max(0, t.y - 2) : t.y + t.h + 2, max(0, t.x - 2) : t.x + t.w + 2]
+        if around.shape[:2] != (t.h + 4, t.w + 4):
+            continue
+        beside = np.concatenate([around[:2].reshape(-1, 3), around[-2:].reshape(-1, 3), around[:, :2].reshape(-1, 3), around[:, -2:].reshape(-1, 3)])
+        if _plain(beside, 16) and ticked(image, t) is not None:
+            found.append(t)
+    return found
+
+
 def _raised(image: np.ndarray) -> list[Target]:
     """Tk buttons and drop-down lists: light edges on one side, dark edges on the other."""
     lines = _lines(image, 26)
@@ -198,6 +306,20 @@ def _raised(image: np.ndarray) -> list[Target]:
                     continue  # An input, found by its white area.
                 found.append(Target(kind, start, top, end - start, bottom - top + 1))
                 break
+    return found
+
+
+def _tabs(image: np.ndarray) -> list[Target]:
+    """Tabs of a Tk window that are not in front: a darker gray with text."""
+    fill = cv2.inRange(image, (190, 190, 190), (200, 200, 200))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(fill, connectivity=4)
+    found = []
+    for x, y, w, h, area in stats[1:count].tolist():
+        if not (24 <= w <= 260 and 15 <= h <= 36) or area < 0.5 * w * h:
+            continue
+        letters = image[y + 2 : y + h - 2, x + 2 : x + w - 2].max(axis=2) < 90
+        if 0.02 < letters.mean() < 0.4:
+            found.append(Target("button", x, y, w, h))
     return found
 
 
@@ -397,9 +519,16 @@ def options(screen: np.ndarray, control: Target, desktop: str) -> list[Target]:
 def find(image: np.ndarray, desktop: str) -> list[Target]:
     """Controls in reading order. desktop is "http" for the browser and "x11" for Tk programs."""
     if desktop == "x11":
-        groups = [_rows(image), _ringed(image), _raised(image), _filled(image)]
+        # A Tk box under the pointer has a light edge on a light ground.
+        groups = [_checks(image, 9, 14), _rows(image), _ringed(image), _raised(image), _tabs(image), _filled(image)]
     else:
-        groups = [_outlined(image), _focused(image), [t for t in _filled(image) if t.kind == "button"], _links(image)]
+        boxes = [*_outlined(image), *_focused(image)]
+        # The sign at the right end of an input, such as a calendar, belongs to the input.
+        checks = [
+            c for c in _checks(image)
+            if not any(t.contains(*c.center) and t.w > 3 * c.w and t.h <= 48 and t.x + t.w - c.x < 40 for t in boxes)
+        ]
+        groups = [checks, _outlined(image), _focused(image), [t for t in _filled(image) if t.kind == "button"], _links(image)]
     result: list[Target] = []
     for group in groups:
         for target in sorted(group, key=lambda t: t.w * t.h):
@@ -413,6 +542,30 @@ def find(image: np.ndarray, desktop: str) -> list[Target]:
     return [t for t in order if t.kind != "badge"]
 
 
+def marks(image: np.ndarray, known: list[Target], desktop: str) -> list[Target]:
+    """Every text, sign and empty panel that is no known control, for controls of a kind that find() misses."""
+    edges = (cv2.morphologyEx(image, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).max(axis=2) > 48).astype(np.uint8)
+    for shape in ((1, 45), (45, 1)):  # Lines of tables and frames.
+        edges[cv2.dilate(cv2.morphologyEx(edges, cv2.MORPH_OPEN, np.ones(shape, np.uint8)), np.ones((3, 3), np.uint8)) > 0] = 0
+    for k in known:
+        edges[max(0, k.y - 2) : k.y + k.h + 2, max(0, k.x - 2) : k.x + k.w + 2] = 0
+    joined = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 9), np.uint8))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
+    found = [Target("text", x, y, w, h) for x, y, w, h, area in stats[1:count].tolist() if min(w, h) >= 5 and max(w, h) >= 7 and h <= 90]
+    # An accent or a dot can stand apart from its line.
+    found = [t for t in found if t.h >= 8 or not any(o is not t and o.x <= t.center[0] < o.x + o.w and -4 <= o.y - t.y <= 9 for o in found)]
+    if desktop == "x11":  # A panel can be an input for several lines of text.
+        white = cv2.inRange(image, (250, 250, 250), (255, 255, 255))
+        for change, size in ((cv2.MORPH_OPEN, 5), (cv2.MORPH_CLOSE, 15)):  # Drop the light edges of controls, bridge letters.
+            white = cv2.morphologyEx(white, change, np.ones((size, size), np.uint8))
+        count, _, stats, _ = cv2.connectedComponentsWithStats(white)
+        found += [
+            Target("text", x, y, w, h) for x, y, w, h, area in stats[1:count].tolist()
+            if w >= 60 and 49 <= h <= 400 and area > 0.9 * w * h
+        ]
+    return sorted(found, key=lambda t: (t.y // 8, t.x))[:MAX_TARGETS]
+
+
 def _badge_size(number: int) -> tuple[int, int]:
     return 8 * len(str(number)) + 6, 15
 
@@ -422,6 +575,12 @@ def _blank(image: np.ndarray, x: int, y: int, w: int, h: int) -> bool:
         return False
     patch = image[y : y + h, x : x + w]
     return patch.shape[:2] == (h, w) and np.ptp(patch, axis=(0, 1)).max() < 40
+
+
+def _drawn(image: np.ndarray, x: int, y: int, w: int, h: int) -> float:
+    """How much a number here would hide."""
+    patch = image[max(0, y) : max(0, y + h), max(0, x) : max(0, x + w)]
+    return float(_ink(patch).mean()) if min(x, y) >= 0 and patch.shape[:2] == (h, w) else 1.0
 
 
 def _row_column(image: np.ndarray, rows: list[Target], width: int) -> int | None:
@@ -448,6 +607,8 @@ def draw(image: np.ndarray, numbered: dict[int, Target]) -> np.ndarray:
     columns = {key: _row_column(image, rows, widest) for key, rows in lists.items()}
     for number, target in numbered.items():
         x, y, w, h = target.x, target.y, target.w, target.h
+        if target.kind == "check":  # A little room, so that its state stays visible.
+            x, y, w, h = x - 1, y - 1, w + 2, h + 2
         bw, bh = _badge_size(number)
         middle = y + h // 2 - bh // 2
         if target.kind == "row":
@@ -462,13 +623,19 @@ def draw(image: np.ndarray, numbered: dict[int, Target]) -> np.ndarray:
             ]
             if target.kind == "field" and w > 50:
                 options.insert(0, (x + w - bw - 3, y + min(h - bh, max(2, h // 2 - bh // 2)) if h < 60 else y + 3))
-            others = [t for t in numbered.values() if t is not target and t.kind != "row"]
-            place = next(
-                (p for p in options if _blank(picture, *p, bw, bh) and not any(
+            others = [  # Without the rows of a list and a panel around this one.
+                t for t in numbered.values()
+                if t is not target and t.kind != "row" and not (t.contains(x, y) and t.contains(x + w - 1, y + h - 1))
+            ]
+            options = [
+                p for p in options if not any(
                     p[0] < t.x + t.w and t.x < p[0] + bw and p[1] < t.y + t.h and t.y < p[1] + bh for t in others
-                )),
-                (x + w - min(bw, 14), middle),  # Over the arrow of a drop-down list.
-            )
+                )
+            ]
+            place = next((p for p in options if _blank(picture, *p, bw, bh)), None)
+            if place is None and target.kind in ("check", "text") and options:
+                place = min(options, key=lambda p: _drawn(picture, *p, bw, bh))
+            place = place or (x + w - min(bw, 14), middle)  # Over the arrow of a drop-down list.
             cv2.rectangle(picture, (x - 1, y - 1), (x + w, y + h), PINK, 1)
         left = min(max(0, place[0]), picture.shape[1] - bw)
         top = min(max(0, place[1]), picture.shape[0] - bh)

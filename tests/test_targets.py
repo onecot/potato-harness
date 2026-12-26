@@ -4,7 +4,7 @@ from unittest import TestCase
 
 import cv2
 import numpy as np
-from fake_browser import FakeBrowser, FakePage, Item
+from fake_browser import FakeBrowser, FakePage, Item, put_check
 from potato import targets
 from potato.screens import PAGE_BOTTOM, PAGE_TOP
 from potato.targets import Target
@@ -54,6 +54,55 @@ class BrowserTargetTest(TestCase):
         self.assertEqual(len(rows), 4)
         self.assertEqual([r.h for r in rows], [24] * 4)
         self.assertEqual(targets.options(before, control, "http"), [])
+
+
+class CheckTest(TestCase):
+    def test_boxes_and_round_options_with_their_state(self):
+        items = [
+            Item("check", 40, 40, "Gift"), Item("check", 40, 70, "Express", on=True), Item("option", 40, 100, "Yes", on=True),
+            Item("option", 140, 100, "No"),
+        ]
+        image = page(*items)
+        found = targets.find(image, "http")
+        self.assertEqual([(t.kind, t.x, t.y, t.w, t.h) for t in found], [("check", i.x, i.y, 13, 13) for i in items])
+        self.assertEqual([targets.ticked(image, t) for t in found], [False, True, True, False])
+
+    def test_letters_and_colored_marks_are_not_boxes(self):
+        image = np.full((200, 700, 3), 255, np.uint8)
+        cv2.putText(image, "O 0 o D Q KHO 0 O U", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (118, 118, 118), 1, cv2.LINE_AA)
+        cv2.putText(image, "O 0 o D Q KHO 0 O U", (20, 100), cv2.FONT_HERSHEY_DUPLEX, 0.7, (40, 40, 40), 1, cv2.LINE_AA)
+        image[130:144, 20:34] = (255, 117, 0)  # The color sample of a chart.
+        cv2.circle(image, (67, 137), 6, (74, 163, 22), -1, cv2.LINE_AA)  # The dot of a status.
+        for x, sign in ((100, "3"), (130, "7"), (160, "!"), (190, "2")):  # Counts.
+            image[130:146, x : x + 16] = (255, 117, 0)
+            cv2.putText(image, sign, (x + 4, 142), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
+        self.assertEqual([t for t in targets.find(image, "http") if t.kind == "check"], [])
+
+    def test_the_sign_inside_an_input_belongs_to_the_input(self):
+        image = page(Item("field", 40, 40))
+        cv2.rectangle(image, (238, 46), (250, 58), (30, 30, 30), 1)
+        self.assertEqual([t.kind for t in targets.find(image, "http")], ["field"])
+
+    def test_a_switch(self):
+        image = np.full((80, 200, 3), 246, np.uint8)
+        for x, knob, color in ((20, 30, (225, 213, 203)), (100, 128, (74, 163, 22))):
+            cv2.rectangle(image, (x + 10, 30), (x + 28, 49), color, -1)
+            cv2.circle(image, (x + 10, 40), 10, color, -1)
+            cv2.circle(image, (x + 28, 40), 10, color, -1)
+            cv2.circle(image, (knob, 40), 8, (255, 255, 255), -1)
+        found = [t for t in targets.find(image, "http") if t.kind == "check"]
+        self.assertEqual([targets.ticked(image, t) for t in found], [False, True])
+
+    def test_a_number_never_hides_the_state(self):
+        image = np.full((60, 300, 3), 255, np.uint8)
+        image[:, 38] = 210  # The line of a table right before the box.
+        put_check(image, 46, 24, True)
+        cv2.putText(image, "Gift", (63, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (30, 30, 30), 1, cv2.LINE_AA)
+        image[[10, 50]] = 210
+        [box] = targets.find(image, "http")
+        drawn = targets.draw(image, {12: box})
+        inside = slice(24, 37), slice(46, 59)
+        self.assertTrue(np.array_equal(drawn[inside], image[inside]))
 
 
 class TkTargetTest(TestCase):

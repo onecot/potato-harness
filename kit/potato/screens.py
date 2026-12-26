@@ -300,8 +300,9 @@ def tk_scrollbars(screen: np.ndarray) -> list[Scrollbar]:
         if run is None or run[1] - run[0] < 60:
             continue
         key = axis, center // 4
-        after = run[1] - high <= 18
-        if not after and low - run[0] > 18:
+        # Between the trough and the end is an arrow. A slider has none, and a click there would change its value.
+        after = 6 <= run[1] - high <= 18
+        if not after and not 6 <= low - run[0] <= 18:
             continue
         found.setdefault(key, []).append((low, high, after))
         ends.setdefault(key, []).append((center, run[0], run[1]))

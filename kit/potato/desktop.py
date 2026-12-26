@@ -36,8 +36,9 @@ CALL_TIMEOUT = 120
 PROGRAM_TIMEOUT = 45
 PDF_BAR = 56  # Height of the PDF viewer's toolbar.
 REST = (1244, 600)  # The mouse pointer rarely hides text here.
-ACTIONS = ("click", "fill", "choose", "key", "scroll", "back", "look")
+ACTIONS = ("click", "double_click", "fill", "choose", "key", "scroll", "back", "look")
 FIELDS = ("action", "mark", "label", "value", "option", "key", "direction", "amount")
+EVERY = "true: also number every other text and sign, for a place that has no number."
 # What a step without an action means, by the first of these fields that it has.
 IMPLIED = {"value": "fill", "option": "choose", "key": "key", "direction": "scroll", "label": "click", "mark": "click"}
 NO_MATCH = {"type": "type", "text": "\u00a4\u00a4"}  # Clears the matches of the browser's search.
@@ -45,6 +46,7 @@ ARROWS = "\u2190\u2192\u2039\u203a\u00ab\u00bb\u27f5\u25c0\u25c2<> "
 RECORD_ID = re.compile(r"(?=\D*\d)[A-Z][\w./-]*")
 UNCHANGED = "the screen did not change."
 CHANGED = "the page changed in one place."
+TICKED = ("ticked now", "not ticked now")
 DIALOG = (
     "the browser shows a message and waits for the answer. key Enter = its blue button, "
     "key Escape = Cancel."
@@ -105,7 +107,7 @@ READ_X11 = (
 ACT_HTTP = (
     f"Do 1-{MAX_STEPS} steps in the browser, in order, then see the result. A new page is returned whole, "
     "from top to bottom. A document (PDF or image) that a step opens is returned whole and closed "
-    "again. Steps: click a link, button, tab or menu by its exact visible text (label) or by its "
+    "again. Steps: click a link, button, checkbox, tab or menu by its exact visible text (label) or by its "
     "pink number (mark); fill an input field, by mark or by the label beside it, with value; "
     "choose from a drop-down list (mark, option = number of the option; leave option out to see "
     "the numbered options); key; scroll; back = previous page."
@@ -200,6 +202,7 @@ class Desktop:
         self.known: list[Page] = []  # Pages seen since the last possible change of data.
         self.stale: list[Page] = []  # Pages seen before it. Their data may have changed.
         self.numbers: dict[int, tuple[Page, Target]] = {}
+        self.others: set[int] = set()  # Those of texts and signs that were numbered only once.
         self.last_number = 0
         self.pointers: list[tuple[int, int]] = []
         self.plus: np.ndarray | None = None  # The "new tab" sign, which tells the number of tabs.
@@ -236,7 +239,7 @@ class Desktop:
         step = {
             "action": {
                 "type": "string",
-                "enum": ["click", "fill", "choose", "key", "scroll", *(["back"] if browser else [])],
+                "enum": ["click", "double_click", "fill", "choose", "key", "scroll", *(["back"] if browser else [])],
             },
             "mark": {"type": "integer", "description": "Pink number of the control in the latest pictures."},
             "label": {
@@ -270,7 +273,7 @@ class Desktop:
             "description": "Optional. Exact texts of links inside each record that are opened as well.",
         }
         tools = [
-            definition("look", LOOK, {}, []),
+            definition("look", LOOK, {"all": {"type": "boolean", "description": EVERY}}, []),
             definition(
                 "read_records",
                 READ_HTTP if browser else READ_X11,
@@ -325,7 +328,13 @@ class Desktop:
             return await calculate(args.get("code"), environment, timeout_sec)
         try:
             if name == "look":
-                reply = await self._look()
+                every = str(args.get("all")).lower() == "true"
+                reply = await self._every_mark() if every else None
+                if reply is None:
+                    reply = await self._look()
+                    more = await self._every_mark() if every else None
+                    if more:
+                        reply = Reply(more.note, reply.pictures + more.pictures, reply.document)
             elif name == "read_records":
                 steps, links = self._record_steps(args.get("records")), self._link_texts(args.get("links"))
                 reply = await self._act(steps, reading=True, links=links)
@@ -383,7 +392,7 @@ class Desktop:
     def _click_op(self, x: int, y: int, times: int = 1) -> list:
         self.pointers = [*self.pointers[-1:], (x, y)]
         if self.kind == "http":
-            return ["act", {"type": "click", "x": x, "y": y}]
+            return ["act", {"type": "double_click" if times == 2 else "click", "x": x, "y": y}]
         repeat = ["--repeat", str(times), "--delay", "60"] if times > 1 else []
         return ["act", ["mousemove", str(x), str(y), "click", *repeat, "1"]]
 
@@ -506,6 +515,7 @@ class Desktop:
             return False
         page.paste(self.screen, height, offset)
         after = page.picture[part]
+        self._keep_others(page, before, after, offset)
 
         def stays(t: Target, step: int = 0) -> bool:
             """Whether this control was here and is now so many rows further down."""
@@ -542,6 +552,17 @@ class Desktop:
             self.numbers[number] = page, t
         self._number(page, offset, height)
         return True
+
+    def _keep_others(self, page: Page, before: np.ndarray, after: np.ndarray, offset: int = 0) -> None:
+        """Texts and signs keep their numbers only while nothing changes at their places."""
+        for number in list(self.others):
+            place, t = self.numbers.get(number, (None, None))
+            if place is not page or not offset <= t.y < offset + len(before):
+                continue
+            part = slice(t.y - offset, t.y - offset + t.h), slice(t.x, t.x + t.w)
+            if before.shape != after.shape or not np.array_equal(before[part], after[part]):
+                self.others.discard(number)
+                del self.numbers[number]
 
     def _scrolls(self) -> bool:
         bar = screens.browser_scrollbar(self.screen)
@@ -643,6 +664,11 @@ class Desktop:
         old, new = page.picture[offset : offset + len(view), first:last], view[:, first:last]
         if len(old) != len(new):
             return False
+        for t in page.targets.values():
+            if t.kind == "check" and 0 <= t.y - offset and t.y - offset + t.h <= len(view):
+                state = targets.ticked(view, Target(t.kind, t.x, t.y - offset, t.w, t.h))
+                if state is not None and state != targets.ticked(page.picture, t):
+                    return False
         # Compare shapes, because a visited link only changes its color.
         places = [(x - first, y - page.top) for x, y in self._pointer_places()]
         places += [(x - first, y - offset) for x, y in page.pointers]
@@ -813,7 +839,8 @@ class Desktop:
             await self._close_search()
             raise NotFound(
                 f'No text "{text}" on this page. Read it again, letter by letter and digit by digit: some may be '
-                "wrong or swapped. Or use a pink number: the links have numbers now, too.",
+                "wrong or swapped. Or use a pink number: the links have numbers now, too. For a sign without text, "
+                "use look with all = true.",
                 self._with_links(),
             )
         if label:
@@ -830,6 +857,9 @@ class Desktop:
                 self._with_links(),
             )
         if best >= 2:
+            if any(score < 2 and self._check_beside(page, match) for score, match in found):
+                await self._close_search()
+                raise StepError(f'"{text}" is a button or link here and also an option. Use the pink number of the one you mean.')
             return page, choices[:1]
         # Plain text: a heading and a menu item can have the same words.
         return page, choices + [match for score, match in found if score < best]
@@ -851,6 +881,18 @@ class Desktop:
             ) >= 0.8
             for t in controls(other)
         )
+
+    @staticmethod
+    def _check_beside(page: Page, place: Target) -> Target | None:
+        """The checkbox or round option that this text belongs to. It stands before the text, or right after it."""
+        if any(link.contains(*place.center) for link in page.links):
+            return None
+        near = [
+            (after, gap, t.x, t) for t in page.targets.values()
+            if t.kind == "check" and abs(t.center[1] - place.center[1]) <= 10
+            for after, gap in enumerate((place.x - t.x - t.w, t.x - place.x - place.w)) if -2 <= gap <= 14
+        ]
+        return min(near)[-1] if near else None
 
     async def _is_link(self, page: Page, button: Target) -> bool:
         """Whether a control that looks like a button is a link. Chromium shows the address of a link in the
@@ -925,6 +967,11 @@ class Desktop:
                 seen.append((offset, current))
                 if offset is None:
                     page, offset = None, 0
+                if page and any(t.kind == "check" for t in page.targets.values()):
+                    image = image.copy()  # The box before a text is not a part of the text.
+                    for t in (t for t in page.targets.values() if t.kind == "check" and t.y > offset):
+                        top, left = t.y - offset + page.top, t.x + page.left
+                        image[top : top + t.h, left : left + t.w] = image[top - 1, left - 1]
                 for box in (current, *others):
                     match = Target("text", box[0], box[1] - PAGE_TOP + offset, box[2], box[3])
                     if any(m.center == match.center for _, m in found):
@@ -1136,7 +1183,7 @@ class Desktop:
         mask = screens.differs(before, self.screen)
         box = screens.bounds(mask)
         if box is None:
-            return "the screen did not change.", [], False
+            return UNCHANGED, [], False
         documents = await self._tk_documents(before)
         self._see_window()
         x, y, w, h = box
@@ -1155,6 +1202,7 @@ class Desktop:
         else:
             before, self.page.picture = self.page.picture, area
         page = self.page
+        self._keep_others(page, before, area)
         gone = dict(page.targets)
         if self.pressed and before.shape == area.shape and screens.moved_text(before, area, [])[0]:
             # A record left the list, so the rows below it stand for other records now.
@@ -1178,9 +1226,10 @@ class Desktop:
             self.numbers[old] = page, target
         for number, t in gone.items():
             # The cursor, a selection or a long text inside can hide a control from the search.
+            label = slice(t.y, t.y + t.h), slice(t.x + t.w + 3, t.x + t.w + 90)
             if t.kind in ("field", "select") and (
                 screens.same_frame(before, area, t.x, t.y, t.w, t.h) or t.kind == "field" and targets.is_input(area, t)
-            ):
+            ) or t.kind == "check" and screens.similar(before[label], area[label]) >= 0.8:
                 page.targets[number] = t
             else:
                 self.numbers.pop(number, None)
@@ -1203,6 +1252,44 @@ class Desktop:
         return screens.encode(picture[max(0, top - LIST_HEADER) : bottom + 2, max(0, left - 2) : right + 2])
 
     # Tools
+
+    async def _every_mark(self) -> Reply | None:
+        """The part in view with a number at every text and sign, too. For controls that were not recognized.
+
+        None if the page has to be read first."""
+        if self.page is None or self.screen is None:
+            return None
+        await self._send([["shot", 0.1, 1.0]])
+        offset, height = 0, len(self.page.picture)
+        if self.kind == "x11":
+            self._see_window()
+            height = len(self.page.picture)
+        else:
+            await self._see_message()
+            offset, height = self._on_page(), PAGE_BOTTOM - self.page.top
+            if self.dialog or offset is None:
+                return None
+            self._refresh(offset)
+        page = self.page
+        view = page.picture[offset : offset + height]
+        shown = {
+            n: Target(t.kind, t.x, t.y - offset, t.w, t.h) for n, t in page.targets.items()
+            if offset <= t.y and t.y + t.h <= offset + len(view)
+        }
+        for number in [n for n in self.others if self.numbers.get(n, (page,))[0] is page]:
+            self.others.discard(number)
+            self.numbers.pop(number, None)
+        fresh = []
+        for t in targets.marks(view, list(shown.values()), self.kind):
+            self.last_number += 1
+            fresh.append(self.last_number)
+            shown[self.last_number] = t
+            self.numbers[self.last_number] = page, Target(t.kind, t.x, t.y + offset, t.w, t.h)
+        self.others |= set(fresh)
+        note = self._controls(page)
+        if fresh:
+            note += f" Other texts and signs, only until they change: {_ranges(fresh)}."
+        return Reply(note, [("The part in view, everything numbered", screens.encode(targets.draw(view, shown)))])
 
     async def _look(self) -> Reply:
         if self.kind == "x11":
@@ -1242,19 +1329,27 @@ class Desktop:
         return Reply(note, pictures)
 
     def _controls(self, page: Page) -> str:
-        """What the pink numbers are."""
+        """What the pink numbers are, and which boxes are ticked."""
         if self.dialog or page is None:
             return "The numbers of the page work again after the answer."
         kinds: dict[str, list[int]] = {}
         for number, target in page.targets.items():
             kinds.setdefault(target.kind, []).append(number)
         names = {
-            "field": "input fields", "select": "drop-down lists", "button": "buttons", "link": "links", "row": "list rows",
+            "field": "input fields", "select": "drop-down lists", "check": "checkboxes and round options",
+            "button": "buttons", "link": "links", "row": "list rows",
         }
-        text = "; ".join(f"{names[k]}: {_ranges(kinds[k])}" for k in names if k in kinds)
+        groups = {k: f"{names[k]}: {_ranges(kinds[k])}" for k in names if k in kinds}
+        states = {n: targets.ticked(page.picture, page.targets[n]) for n in kinds.get("check", ())}
+        if states and None not in states.values():
+            on = [n for n in states if states[n]]
+            groups["check"] += f" (ticked: {_ranges(on) if on else 'none'})"
+        text = "; ".join(groups.values())
         note = f"Pink numbers - {text}." if text else "No numbered controls."
         if self.kind == "http" and "link" not in kinds:
             note += " Click links by their text."
+        if self.kind == "x11":
+            note += " For a place without a number, such as a menu, use look with all = true."
         if not page.complete:
             note += " The page is longer than shown: scroll down for the rest."
         return note
@@ -1521,13 +1616,13 @@ class Desktop:
         if step["action"] == "key":
             return step["key"] in ("Enter", "Space", "Ctrl+S")
         _, target = self.numbers.get(step.get("mark"), (None, None))
-        return step["action"] == "click" and (target is None or target.kind == "button")
+        return step["action"] == "click" and (target is None or target.kind in ("button", "text"))
 
     def _remember(self, step: dict, name: str, result: str) -> None:
         """Keep a log of what was entered and pressed for which record."""
         action = step["action"]
-        if action == "fill" or action == "choose" and "option" in step:
-            self.entered.append(name)
+        if action == "fill" or action == "choose" and "option" in step or action == "click" and result.startswith(TICKED):
+            self.entered.append(name if action != "click" else f"{name} ({result.rstrip('.')})")
         elif self.dialog:
             if self.pressed:  # It takes effect only after the answer.
                 self.entered.append(name)
@@ -1568,6 +1663,8 @@ class Desktop:
             what += f" {step['direction']}"
         if step["action"] == "choose" and "option" in step:
             what += f" option {step['option']}"
+        if step.get("double"):
+            what = f" twice{what}"
         if step["action"] == "fill":
             value = step["value"]
             what += f' = "{value if len(value) <= 60 else value[:57] + "..."}"'
@@ -1595,6 +1692,8 @@ class Desktop:
             for name in ("mark", "option"):
                 if isinstance(item.get(name), str) and item[name].strip().isdigit():
                     item[name] = int(item[name])
+            if item["action"] == "double_click":
+                item |= {"action": "click", "double": True}
             action = item["action"]
             if "mark" in item:
                 item.pop("label", None)
@@ -1714,6 +1813,21 @@ class Desktop:
                 await self._close_search()
                 raise
             others = []
+        check = target if target.kind == "check" else None
+        if searching and page is not None and not button:
+            beside = [self._check_beside(page, place) for place in (target, *others)]
+            named = {box.center: box for box in beside if box}
+            if len(named) > 1:
+                await self._close_search()
+                raise StepError(f"{len(named)} options have this text. Use the pink number of the right one.")
+            check = next(iter(named.values()), None)
+        if check:
+            if searching:
+                await self._close_search()
+            if reading:
+                raise StepError("This is a checkbox or an option, not a record. read_records only opens links and rows.")
+            text, *rest = await self._tick(page, check, last)
+            return went_back + text, *rest
         if button:
             self.pressed = True
             self._forget()
@@ -1731,7 +1845,7 @@ class Desktop:
             x, y, ops = await self._reach(page, place, searching)
             if page is not None:
                 page.clicked = [*page.clicked[-3:], place]
-            await self._send([*ops, self._click_op(x, y), ["shot", 0.25, 3.0]])
+            await self._send([*ops, self._click_op(x, y, 1 + step.get("double", False)), ["shot", 0.25, 3.0]])
             result = await self._settled(follow=reading)
             if result[0] != UNCHANGED:
                 if page is not None and self.page is not page and not button:
@@ -1742,6 +1856,31 @@ class Desktop:
         if button and (self.page is not page or button not in page.targets.values()):
             self.sent = [*self.sent[-7:], (old, button)]
         return went_back + result[0], *result[1:]
+
+    async def _tick(self, page: Page, check: Target, last: bool) -> tuple[str, list[tuple[str, bytes]], bool]:
+        """Click a checkbox, a round option or a switch, and tell its new state."""
+        x, y = await self._show(page, check)
+        self._forget()  # It can take effect without another button.
+        pointer, scrolled = self.pointers[-1:], self._on_page() or 0
+        # The arrow hides the whole box. Only the wheel moves it without a click.
+        away = [*self._wheel_ops(-1, *REST), *self._wheel_ops(1, *REST)]
+        await self._send([
+            self._click_op(x, y), ["shot", 0.2, 1.5], *(away if scrolled >= NOTCH else away[::-1]), ["shot", 0.1, 1.0],
+        ])
+        self.pointers = [*pointer, REST]
+        text, *rest = await (self._settled() if last else self._browser_result())
+        if text not in (UNCHANGED, CHANGED) or self.page is not page:
+            return text, *rest
+        return self._new_state(text, check), *rest
+
+    def _new_state(self, result: str, check: Target) -> str:
+        """The result of a click on a checkbox or a round option."""
+        state = targets.ticked(self.page.picture, check)
+        if state is None:
+            return result
+        if result == UNCHANGED:
+            return result + (" This one is ticked." if state else " This one is not ticked, it may be disabled.")
+        return f"{TICKED[not state]}."
 
     async def _settled(self, follow: bool = False) -> tuple[str, list[tuple[str, bytes]], bool]:
         """The result of a step. Pages that load their data late get a second look."""
@@ -1784,6 +1923,11 @@ class Desktop:
     @staticmethod
     def _check_kind(step: dict, target: Target) -> None:
         """Filling in a button would press it."""
+        if step["action"] in ("fill", "choose") and target.kind == "check":
+            raise StepError(
+                f"Number {step['mark']} is a checkbox, a round option or a switch. Nothing was entered. "
+                "Use click to change its state."
+            )
         if step["action"] in ("fill", "choose") and target.kind in ("button", "link", "row"):
             kind = "a row of a list" if target.kind == "row" else f"a {target.kind}"
             raise StepError(
@@ -1940,22 +2084,24 @@ class Desktop:
             notches = step["amount"] if step["direction"] == "down" else -step["amount"]
             await self._send([*self._wheel_ops(notches, x, y), shot])
             return await self._tk_result(before, last)
-        if reading and target.kind != "row":
+        if reading and target.kind not in ("row", "text"):
             raise StepError("This is not a row of a list. read_records only selects rows.")
         self._check_kind(step, target)
         self.pressed = target.kind == "button"
         if action == "choose" or target.kind == "select":
             box = Target(target.kind, target.x + page.left, target.y + page.top, target.w, target.h)
             return await self._choose(box, step.get("option"), []) or await self._tk_result(before, last)
-        ops = [self._click_op(x, y)]
-        if action == "fill" and target.kind == "field":
-            if "\n" in step["value"]:
+        ops = [self._click_op(x, y, 1 + step.get("double", False))]
+        if action == "fill" and target.kind in ("field", "text"):
+            if "\n" in step["value"] and target.kind == "field":
                 raise StepError("This field takes one line of text.")
             # Ctrl+/ selects the whole text of a Tk input.
             ops.append(["act", ["key", "--clearmodifiers", "ctrl+slash"]])
             ops += self._type_ops(step["value"]) if step["value"] else [self._key_op("Delete")]
         await self._send([*ops, shot])
-        text, pictures, document = await self._tk_result(before, last)
+        text, pictures, document = await self._tk_result(before, last or target.kind == "check")
+        if target.kind == "check":
+            return self._new_state(text, target), pictures, document
         if action == "fill":
             return "filled. Check the value in the picture.", pictures, document
         if "did not change" in text:
@@ -1965,9 +2111,9 @@ class Desktop:
 
 
 def _without_inputs(mask: np.ndarray, controls) -> None:
-    """Ignore the content of input fields and the frame of the active one."""
+    """Ignore the content of input fields, the state of checkboxes and the frame of the active one."""
     for t in controls:
-        if t.kind in ("field", "select"):
+        if t.kind in ("field", "select", "check"):
             mask[max(0, t.y - 4) : t.y + t.h + 4, max(0, t.x - 4) : t.x + t.w + 4] = False
 
 

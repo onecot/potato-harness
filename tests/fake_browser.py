@@ -39,9 +39,51 @@ def put_line(image: np.ndarray, text: str, x: int, y: int, w: int, h: int) -> No
     image[y : y + h, x : x + w] = np.where(line < 170, 20, 255)[:, :, None]
 
 
+# Rows 2 to 10 of a ticked box in Chromium: how white each pixel is, from 0 to f.
+TICK = """
+000000000b400 000000009fe00 00000006ff300 0001003ff6000 006e21efa0000 00dfedfd00000 001dffe100000 0001df4000000 0000160000000
+"""
+
+
+def _disc(size: int, radius: float) -> np.ndarray:
+    """How much of each pixel lies inside a circle."""
+    points = (np.arange(8 * size) + 0.5) / 8 - size / 2
+    inside = np.hypot(points[:, None], points) < radius
+    return inside.reshape(size, 8, size, 8).mean(axis=(1, 3))[:, :, None]
+
+
+def put_check(page: np.ndarray, x: int, y: int, on: bool, round_: bool = False) -> None:
+    """A checkbox or a round option as Chromium draws it."""
+    size = 13
+    place = page[y : y + size, x : x + size]
+    rim, white = np.array((255, 117, 0) if on else (118, 118, 118)), np.array((255, 255, 255))
+    if round_:
+        whole, inner, dot = _disc(size, 6.5), _disc(size, 5.5), _disc(size, 3.6 if on else 0)
+        drawn = (place * (1 - whole) + rim * whole) * (1 - inner) + white * inner
+        place[:] = drawn * (1 - dot) + rim * dot
+        return
+    corners = [(0, 0), (0, size - 1), (size - 1, 0), (size - 1, size - 1)]
+    behind = [place[corner].copy() for corner in corners]
+    place[:] = rim
+    if on:
+        share = np.array([[int(digit, 16) / 15 for digit in row] for row in TICK.split()])[:, :, None]
+        place[2:11] = rim * (1 - share) + white * share
+    else:
+        place[1:-1, 1:-1] = white
+    for corner, color in zip(corners, behind):
+        place[corner] = color
+
+
+def put_arrow(screen: np.ndarray, x: int, y: int) -> None:
+    """The mouse pointer. Its tip is at this point."""
+    shape = np.array([[0, 0], [0, 16], [4, 12], [7, 18], [9, 17], [6, 11], [11, 11]]) + (x, y)
+    cv2.fillPoly(screen, [shape], (0, 0, 0))
+    cv2.polylines(screen, [shape], True, (255, 255, 255), 1)
+
+
 @dataclass
 class Item:
-    kind: str  # text, link, button, field, select or area, a yellow cell below other items
+    kind: str  # text, link, button, field, select, check, option or area, a yellow cell below other items
     x: int
     y: int  # Top of the item on its page.
     text: str = ""
@@ -50,6 +92,8 @@ class Item:
     options: tuple[str, ...] = ()  # Of a drop-down list.
     address: bool = False  # A link that is drawn as a button. The browser shows where it leads.
     visited: bool = False  # A link in another color, because it was opened before.
+    on: bool = False  # A ticked checkbox or the chosen one of the round options.
+    disabled: bool = False
 
     @property
     def box(self) -> tuple[int, int, int, int]:
@@ -59,11 +103,15 @@ class Item:
             return self.x, self.y, self.w or width_of(self.text) + 28, 28
         if self.kind in ("field", "select"):
             return self.x, self.y, self.w or 220, 26
+        if self.kind in ("check", "option"):  # The text beside it does nothing.
+            return self.x, self.y, 13, 13
         return self.x, self.y, width_of(self.text), 18
 
     @property
     def text_at(self) -> tuple[int, int]:
         """Left end of the base line."""
+        if self.kind in ("check", "option"):
+            return self.x + 18, self.y + 11
         inside = {"button": 14, "field": 6, "select": 6}
         return self.x + inside.get(self.kind, 0), self.y + (18 if self.kind in inside else 14)
 
@@ -95,6 +143,8 @@ class FakeBrowser:
     colored: bool = False
     shows_visited: bool = False
     pointed: bool = False  # The pointer is on a link, whose address is shown in the lower left corner.
+    shows_arrow: bool = False
+    arrow: tuple[int, int] = (640, 360)
     unsaved: bool = False  # The form of the current page has input that was not sent.
     question: Callable | None = None  # "Leave site?" is on the screen. This happens after the answer Leave.
     asked: int = 0
@@ -151,6 +201,7 @@ class FakeBrowser:
 
     def do_click(self, action) -> None:
         x, y = action["x"], action["y"] - PAGE_TOP
+        self.arrow = action["x"], action["y"]
         if self.question:
             if 84 <= y < 122 and 674 <= x < 842:
                 self.answer(x >= 763)
@@ -172,6 +223,11 @@ class FakeBrowser:
                     self.focus = item
                 elif item.kind == "select":
                     self.unfolded = item
+                elif item.kind in ("check", "option") and not item.disabled:
+                    self.log.append((item.kind, item.text))
+                    for other in self.current.items if item.kind == "option" else ():
+                        other.on = other.on and other.kind != "option"
+                    item.on = item.kind == "option" or not item.on
                 elif item.to and item.kind == "button":
                     self.unsaved = False  # The form is sent.
                     self.open(item.to)
@@ -180,6 +236,10 @@ class FakeBrowser:
                     self.visit(item.to)
                 return
 
+    def do_double_click(self, action) -> None:
+        self.log.append(("double click", action["x"], action["y"] - PAGE_TOP + self.offset))
+        self.do_click(action)
+
     def visit(self, name: str) -> None:
         """Every link to this page has another color now."""
         for item in (item for page in self.pages.values() for item in page.items):
@@ -187,6 +247,7 @@ class FakeBrowser:
 
     def do_scroll(self, action) -> None:
         assert action["dy"]  # The real desktop does not accept 0.
+        self.arrow = action["x"], action["y"]
         if self.question:
             return
         self.offset = min(self.lowest, max(0, self.offset + 120 * action["dy"]))
@@ -267,6 +328,8 @@ class FakeBrowser:
                 cv2.rectangle(page, (x, y), (x + w - 1, y + h - 1), (235, 99, 37), -1)
             elif item.kind in ("field", "select"):
                 cv2.rectangle(page, (x, y), (x + w - 1, y + h - 1), (118, 118, 118), 1)
+            elif item.kind in ("check", "option"):
+                put_check(page, x, y, item.on, item.kind == "option")
             if item.kind == "select":
                 arrow = np.array([[x + w - 18, y + 11], [x + w - 14, y + 15], [x + w - 10, y + 11]])
                 cv2.polylines(page, [arrow], False, (20, 20, 20), 2)
@@ -319,6 +382,8 @@ class FakeBrowser:
             put_line(image, "Changes you made may not be saved.", 437, PAGE_TOP + 53, 267, 10)
             image[PAGE_TOP + 84 : PAGE_TOP + 122, 674:755] = (253, 227, 211)
             image[PAGE_TOP + 84 : PAGE_TOP + 122, 763:842] = (208, 87, 11)
+        if self.shows_arrow:
+            put_arrow(image, *self.arrow)
         return image
 
 
