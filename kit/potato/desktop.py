@@ -2338,7 +2338,11 @@ class Desktop:
         self.pressed = target.kind == "button"
         if action == "choose" or target.kind == "select":
             box = Target(target.kind, target.x + page.left, target.y + page.top, target.w, target.h)
-            return await self._choose(box, step.get("option"), []) or await self._tk_result(before, last)
+            try:
+                shown = await self._choose(box, step.get("option"), [])
+            finally:
+                self._see_window()  # The control has the focus now and can look different.
+            return shown or await self._tk_result(before, last)
         ops = [self._click_op(x, y, 1 + step.get("double", False))]
         if action == "fill" and target.kind in ("field", "text"):
             if "\n" in step["value"] and target.kind == "field":

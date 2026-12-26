@@ -293,6 +293,61 @@ class TkTargetTest(TestCase):
         self.assertNotIn("select", [t.kind for t in targets.find(image, "x11")])
 
 
+class ClamTest(TestCase):
+    """The clam theme of Tk: other grays, and frames of one color with open corners."""
+
+    GRAY, EDGE, LIGHT = (213, 218, 220), (145, 154, 158), (231, 235, 238)
+
+    def frame(self, image: np.ndarray, x: int, y: int, w: int, h: int, fill=GRAY, inner=LIGHT) -> None:
+        image[y : y + h, x + 1 : x + w - 1] = image[y + 1 : y + h - 1, x : x + w] = self.EDGE
+        image[y + 1 : y + h - 1, x + 1 : x + w - 1] = inner
+        image[y + 2 : y + h - 2, x + 2 : x + w - 2] = fill
+
+    def drop_down(self, image: np.ndarray, x: int, y: int, w: int, text: str) -> None:
+        self.frame(image, x, y, w, 23)
+        image[y + 1 : y + 22, x + w - 15] = self.EDGE
+        write(image, x + 4, y + 15, text)
+        for i in range(5):
+            image[y + 9 + i, x + w - 12 + i : x + w - 3 - i] = 0
+
+    def test_the_controls_of_a_form(self):
+        image = np.full((300, 700, 3), self.GRAY, np.uint8)
+        image[20:44, 20:120] = (171, 181, 186)  # A tab that is not in front.
+        write(image, 30, 36, "Records")
+        self.drop_down(image, 120, 70, 200, "Room")
+        for x, ticked in (120, False), (200, True):
+            self.frame(image, x, 110, 11, 11, (255, 255, 255), (255, 255, 255))
+            image[120, x + 1 : x + 11] = image[111:121, x + 10] = (200, 205, 207)
+            if ticked:
+                cv2.line(image, (x + 3, 113), (x + 7, 117), (0, 0, 0), 1)
+                cv2.line(image, (x + 7, 113), (x + 3, 117), (0, 0, 0), 1)
+        self.frame(image, 120, 150, 115, 33)
+        write(image, 160, 170, "Save")
+        found = targets.find(image, "x11")
+        self.assertEqual([t.kind for t in found], ["button", "select", "check", "check", "button"])
+        self.assertEqual([targets.ticked(image, t) for t in found if t.kind == "check"], [False, True])
+        self.assertTrue(found[1].contains(310, 80))  # The arrow belongs to the list.
+        # Cells of a drawing in the window look like buttons but for their ground.
+        image[200:290, 20:600] = 255
+        for x in (40, 140):
+            self.frame(image, x, 220, 89, 31, (255, 230, 208), (255, 230, 208))
+            write(image, x + 40, 240, "N")
+        self.assertEqual([t.kind for t in targets.find(image, "x11")].count("button"), 2)
+
+    def test_the_options_of_an_open_list(self):
+        image = np.full((300, 700, 3), self.GRAY, np.uint8)
+        self.drop_down(image, 120, 70, 200, "Room")
+        self.frame(image, 120, 93, 200, 92, (255, 255, 255), (255, 255, 255))
+        for i, text in enumerate(["Sales", "Stock", "Office", "Repair", "Cash"]):
+            write(image, 124, 107 + 18 * i, text)
+        self.frame(image, 120, 195, 200, 23, (255, 255, 255))  # The next input is no list.
+        control = Target("select", 121, 71, 198, 21)
+        rows = targets.options(image, control, "x11")
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(rows[2].contains(130, 140))
+        self.assertEqual(targets.options(image, Target("select", 120, 162, 200, 23), "x11"), [])
+
+
 class DrawTest(TestCase):
     def test_the_number_of_a_drop_down_list_hides_neither_its_arrow_nor_its_text(self):
         image = window(80, 330)

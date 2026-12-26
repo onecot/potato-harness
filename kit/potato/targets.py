@@ -11,6 +11,7 @@ PINK = (120, 0, 210)
 MAX_TARGETS = 160  # Numbered controls of one page. Links are found by their text.
 SELECTED = (132, 105, 74)  # Selected row in Tk's default theme (BGR).
 WINDOW = 217  # Gray of a Tk window.
+TK_EDGES = (130, 255), ((145, 154, 158), (200, 205, 207))  # Upper and lower edge of small Tk boxes in two themes.
 BUTTON_FACE = 239  # Gray of Chromium's own buttons.
 WIDEST = 900  # Controls are not wider than this.
 # The signs at the right end of Chromium's own date and time fields: how dark each pixel is, from 0 to f.
@@ -292,8 +293,9 @@ def ticked(image: np.ndarray, t: Target) -> bool | None:
     if min(h, w) < 9:
         return None
     middle = slice(w // 2 - 1, w // 2 + 1)
-    if np.abs(crop[0, middle] - 130).max() <= 12 and crop[-1, middle].min() >= 250:
-        return _tk_ticked(crop)
+    for above, below in TK_EDGES:
+        if np.abs(crop[0, middle] - above).max() <= 12 and np.abs(crop[-1, middle] - below).max() <= 5:
+            return _tk_ticked(crop)
     if min(h, w) < 11:
         return None
     if w > 1.4 * h:
@@ -414,7 +416,7 @@ def _raised(image: np.ndarray) -> list[Target]:
 
 def _tabs(image: np.ndarray) -> list[Target]:
     """Tabs of a Tk window that are not in front: a darker gray with text."""
-    fill = cv2.inRange(image, (190, 190, 190), (200, 200, 200))
+    fill = cv2.inRange(image, (165, 175, 175), (200, 200, 200))
     count, _, stats, _ = cv2.connectedComponentsWithStats(fill, connectivity=4)
     found = []
     for x, y, w, h, area in stats[1:count].tolist():
@@ -431,6 +433,20 @@ def _arrows(image: np.ndarray, x: int, y: int, w: int, h: int) -> int:
     black = image[y + 2 : y + h - 2, max(0, x + w - 18) : x + w - 2].max(axis=2) <= 40
     count, _, stats, _ = cv2.connectedComponentsWithStats(black.astype(np.uint8), connectivity=8)
     return sum(5 <= width <= 11 and 3 <= height <= 7 for _, _, width, height, _ in stats[1:count].tolist())
+
+
+def _framed(image: np.ndarray) -> list[Target]:
+    """Buttons and drop-down lists of other Tk themes: a frame of one color on the gray of the window."""
+    found = []
+    for t in _outlined(image):
+        fill = np.median(image[t.y + 2 : t.y + t.h - 2, t.x + 2 : t.x + t.w - 2], axis=(0, 1))
+        ground = np.median(image[max(0, t.y - 6) : max(1, t.y - 2), t.x : t.x + t.w], axis=(0, 1))
+        if t.w < 30 or t.h > 48 or ground.min() >= 245 or np.ptp(fill) > 10 or np.abs(fill - ground).max() > 24:
+            continue  # An input, or a cell of a drawing.
+        if _arrows(image, t.x, t.y, t.w + 14, t.h) == 1:  # The arrow has a frame of its own.
+            t = Target("select", t.x, t.y, t.w + 14, t.h)
+        found.append(t)
+    return found
 
 
 def _boxes(image: np.ndarray) -> list[Target]:
@@ -642,8 +658,8 @@ def _vertical(line: np.ndarray) -> list[tuple[int, int]]:
 
 
 def _tk_options(screen: np.ndarray, control: Target) -> list[Target]:
-    """A Tk list opens right below or above its control and has a black border."""
-    black = screen.max(axis=2) <= 8
+    """A Tk list opens right below or above its control and has a black border, in the clam theme a gray one."""
+    black, boxes = screen.max(axis=2) <= 8, []
     for x in range(max(0, control.x - 6), control.x + 7):
         for top, bottom in _vertical(black[:, x]):
             if bottom - top < 16 or not (
@@ -651,17 +667,26 @@ def _tk_options(screen: np.ndarray, control: Target) -> list[Target]:
             ):
                 continue
             right = next((end for start, end in _vertical(black[top]) if start <= x < end), x)
-            if right - x < 40:
-                continue
-            rows = _rows(screen[top + 1 : bottom - 1, x + 1 : right - 1])
-            if rows:
-                return [Target("row", t.x + x + 1, t.y + top + 1, t.w, t.h) for t in rows]
-            count = max(1, round((bottom - top - 2) / 18))
-            height = (bottom - top - 2) / count
-            return [
-                Target("row", x + 1, top + 1 + round(i * height), right - x - 2, round(height)) for i in range(count)
-            ]
-    return []
+            if right - x >= 40:
+                boxes.append((x, top, right, bottom))
+    if not boxes:  # The gray one has round corners.
+        gray = np.abs(screen.astype(np.int16) - TK_EDGES[1][0]).max(axis=2) <= 5
+        for x in range(max(0, control.x - 2), control.x + 3):
+            for top, bottom in _vertical(gray[:, x]):
+                right = x + control.w - 1
+                if bottom - top < 16 or min(abs(top - control.y - control.h), abs(bottom - control.y)) > 4:
+                    continue
+                if gray[top + 1 : bottom - 1, right - 2 : right + 3].all(axis=0).any():
+                    boxes.append((x, top - 1, right + 1, bottom + 1))
+    if not boxes:
+        return []
+    x, top, right, bottom = boxes[0]
+    rows = _rows(screen[top + 1 : bottom - 1, x + 1 : right - 1])
+    if rows:
+        return [Target("row", t.x + x + 1, t.y + top + 1, t.w, t.h) for t in rows]
+    count = max(1, round((bottom - top - 2) / 18))
+    height = (bottom - top - 2) / count
+    return [Target("row", x + 1, top + 1 + round(i * height), right - x - 2, round(height)) for i in range(count)]
 
 
 def options(screen: np.ndarray, control: Target, desktop: str) -> list[Target]:
@@ -691,8 +716,8 @@ def find(image: np.ndarray, desktop: str) -> list[Target]:
     if desktop == "x11":
         # A Tk box under the pointer has a light edge on a light ground.
         groups = [
-            _checks(image, 9, 14), _rows(image), _lone_row(image), _ringed(image), _raised(image), _tabs(image),
-            _boxes(image), _filled(image),
+            _checks(image, 9, 12), _rows(image), _lone_row(image), _ringed(image), _raised(image), _tabs(image),
+            _boxes(image), _filled(image), _framed(image),
         ]
     else:
         outlined, focused = (
