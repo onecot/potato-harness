@@ -29,7 +29,46 @@ Tài liệu này mô tả lịch sử phát triển theo từng mốc, cách v�
 - **V4.4 · Kiểm tra chéo cho Public-100** — Bốn tuỳ chọn mới, mặc định tắt: `code_check` (mã và dấu tiếng Việt gõ lệch nguồn), `second_solution` (lời giải thứ hai bằng code), `parallel_brief` (bài web không chờ bản quy tắc), `double_read` (hai model đọc cùng bộ ảnh nhỏ). Luôn bật: dừng sớm khi suy luận quá dài và hỏi lại tối đa ba lần khi câu trả lời không có lệnh gọi tool. [Lỗi đã gặp và cách sửa](../ROADMAP.md#v44--kiểm-tra-chéo-cho-public-100).
 - **V4.5 · Sẵn sàng cho vòng 2** — `potato.final:FinalPotato` bật sẵn mọi tuỳ chọn đã thử, không cần `--ak`. Không cần mạng trong môi trường task, chờ khi gateway lỗi, giữ phần đã làm khi có lỗi. [Các điểm đã sửa](../ROADMAP.md#v45--sẵn-sàng-cho-vòng-2).
 
+- **V4.6 · Dạng bài mới và ba lần chạy giống nhau** — Đọc thêm nhiều loại tệp, đọc chữ nhỏ từ ảnh phóng to, so đáp án với mẫu trong đề, nhận ra nhiều điều khiển màn hình hơn, không mất bài khi một phần của harness hoặc V Pro gặp lỗi. [Thay đổi và số đo](../ROADMAP.md#v46--dạng-bài-mới-và-ba-lần-chạy-giống-nhau).
+
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
+
+---
+
+## Potato hiện nay (V4.6)
+
+Mục này mô tả mã hiện tại khi chạy bằng lớp `FinalPotato`. Các mục phía sau ghi lại từng mốc phát triển, nên có thể nhắc tới tool và tệp đã được thay.
+
+### Các bước của một lượt giải bài
+
+1. **Đọc trước** ([prefetch.py](../kit/potato/prefetch.py), [documents.py](../kit/potato/documents.py)) — liệt kê đầu vào, trích chữ từ tài liệu, đọc bản quét bằng V Flash, đọc các trang của ứng dụng web. Thư mục có quá nhiều bản quét được đọc ở nền cạnh các lượt đầu.
+2. **Bản quy tắc** ([brief.py](../kit/potato/brief.py)) — V Pro soạn quy tắc làm việc từ đề và các điều khoản. Bài web không chờ bước này.
+3. **Vòng lặp** ([agent.py](../kit/potato/agent.py)) — V Pro chọn một tool mỗi lượt. Lịch sử cũ được rút gọn trong [context.py](../kit/potato/context.py).
+4. **Rà soát** ([audit.py](../kit/potato/audit.py), [second.py](../kit/potato/second.py)) — trước thay đổi đầu tiên không thể hoàn tác hoặc trước `finish`, một lượt gọi riêng xem lại các quyết định. Với bài chỉ có tệp, V Pro viết thêm một lời giải bằng code để so từng giá trị.
+5. **Kiểm tra trước khi dừng** — [verify.py](../kit/potato/verify.py) xem tệp có đủ và mở được. [shape.py](../kit/potato/shape.py) so với mẫu trong đề. [codes.py](../kit/potato/codes.py) tìm mã không có trong nguồn. [quotes.py](../kit/potato/quotes.py) so các trường phải chép nguyên văn. Chỗ lệch về định dạng chỉ được nêu một lần, đề yêu cầu đúng như vậy thì model vẫn dừng được.
+
+### Đọc ảnh và bản quét
+
+[pictures.py](../kit/potato/pictures.py) đổi mọi dạng ảnh về PNG hoặc JPEG và phóng to ảnh nhỏ tới 2 lần trước khi gửi, vì model hay nhầm dấu tiếng Việt khi chữ chỉ cao khoảng 13 pixel. Trang PDF được dựng với cạnh dài 2.000 pixel khi có tối đa 10 tệp và tổng cộng tối đa 10 ảnh/trang dựng, nhiều hơn thì 1.600 pixel. Hai model đọc chữ chạy ở nhiệt độ 0, nên các lần chạy cùng một bài nhận cùng một bản chữ. [Số đo theo cỡ ảnh và nhiệt độ](../ROADMAP.md#v46--dạng-bài-mới-và-ba-lần-chạy-giống-nhau).
+
+### Thao tác màn hình
+
+Model không dùng tọa độ. [desktop.py](../kit/potato/desktop.py) chụp cả trang hoặc cả cửa sổ, [targets.py](../kit/potato/targets.py) đặt số màu hồng cạnh từng điều khiển, [screens.py](../kit/potato/screens.py) so ảnh trước và sau.
+
+| Tool | Việc |
+|---|---|
+| `look(all?)` | Đọc lại màn hình. `all=true` đánh số thêm mọi chữ và biểu tượng, dùng cho tiêu đề cột và điều khiển lạ. Chữ không đổi giữ số cũ ở các lần sau |
+| `act(steps)` | Tối đa 20 bước một lần: bấm, bấm đúp, chuột phải, điền ô, chọn trong danh sách, nhấn phím, cuộn, kéo thả, quay lại. Ô trống của một bảng được chỉ bằng số của dòng (`mark`) và số của tiêu đề cột (`column`) |
+| `read_records(...)` | Mở lần lượt nhiều bản ghi hoặc nhiều dòng, trả về cả trang của từng bản ghi cùng tệp đính kèm |
+| `calculate(code)` | Tính toán khi bài không cho dùng Python |
+| `save_report(report)` | Ghi `/app/output/answer.json` rồi đọc lại, chỉ có ở bài HTTP cần báo cáo |
+
+Bước không chắc chắn thì các bước sau trong cùng lần gọi dừng lại, ví dụ khi trang đổi, khi ô bị khóa hoặc khi danh sách mới mở mà chưa chọn. Số của một dòng chỉ còn dùng được khi chỗ đó vẫn là cùng một bản ghi.
+
+### Khi có lỗi
+
+- **Gateway** ([model_calls.py](../kit/potato/model_calls.py)) — cả lượt chạy mở tối đa 4 yêu cầu cùng lúc. Yêu cầu chưa có chữ đầu tiên sau 10 giây thì gửi thêm một bản và lấy bản đến trước. Lỗi tạm thời thì chờ rồi hỏi lại. V Pro ngừng phục vụ quá 45 giây thì V Flash làm thay.
+- **Harness** ([safety.py](../kit/potato/safety.py)) — phần trợ giúp nào hỏng thì chỉ mất phần đó. Trace ghi ở `harness_errors`. Lỗi thoát ra tới Harbor làm bài được 0 điểm, nên lượt chạy luôn kết thúc bình thường và giữ phần đã làm.
 
 ---
 
@@ -218,7 +257,7 @@ Cài [NumPy và OpenCV](../requirements-gui.txt) trong môi trường Python ch�
 | `--ak desktop_vision=feedback` | Thêm vị trí các vùng thay đổi và cảnh báo sau hai thao tác tương tự liên tục mà chưa thấy tiến triển rõ ràng. |
 | `--ak desktop_vision=targets` (mặc định) | Thêm số màu hồng trên ảnh và tool `click_target(frame_id, target_id)`. |
 
-[Bộ phân tích ảnh](../kit/potato/visual.py) so sánh hai ảnh gốc cùng kích thước trước khi đánh số. Một thay đổi nhỏ gần con trỏ có thể là chuyển ô nhập hoặc chỉ là di chuột. Khi gõ, Potato chỉ ra ID ô ở ảnh trước nếu vùng thay đổi nằm trong ô. Model vẫn cần đọc nhãn và kiểm tra nội dung mới. Potato cũng phát hiện trường hợp click cùng vị trí làm hộp thoại liên tục mở rồi đóng. Cảnh báo không tự gửi lại lệnh, cũng không tự dừng bài.
+Bộ phân tích ảnh (`kit/potato/visual.py`, nay là [screens.py](../kit/potato/screens.py)) so sánh hai ảnh gốc cùng kích thước trước khi đánh số. Một thay đổi nhỏ gần con trỏ có thể là chuyển ô nhập hoặc chỉ là di chuột. Khi gõ, Potato chỉ ra ID ô ở ảnh trước nếu vùng thay đổi nằm trong ô. Model vẫn cần đọc nhãn và kiểm tra nội dung mới. Potato cũng phát hiện trường hợp click cùng vị trí làm hộp thoại liên tục mở rồi đóng. Cảnh báo không tự gửi lại lệnh, cũng không tự dừng bài.
 
 [Bộ định vị](../kit/potato/targets.py) tìm vùng có hình dạng và màu sắc giống ô nhập, nút hoặc liên kết. Khi model chọn một số, Potato kiểm tra mã khung mới nhất rồi click vào tâm vùng tương ứng bằng X11 hoặc HTTP. Số có thể thay đổi ở mỗi ảnh. Khi một mục không được đánh số, model vẫn có thể dùng tọa độ pixel. Dữ liệu ảnh trong trajectory là ảnh model đã thấy, có thể kèm số màu hồng.
 
@@ -274,7 +313,7 @@ Dùng `--ak web=false` để chạy đối chứng bằng bộ công cụ cũ. C
 [Potato](../kit/potato/agent.py) mặc định chọn desktop theo mô tả môi trường trong đề. Bài thông thường giữ nguyên bộ tool cũ. Trên bài GUI, model bắt đầu bằng `screenshot()` và dùng lời nhắc kiểm tra màn hình thay cho mốc ghi file sớm.
 
 1. [X11](../kit/potato/desktop.py) nhận diện `DISPLAY=:99`. Potato dùng ImageMagick để chụp ảnh và `xdotool` để thao tác trong container. Model vẫn có thể đọc PDF cục bộ và dùng Python tính toán, ghi file.
-2. [HTTP](../kit/potato/desktop_http.py) nhận diện `http://gui.local:8000` cùng đường dẫn `/app/.gui_token`. Một đoạn Python trong container đọc token và tải ảnh. Model không nhận token hay quyền gọi shell, Python và tool đọc file tùy ý. Nếu đề yêu cầu `/app/output/answer.json`, tool `save_report(report)` ghi đối tượng JSON rồi đọc lại để đối chiếu.
+2. HTTP (`kit/potato/desktop_http.py`, nay gộp trong [desktop_io.py](../kit/potato/desktop_io.py)) nhận diện `http://gui.local:8000` cùng đường dẫn `/app/.gui_token`. Một đoạn Python trong container đọc token và tải ảnh. Model không nhận token hay quyền gọi shell, Python và tool đọc file tùy ý. Nếu đề yêu cầu `/app/output/answer.json`, tool `save_report(report)` ghi đối tượng JSON rồi đọc lại để đối chiếu.
 
 Ví dụ, ảnh trả về ghi `frame_id=3, 1280x800 pixels`. Để bấm vào điểm cách cạnh trái 400 pixel và cạnh trên 250 pixel, model gọi `click` như sau.
 
@@ -294,7 +333,7 @@ Potato đếm lỗi liên tiếp của năm tool màn hình. Nếu cùng tool tr
 
 ## Thao tác qua HTTP ở V2b.2
 
-Model dùng cùng tên tool trên X11 và HTTP. [Desktop](../kit/potato/desktop.py) kiểm tra tham số trước khi [lớp HTTP](../kit/potato/desktop_http.py) tạo JSON cho `POST /v1/action`. Ví dụ với khung hình số 3 còn hiệu lực, model gửi lệnh cuộn lên hai nấc.
+Model dùng cùng tên tool trên X11 và HTTP. [Desktop](../kit/potato/desktop.py) kiểm tra tham số trước khi lớp HTTP (`kit/potato/desktop_http.py`, nay gộp trong [desktop_io.py](../kit/potato/desktop_io.py)) tạo JSON cho `POST /v1/action`. Ví dụ với khung hình số 3 còn hiệu lực, model gửi lệnh cuộn lên hai nấc.
 
 ```json
 {"frame_id":3,"x":640,"y":560,"direction":"up","steps":2}

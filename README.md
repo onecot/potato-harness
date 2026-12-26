@@ -16,10 +16,11 @@
 ## Tính năng chính
 
 - **Phiên Python giữ trạng thái & Shell** — `run_python` dùng chung biến/hàm xuyên suốt bài toán qua Unix socket, kết hợp `run_shell` để thao tác hệ thống.
-- **Đọc tài liệu & hình ảnh** — `view_image` đọc ảnh trực tiếp từ container, `read_pdf` trích văn bản giữ bố cục (`pdftotext -layout`) và tự render trang khi PDF không có text, `copy_files` sao chép đầu vào có kiểm soát.
+- **Đọc tài liệu & hình ảnh** — Đọc sẵn PDF, Word, Excel, thư `.eml`, tệp nén, SQLite, ảnh và bản quét của đề trước lượt đầu. `view_image` mở ảnh hoặc phóng to từng vùng, `read_pdf` trích văn bản giữ bố cục (`pdftotext -layout`) và tự render trang khi PDF không có text, `copy_files` sao chép đầu vào có kiểm soát. Ảnh có chữ nhỏ được phóng to trước khi đọc.
 - **Đọc web có cấu trúc** — `web_get` tự dùng phiên có sẵn của đề để trích bảng, liên kết, biểu mẫu và tải tệp đính kèm (hỗ trợ đọc theo lô với `web_batch=true`).
-- **Điều khiển Desktop (X11 & HTTP)** — Hỗ trợ chụp ảnh, click, gõ phím, cuộn, so sánh thay đổi màn hình và đánh số mục click (`desktop_vision=targets`).
-- **Kiểm soát đầu ra & lập kế hoạch (V4.x)** — Mặc định bật lập kế hoạch theo đầu ra (`delivery_planning`), checkpoint tiến độ (`progress_checkpoints`), kiểm tra ngay sau khi ghi (`post_write_verify`) và phục hồi cắt trần `finish_reason=length`.
+- **Điều khiển Desktop (X11 & HTTP)** — `look` chụp cả trang và đánh số từng điều khiển, `act` làm tới 20 bước một lần (bấm, điền ô, chọn, ngày giờ, kéo thả, phím), `read_records` đọc nhiều bản ghi trong một lần gọi. Model không dùng tọa độ.
+- **Kiểm soát đầu ra & lập kế hoạch (V4.x)** — Mặc định bật lập kế hoạch theo đầu ra (`delivery_planning`), checkpoint tiến độ (`progress_checkpoints`), kiểm tra ngay sau khi ghi (`post_write_verify`) và phục hồi cắt trần `finish_reason=length`. Trước khi dừng, đáp án được so với mẫu trong đề và với dữ liệu nguồn.
+- **Chịu lỗi** — Yêu cầu bị treo được gửi lại sau khoảng 10 giây, V Flash làm thay khi V Pro ngừng phục vụ, một phần trợ giúp hỏng không làm mất bài.
 
 ## Cài đặt & Chạy nhanh
 
@@ -115,6 +116,7 @@ Các tuỳ chọn dưới đây mặc định tắt ở lớp `Potato`. Lớp `F
 | `python_state` / `stream` | Nhắc tên biến đang có trong `run_python`; nhận câu trả lời theo dòng để phát hiện yêu cầu bị treo |
 | `prefetch` + `documents` | Đọc sẵn tệp, trang và bản quét của đề trước lượt đầu; thêm tool `read_documents` |
 | `double_read` | V Swift đọc thêm lần thứ hai các bộ ảnh, bản quét tối đa 10 trang; chỗ hai bản đọc khác nhau được ghi cạnh nội dung, bản đọc giống nhau thì không cần mở lại |
+| `stand_in` | Model làm thay khi model chính ngừng phục vụ quá 45 giây hoặc bị từ chối |
 | `web_python` + `site_data` | Hàm đọc trang trong `run_python`; đọc sẵn cả trang nội bộ, form và tệp đính kèm |
 | `brief` | V Pro soạn quy tắc làm việc từ các điều khoản trước lượt đầu |
 | `parallel_brief` | Bài web không chờ bản quy tắc: các lượt đầu đọc dữ liệu, quy tắc được đưa vào khi soạn xong |
@@ -133,7 +135,7 @@ Các tuỳ chọn dưới đây mặc định tắt ở lớp `Potato`. Lớp `F
 ├── kit/potato/      # Mã nguồn agent harness (agent, tools, context, desktop, web, verify)
 ├── round2/          # Bài nộp vòng 2: Dockerfile, đóng gói và chạy thử trong image
 ├── tests/           # Bộ unit test ngoại tuyến
-├── ROADMAP.md       # Lộ trình phát triển và kết quả benchmark V0–V4.5
+├── ROADMAP.md       # Lộ trình phát triển và kết quả benchmark V0–V4.6
 ├── RESEARCH_V2B.md  # Nghiên cứu điều khiển desktop và phản hồi ảnh
 └── V0.md            # Kết quả baseline ban đầu
 ```

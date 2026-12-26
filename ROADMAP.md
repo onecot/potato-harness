@@ -261,7 +261,7 @@ Thử từng tool, chỉ giữ khi giúp giải đúng hơn hoặc giảm chi ph
 
 **Mục tiêu** — Potato tự thao tác trên cả X11 và HTTP, nhận ra khi thao tác không đạt mục đích và biết sửa sai. V2b kiểm tra tác dụng của từng thao tác GUI. V3 kiểm tra toàn bộ yêu cầu của đề trước khi gọi `finish`, kể cả với file, terminal và API.
 
-**Trạng thái** — đã viết [giao diện chung và lớp X11](kit/potato/desktop.py), [lớp HTTP](kit/potato/desktop_http.py) và [tích hợp tool](kit/potato/tools.py). Kiểm tra tĩnh phân loại đúng 23 đề GUI, 77 đề Public còn lại và 6 đề mẫu giữ bộ tool cũ.
+**Trạng thái** — đã viết [giao diện chung và lớp X11](kit/potato/desktop.py), lớp HTTP (`kit/potato/desktop_http.py`, nay gộp trong [desktop_io.py](kit/potato/desktop_io.py)) và [tích hợp tool](kit/potato/tools.py). Kiểm tra tĩnh phân loại đúng 23 đề GUI, 77 đề Public còn lại và 6 đề mẫu giữ bộ tool cũ.
 
 **Giới hạn ở V2b và V2b.1** — X11 có đủ năm thao tác bên dưới. Với HTTP, Potato chỉ công bố `screenshot`, `save_report` nếu cần báo cáo và `finish`. Đội đã xác minh giao thức trên desktop thử trước khi bật các thao tác HTTP trong V2b.2.
 
@@ -578,9 +578,66 @@ Kết quả kiểm tra ngày 26/12/2026:
 - Chín bài Public nặng (D2–D5, có hai bài màn hình, một bài thư và bốn bài nhiều ảnh quét), cũng chạy trong image: sáu bài tệp trùng với đáp án tự tính, ba bài còn lại trùng với bài của lô V4.3 đã kiểm tra tay.
 - Cả 15 lượt chạy trong image mở nhiều nhất 4 yêu cầu cùng lúc, 14 yêu cầu và 125 nghìn token mỗi phút (hạn mức là 5, 30 và 300 nghìn). Nạp harness mất 3–5 giây. Chín lượt có đo bộ nhớ dùng nhiều nhất 323 MB trong 4 GB.
 
-Lô Public-100 với đúng bản này, `v45-20261226-a`, chạy ngày 26/12/2026 trong 2 giờ 5 phút với `-n 3`. Bộ chấm chính thức cho lô **98,7 điểm**, lô V4.3 được 90,7. Cả lô dùng 17,0 triệu token đầu vào và 1,6 triệu token đầu ra. Mã của lô là commit `b425cac`, gắn tag `v4.5-98.7`.
+Lô Public-100 với đúng bản này, `v45-20261226-a`, chạy ngày 26/12/2026 trong 2 giờ 5 phút với `-n 3`. Bảng xếp hạng chính thức ghi **98,3 điểm** (nộp lúc 16:37 ngày 26/12/2026, bản tài liệu trước ghi nhầm 98,7), lô V4.3 được 90,7. Cả lô dùng 17,0 triệu token đầu vào và 1,6 triệu token đầu ra. Mã của lô là commit `b425cac`, gắn tag `v4.5-98.7` (tên tag giữ nguyên).
 
 Khoản chờ do hết hạn mức trong các lượt chạy thử bên trong image đến từ việc chạy tới 6 bài cùng lúc trên một key, nên lô vẫn giữ `-n 3`.
+
+### V4.6 · Dạng bài mới và ba lần chạy giống nhau
+
+Vòng 2 chấm 200 bài, gồm cả dạng chưa có ở Public, mỗi bài chạy ba lần: đúng 70%, ổn định 20%, token 10% ([thể lệ](https://vnptai.io/sovereign-intelligence-now)). Lô V4.5 chỉ còn rất ít bài sai, nên V4.6 nhắm vào thứ Public chưa có và vào lỗi lúc có lúc không.
+
+| Điều có thể xảy ra | V4.5 | V4.6 |
+|---|---|---|
+| Một phần trợ giúp của harness gặp lỗi lạ | Lỗi có thể thoát ra Harbor, bài được 0 điểm | `safety.py`: chỉ mất phần trợ giúp đó, model được báo và làm tiếp. Trace ghi `harness_errors` |
+| V Pro ngừng phục vụ hoặc bị từ chối | Hỏi lại V Pro tới gần hết giờ | Quá 45 giây thì V Flash làm thay, sau đó thử lại V Pro |
+| Yêu cầu bị treo | Chờ 22–50 giây mới gửi bản khác | Quá 10 giây chưa có chữ đầu tiên thì gửi bản khác. Trong 1.328 lần gọi V Pro, chữ đầu tiên luôn đến trước mốc này. Ngày cổng chậm thì mốc tự tăng |
+| Tệp thuộc dạng Public chưa có | Không đọc được hoặc đọc thiếu | Ảnh WebP, BMP, GIF, TIFF và ảnh có thông tin xoay. PDF có trang chữ lẫn trang ảnh. Chữ gạch ngang, phần sửa đang theo dõi và góp ý của Word. Ghi chú, dòng và cột ẩn của Excel. Thư `.eml`, tệp nén, SQLite, bản trình chiếu, văn bản không phải UTF-8 |
+| Chữ nhỏ trong ảnh bị đọc nhầm dấu | Ảnh nhỏ chỉ phóng to khi cạnh dài tới 1.200 pixel, trang PDF cạnh dài 1.200 pixel | Ảnh nhỏ được phóng to tới 2 lần, trang PDF cạnh dài 1.600–2.000 pixel. Số đo ở bảng dưới |
+| Hai lần chạy đọc cùng một ảnh ra hai bản chữ khác nhau | Hai model đọc ở nhiệt độ mặc định | Đọc ở nhiệt độ 0. V Pro giữ mặc định. Số đo ở bảng thứ hai bên dưới |
+| Đáp án sai tên trường, kiểu giá trị hoặc lựa chọn | Chỉ kiểm tra tệp có mở được | `shape.py` so tệp đã ghi với mẫu trong đề. Trên 309 tệp kết quả đã lưu, bước này bắt đúng một lỗi thật và không báo nhầm |
+| Trường phải ghi nguyên văn lại bị viết theo dạng khác | Không kiểm tra | `quotes.py` so với dữ liệu đầu vào, nêu chỗ khác dấu hoặc khác ký hiệu |
+| Thư mục có nhiều bản quét | Lượt đầu chờ đọc xong hoặc model phải tự đọc | Đọc ở nền cạnh các lượt đầu, tới 80 tệp hoặc 120 trang. Lời giải thứ hai chờ đủ dữ liệu rồi mới viết code |
+| Màn hình có ô chọn, công tắc, thẻ, menu, mục cần bấm đúp, bấm chuột phải hoặc kéo thả | Model tự đoán tọa độ, hoặc không làm được | Ô chọn và công tắc có số riêng kèm trạng thái. `look` có `all` để đánh số mọi chữ và biểu tượng. `act` có bấm đúp, chuột phải, kéo thả, nhấn phím nhiều lần |
+| Ô ngày giờ và hộp thoại của trình duyệt | Gõ chữ không vào ô, hộp thoại chặn các bước sau | Nhập ngày giờ từng phần bằng phím (`dates.py`), trả lời được `alert`, `confirm`, `prompt` |
+| Chương trình Tk có ô chưa gặp hoặc giao diện khác | Chỉ nhận ra ô nhập và nút của giao diện mặc định | Nhận ra danh sách chọn, ô số, ô nhiều dòng, danh sách còn một dòng, dòng của danh sách dạng cây, thanh menu và mục của menu đang mở, ở cả bốn giao diện `default`, `clam`, `alt`, `classic` |
+| Bảng sửa ngay trong ô, ô còn trống nên không có số để bấm | Không bấm được | `column` ghép số của một dòng với số của tiêu đề cột. `fill` không kèm số thì gõ vào ô vừa mở |
+
+**Cỡ ảnh khi đọc chữ.** Mỗi ô là tỷ lệ tên người, tên công ty và địa chỉ bị chép sai ít nhất một ký tự, đo trên ảnh tự tạo với chữ tiếng Việt ngẫu nhiên.
+
+| Ảnh | Model | Cỡ cũ | Cỡ mới |
+|---|---|---|---|
+| Ảnh tài liệu, chữ cao 13 pixel | V Flash | 24,7% | 4,0% |
+| Ảnh tài liệu, chữ cao 13 pixel | V Pro | 27,8% | 8,6% |
+| Trang A4, chữ 11 pt | V Flash | 22,7% | 13,0% |
+| Trang A4, chữ 11 pt | V Pro | 19,8% | 11,8% |
+
+**Nhiệt độ khi đọc chữ.** Đo trên ảnh ở cỡ mới. Hai cột giữa là tỷ lệ tên và địa chỉ bị chép sai, cột cuối là số ảnh cho đúng một bản chữ sau bốn lần đọc.
+
+| Model và nhiệt độ | Ảnh tài liệu | Trang A4 | Đọc giống hệt nhau |
+|---|---|---|---|
+| V Flash, mặc định | 4,7% | 11,6% | 2/12 |
+| V Flash, 0 | 3,1% | 8,9% | 11/12 |
+| V Swift, mặc định | 5,2% | 11,6% | 4/12 |
+| V Swift, 0 | 4,5% | 9,5% | 10/12 |
+
+Trên 32 ảnh thật của 20 bài Public, V Flash đọc hai lần giống hệt nhau ở 13 ảnh khi để mặc định và ở cả 32 ảnh khi đặt 0, không câu trả lời nào bị cắt. V Pro thì khác: cho viết lời giải của 24 bài, mỗi bài hai lần, số lời giải khớp với đáp án của lô V4.5 là 19/48 khi để mặc định và 16/48 khi đặt 0, chỗ sai giữa hai lần vẫn khác nhau. Vì vậy vòng lặp chính, bản quy tắc, lượt rà soát và lời giải thứ hai giữ nhiệt độ mặc định.
+
+Mã, số tiền và ngày trên trang A4 vốn đã đúng 98,9% ở cỡ cũ và đạt 99,9% ở cỡ 1.600 pixel. Lô V4.3 có 4 trong 11 bài sai vì đọc nhầm chữ. Trong một lượt chạy thử V4.6 trước khi đổi cỡ, cả hai model đều đọc “Điện Biên Phủ” thành “Điện Biên Phù”, sau khi đổi thì đọc đúng.
+
+**Chạy thử 8 bài khó.** Lô `l1` tối 26/12/2026, chạy 3 bài cùng lúc với commit `99241b8`, so với đáp án của lô V4.5. Đây là so sánh nội bộ, không phải điểm chính thức.
+
+| Bài | So với V4.5 | Thời gian V4.5 → V4.6 | Nghìn token V4.5 → V4.6 |
+|---|---|---|---|
+| `d2.duyet-chi-quy.s0101` | Giống | 216 → 141 giây | 150 → 88 |
+| `d2.duyet-don-nghi-phep.s0106` | Khác một mã lý do. V4.6 khớp với ba lần chạy khác, V4.5 thì không | 168 → 141 giây | 128 → 131 |
+| `d3.ra-soat-du-lieu-ca-nhan.s0100` | Kém hơn: hết giờ khi đang sửa một mã số thuế bị tính nhầm là số điện thoại | 476 → 572 giây | 291 → 588 |
+| `d3.ra-soat-du-lieu-ca-nhan.s0106` | Giống | 501 → 228 giây | 370 → 421 |
+| `d4.hoa-don-viet-tay.s0102` | Giống | 86 → 53 giây | 81 → 83 |
+| `d5.cap-nhat-thong-tin-khach.s0100` | Giống | 343 → 321 giây | 160 → 147 |
+| `d5.cap-nhat-thong-tin-khach.s0102` | Giống | 228 → 351 giây | 153 → 170 |
+| `d6.han-muc-cong-no.s0113` | Giống | 404 → 427 giây | 256 → 263 |
+
+Bài hết giờ có lời giải thứ hai gọi V Pro 6 lần trong 261 giây, làm các lượt của vòng lặp chính phải chờ. Từ đó lời giải thứ hai có tối đa 200 giây, và khi đã có kết quả thì chỉ xem lại nếu một vòng dài như vòng trước còn vừa thời gian đó. Ước tính trên 79 lần chạy đã lưu, quy tắc này dừng sớm 5 lần, đều ở bài nhiều tệp. Chưa chạy lại bài này với model.
 
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 
