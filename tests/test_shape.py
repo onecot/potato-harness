@@ -174,6 +174,8 @@ class TaskTest(unittest.TestCase):
         table = f"Ghi `{path}` gồm các cột:\n\n| so_phieu | ngay |\n|---|---|\n| số phiếu | dd/mm/yyyy |\n"
         self.assertEqual(csv_columns(line, path, [path]), ["Mã", "Quyết định", "Số tiền"])
         self.assertEqual(csv_columns(table, path, [path]), ["so_phieu", "ngay"])
+        self.assertEqual(csv_columns(f"Lập `{path}` (UTF-8), dòng đầu là `tep_goc,ngay_ky`.", path, [path]), ["tep_goc", "ngay_ky"])
+        self.assertEqual(csv_columns(f"Lập `{path}`. Mỗi ô ghi các mã dạng `a,b`.", path, [path]), [])
         self.assertEqual(csv_columns(f"Ghi `{path}`.\n```\n<mã>,<tên>\n```", path, [path]), [])
         self.assertEqual(issues(table, path, [path], "\ufeffso_phieu,ngay\n1,2\n"), [])
         self.assertEqual(len(issues(table, path, [path], "ngay,so_phieu\n1,2\n")), 1)

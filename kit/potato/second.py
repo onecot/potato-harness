@@ -32,7 +32,7 @@ You get the task and the text of its input files as a program read them. Answer 
 - The program does all the arithmetic. Do not work out any value, date or total by hand, neither in your thoughts nor in the answer. Think only about how each rule becomes code, then write the program at once.
 - Read data files by their paths in code. Only what a program cannot read, such as text of scanned pages and pictures, may be typed into the code.
 - Predefined: the usual imports of the standard library, and number(text), which turns "1.250.000 đ" into 1250000 and returns None without digits. openpyxl is installed.
-- Write every requested output file under the path, with the names, order and format that the task states. Write values, not formulas. Leave everything else as it is.
+- Write every requested output file under the path, with the names, order and format that the task states. Follow its words on every single field: the form, the source, when it stays empty. A form that a document prescribes for a file name does not hold for other fields. Write values, not formulas. Leave everything else as it is.
 - Make every rule its own small function, with one plain if per case. No chained conditional expressions.
 - Texts that people typed (notes, remarks, reasons, names): decide each distinct text by its meaning, and write that decision into a dict in the code. No loose patterns.
 - At the end print a log of at most 120 short lines: per source record what it counted for, or why it was left out; then the results.
@@ -40,7 +40,7 @@ You get the task and the text of its input files as a program read them. Answer 
 _CHECK = """The program ran. Files written: {files}. Its log:
 {log}
 
-Compare the log with the task, rule by rule: records on and next to every limit, months at the turn of the year, double entries, cancelled records, every typed text, empty cells, records left out, sums. If something is wrong, answer with the complete corrected program. If all is right, answer only OK."""
+Compare the log with the task, rule by rule: records on and next to every limit, months at the turn of the year, double entries, cancelled records, every typed text, empty cells, records left out, sums, and what the task says about each field. If something is wrong, answer with the complete corrected program. If all is right, answer only OK."""
 _MORE = "More documents; the full texts are in {path} (JSON path -> text).\n{text}"
 _FAILED = """The program did not finish the task: {problem}
 {log}

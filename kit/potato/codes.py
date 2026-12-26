@@ -22,28 +22,14 @@ SCAN_SECONDS = 4
 SCAN_BYTES = 20_000_000
 ROOT = "/app"
 _OUTPUT_TYPES = (".json", ".csv", ".txt", ".md", ".xlsx")
-_NOT_TEXT = (".png", ".jpg", ".jpeg", ".pdf", ".zip", ".tar", ".tgz", ".bin", ".db", ".sqlite")
+NOT_TEXT = (".png", ".jpg", ".jpeg", ".pdf", ".zip", ".tar", ".tgz", ".bin", ".db", ".sqlite")
 
-# Executed inside the task container in isolated mode. It only reads: codes of the output files
-# that are neither in spec["known"] nor in the inputs, pages and documents stored there.
-_SCAN_SCRIPT = r"""
+# For scripts inside the task container: the inputs, pages and documents stored there.
+SOURCES = r"""
 import gzip, json, os, re, sys, time, zipfile
 
 spec = json.loads(sys.argv[1])
 end = time.monotonic() + spec["seconds"]
-CODE = re.compile(spec["pattern"])
-
-def codes_of(path):
-    lower = path.lower()
-    if lower.endswith((".xlsx", ".docx")):
-        with zipfile.ZipFile(path) as archive:
-            parts = [archive.read(n).decode("utf-8", "ignore") for n in archive.namelist() if n.endswith(".xml")]
-        text = "\n".join(re.findall(r"<(?:w:)?t(?: [^>]*)?>([^<]*)<", "\n".join(parts)))
-    else:
-        with (gzip.open(path) if lower.endswith(".gz") else open(path, "rb")) as source:
-            text = source.read(spec["bytes"]).decode("utf-8", "ignore")
-    text = re.sub(r"\\[nrt]", " ", text)
-    return set(CODE.findall(text)) | set(CODE.findall(re.sub(r"(?<=_)\s+|\s+(?=_)", "", text)))
 
 def sources():
     for name in sorted(os.listdir("/tmp")):
@@ -60,6 +46,24 @@ def sources():
         for name in files:
             if not name.startswith(".") and not name.lower().endswith(tuple(spec["skip"])):
                 yield os.path.join(folder, name)
+"""
+
+# Executed inside the task container in isolated mode. It only reads: codes of the output files
+# that are neither in spec["known"] nor in the sources.
+_SCAN_SCRIPT = SOURCES + r"""
+CODE = re.compile(spec["pattern"])
+
+def codes_of(path):
+    lower = path.lower()
+    if lower.endswith((".xlsx", ".docx")):
+        with zipfile.ZipFile(path) as archive:
+            parts = [archive.read(n).decode("utf-8", "ignore") for n in archive.namelist() if n.endswith(".xml")]
+        text = "\n".join(re.findall(r"<(?:w:)?t(?: [^>]*)?>([^<]*)<", "\n".join(parts)))
+    else:
+        with (gzip.open(path) if lower.endswith(".gz") else open(path, "rb")) as source:
+            text = source.read(spec["bytes"]).decode("utf-8", "ignore")
+    text = re.sub(r"\\[nrt]", " ", text)
+    return set(CODE.findall(text)) | set(CODE.findall(re.sub(r"(?<=_)\s+|\s+(?=_)", "", text)))
 
 left = {}
 for path in spec["outputs"]:
@@ -244,7 +248,7 @@ class KnownCodes:
             return []
         spec = {
             "outputs": paths, "known": sorted(self.known), "pattern": _PATTERN, "root": ROOT,
-            "seconds": min(SCAN_SECONDS, timeout_sec - 1), "bytes": SCAN_BYTES, "skip": _NOT_TEXT,
+            "seconds": min(SCAN_SECONDS, timeout_sec - 1), "bytes": SCAN_BYTES, "skip": NOT_TEXT,
         }
         command = shlex.join(["python3", "-I", "-c", _SCAN_SCRIPT, json.dumps(spec)])
         try:

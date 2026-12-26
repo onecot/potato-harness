@@ -34,6 +34,11 @@ _CODE_NOTE = re.compile(r"\bsố (?:hiệu|phiếu|đơn|đề nghị|hóa đơn
 _LIKE_NUMBER = re.compile(r"(?:[-+]?\d[\d.,\s]*(?:đ|đồng|vnd|₫|%)?)?", re.I)
 _CODE = re.compile(r"[A-ZĐ][A-Z0-9Đ]*?(?:[-_/.][A-Z0-9Đ]+?)*?[-_/.]?")
 _FILE = re.compile(r".*\w\.(?:pdf|docx?|xlsx?|csv|txt|json|xml|png|jpe?g|eml|zip|gz|html?)", re.I | re.S)
+# The columns inside a sentence: dòng đầu là `ma,ten,gia`.
+_HEADER_NOTE = re.compile(
+    r"(?:\b(?:dòng|hàng) (?:đầu(?: tiên)?|1|tiêu đề)\b|\btiêu đề\b|\b(?:các|đúng) cột\b|\bheader\b)[^`\n]{0,60}"
+    r"`([^\W\d]\w*(?:, ?[^\W\d]\w*)+)`", re.I,
+)
 _FILE_NOTE = re.compile(r"\b(?:tệp|tập tin|file|đường dẫn|path)\b", re.I)
 
 
@@ -279,7 +284,7 @@ def differences(sample: Shape, answer: object, *, nulls: bool = False, top: bool
     return lines
 
 
-def _after(instruction: str, path: str, others: list[str]) -> str:
+def part_about(instruction: str, path: str, others: list[str]) -> str:
     """The part of the task from the mention of a file to the next mention of another output."""
     start = instruction.find(path)
     if start < 0:
@@ -290,7 +295,7 @@ def _after(instruction: str, path: str, others: list[str]) -> str:
 
 def json_sample(instruction: str, path: str, paths: list[str]) -> Shape | None:
     """The sample of one JSON output: the first loose JSON after its name, else the only one before."""
-    text = _after(instruction, path, paths)
+    text = part_about(instruction, path, paths)
     for block, inline in re.findall(r"```\w*[^\n]*\n(.*?)```|`([{\[][^`]*[}\]])`", text, re.S):
         sample = read_sample(block or inline)
         # A short list inside a sentence is the sample of one field only.
@@ -306,8 +311,8 @@ def json_sample(instruction: str, path: str, paths: list[str]) -> Shape | None:
 
 def csv_columns(instruction: str, path: str, paths: list[str]) -> list[str]:
     """The names of the columns of a CSV output, from a line or a table that shows them."""
-    text = _after(instruction, path, paths)
-    line = re.search(r"```(?:csv|text|txt)?[ \t]*\n([^\n]*,[^\n]*)\n", text)
+    text = part_about(instruction, path, paths)
+    line = re.search(r"```(?:csv|text|txt)?[ \t]*\n([^\n]*,[^\n]*)\n", text) or _HEADER_NOTE.search(text)
     table = re.search(r"^[ \t]*\|(.+)\|[ \t]*\n[ \t]*\|[ \t:|-]+\|[ \t]*$", text, re.M)
     found = []
     if line and not (table and table.start() < line.start()):
@@ -321,7 +326,7 @@ def csv_columns(instruction: str, path: str, paths: list[str]) -> list[str]:
 
 def text_names(instruction: str, path: str, paths: list[str]) -> list[str]:
     """The names that must start a line of a text output: `so_cv=`."""
-    return list(dict.fromkeys(re.findall(r"`([^\W\d][\w.-]*)=`", _after(instruction, path, paths))))
+    return list(dict.fromkeys(re.findall(r"`([^\W\d][\w.-]*)=`", part_about(instruction, path, paths))))
 
 
 def issues(instruction: str, path: str, paths: list[str], content: str) -> list[str]:

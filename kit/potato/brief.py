@@ -18,7 +18,7 @@ The agent must never select the records of the requested period, person or group
 
 A. Assignment. For each source table (orders, order lines, refunds, receipts, leave days and so on) one short Python function that works for ANY of its rows: def target_refund(row, order) returns the period ("2026-09"), person or total the row counts in, or None. Put the clause number behind each branch. The functions must not mention the period, person, channel or limit that the task asks about: they are run over all rows of all periods and owners. Compute dates from the row ("closing day = day 05 of the month after the delivery month"). Leave this part out if the task has no totals, counts or lists over records.
 
-B. Requested items, in the order of the task. For each: which grouped values of part A are combined and with which sign, written as a lookup by the target (such as refunds_by_target[month]); never describe the rows of a period again by a date or by their parent record, because rows that a clause moved in would be lost; extra filters that hold only for this item, with the clause number; filters of other items that must not be used here; ties, priority, inclusive or exclusive limits, rounding; output type and format, and what to write when data is missing.
+B. Requested items, in the order of the task. For each: which grouped values of part A are combined and with which sign, written as a lookup by the target (such as refunds_by_target[month]); never describe the rows of a period again by a date or by their parent record, because rows that a clause moved in would be lost; extra filters that hold only for this item, with the clause number; filters of other items that must not be used here; ties, priority, inclusive or exclusive limits, rounding; output type and format, and what to write when data is missing. Copy word for word what the task says about the value of a field ("as written in the document", "only for approved ones"). A form that a document prescribes for one place, such as a file name, does not hold for another field.
 If the task decides or changes records: the checks in the order in which they apply, each with its condition, result or code, and clause number; what to read for each check; what must stay unchanged.
 If the task plans or optimizes: every hard constraint, then the goals in their order, to be solved by trying all combinations in code.
 
@@ -31,7 +31,7 @@ BRIEF_HEADER = (
     "Working rules for this task, written before your first call by a colleague who compared "
     "every clause of the documents. Carry them out in code step by step: assign every row of "
     "every source table first, then group, then read each requested item. Where they differ from "
-    "a document, the document wins."
+    "the task or a document, the task and the document win."
 )
 
 # With parallel_brief the first calls of a web task do not wait for the rules.
@@ -44,7 +44,8 @@ BRIEF_LATE = (
     "Working rules for this task, written during your first calls by a colleague who compared every "
     "clause of the documents. Compare the code that you have run so far with them, line by line, and "
     "run again what differs. Carry them out in code: assign every row of every source table first, "
-    "then group, then read each requested item. Where they differ from a document, the document wins."
+    "then group, then read each requested item. Where they differ from the task or a document, the "
+    "task and the document win."
 )
 BRIEF_ARRIVED = "The working rules are ready, at the end of the first message. Read them before you go on."
 BRIEF_FIRST = (

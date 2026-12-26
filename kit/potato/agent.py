@@ -61,6 +61,7 @@ from .outputs import (
 )
 from .prefetch import SITE_LIMIT, UNREAD, read_inputs
 from .python_session import PythonSession
+from .quotes import quote_issues
 from .safety import Shield, place_of, sendable
 from .second import INPUT_CHARS, SecondSolution
 from .tools import (
@@ -1302,9 +1303,10 @@ class Potato(BaseAgent):
                                     *issues, *shield.run([], confirmation_issues, unconfirmed, web_post=web_post)
                                 ]
                                 if codes and desktop is None:  # Pictures can hold codes unknown here.
-                                    issues += await shield.wait([], codes.output_issues(
-                                        instruction, environment, min(6, remaining_timeout(deadline))
-                                    ))
+                                    for check in codes.output_issues, quote_issues:
+                                        issues += await shield.wait([], check(
+                                            instruction, environment, min(6, remaining_timeout(deadline))
+                                        ))
                                 issues = new_issues(issues, shown_issues)
                             if issues:
                                 verify_blocks += 1
