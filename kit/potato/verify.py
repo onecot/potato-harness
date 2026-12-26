@@ -6,6 +6,7 @@ import shlex
 
 from harbor.environments.base import BaseEnvironment
 
+from . import shape
 from .outputs import output_paths
 
 MAX_VERIFY_BLOCKS = 2
@@ -140,7 +141,7 @@ _VERIFY_FILES_SCRIPT = """
 import csv, json, os, pathlib, sys, zipfile
 
 specs = json.loads(sys.argv[1])
-issues = []
+issues, texts = [], {}
 
 def reject_constant(token):
     raise ValueError(f"non-standard JSON constant {token}")
@@ -159,6 +160,8 @@ for spec in specs:
         issues.append(f"{path}: file is empty.")
         continue
     ext = path.suffix.lower()
+    if ext in (".json", ".csv", ".txt") and path.stat().st_size <= spec["text_bytes"]:
+        texts[spec["path"]] = path.read_bytes().decode("utf-8", "replace")
     if ext == ".json":
         try:
             data = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_constant)
@@ -204,7 +207,8 @@ for spec in specs:
         except Exception as exc:
             issues.append(f"{path}: invalid UTF-8 text ({exc}).")
 
-print(json.dumps(issues, ensure_ascii=False))
+print(json.dumps(issues))
+print(json.dumps(texts))
 """
 
 
@@ -224,6 +228,7 @@ async def inspect_files(
             "expected_keys": expected_json_keys(instruction, path, legacy=legacy)
             if path.lower().endswith(".json")
             else [],
+            "text_bytes": 0 if legacy else shape.MAX_ANSWER,
         }
         for path in paths
     ]
@@ -235,10 +240,30 @@ async def inspect_files(
     if result.return_code or not (result.stdout or "").strip():
         return None
     try:
-        issues = json.loads(result.stdout)
-    except ValueError:
+        issues, *more = map(json.loads, result.stdout.splitlines())
+        if not isinstance(issues, list):
+            return None
+        issues = [str(item) for item in issues]
+        for path, text in (more[0] if more else {}).items():
+            issues += shape_issues(instruction, path, paths, text)
+    except (AttributeError, ValueError):
         return None
-    return [str(item) for item in issues] if isinstance(issues, list) else None
+    return issues
+
+
+def shape_issues(instruction: str, path: str, paths: list[str], text: str) -> list[str]:
+    """Differences from the format in the task. This check may be wrong, so it never stops a run."""
+    try:
+        return shape.issues(instruction, path, paths, text)
+    except Exception:  # noqa: BLE001 - any text can stand in a task
+        return []
+
+
+def new_issues(issues: list[str], shown: set[str]) -> list[str]:
+    """Leave out what the agent saw at its last finish and kept: only the task text can settle it."""
+    fresh = [issue for issue in issues if shape.NOTE not in issue or issue not in shown]
+    shown.update(issues)
+    return fresh
 
 
 async def verify_files(
@@ -246,6 +271,13 @@ async def verify_files(
 ) -> list[str]:
     """Run read-only structural checks on explicit outputs before finish."""
     return await inspect_files(instruction, environment, timeout_sec, legacy=legacy) or []
+
+
+def finish_blocked(issues: list[str]) -> str:
+    text = "Finish blocked. Fix these verified output issues before calling finish:\n- " + "\n- ".join(issues)
+    if any(shape.NOTE in issue for issue in issues):
+        text += "\nIf the text of the task asks for exactly what the file has now, keep it and call finish again."
+    return text
 
 
 def verify_browser_report(instruction: str, report_status: str | None) -> list[str]:
@@ -270,4 +302,5 @@ def verify_browser_report(instruction: str, report_status: str | None) -> list[s
         missing = [key for key in expected if key not in data]
         if missing:
             return [f"/app/output/answer.json: missing required JSON keys: {', '.join(missing)}."]
-    return []
+    path = "/app/output/answer.json"
+    return shape_issues(instruction, path, output_paths(instruction) or [path], report_status)

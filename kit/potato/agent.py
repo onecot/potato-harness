@@ -74,7 +74,9 @@ from .tools import (
 from .verify import (
     MAX_RULE_CHARS,
     MAX_VERIFY_BLOCKS,
+    finish_blocked,
     inspect_files,
+    new_issues,
     remember_rules,
     rule_review,
     verify_browser_report,
@@ -944,6 +946,7 @@ class Potato(BaseAgent):
         inputs: dict[str, str] = {}  # What the harness read before the first call.
         overhead = 0.0  # Seconds spent on prefetch and reviews, not on turns.
         verify_blocks = 0
+        shown_issues: set[str] = set()
         unconfirmed: list[dict] = []
         posted, post_offset = False, 0  # web_post calls made inside run_python.
         rules: dict[str, str] = {}
@@ -1299,13 +1302,11 @@ class Potato(BaseAgent):
                                     issues += await shield.wait([], codes.output_issues(
                                         instruction, environment, min(6, remaining_timeout(deadline))
                                     ))
+                                issues = new_issues(issues, shown_issues)
                             if issues:
                                 verify_blocks += 1
                                 step.extra["verify_blocked"] = issues
-                                feedback = (
-                                    "Finish blocked. Fix these verified output issues before calling "
-                                    "finish:\n- " + "\n- ".join(issues)
-                                )
+                                feedback = finish_blocked(issues)
                                 observation = ObservationResult(
                                     source_call_id=call.tool_call_id, content=feedback
                                 )

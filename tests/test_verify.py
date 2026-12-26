@@ -12,7 +12,9 @@ from unittest.mock import AsyncMock
 from harbor.environments.base import ExecResult
 from potato.verify import (
     expected_json_keys,
+    finish_blocked,
     inspect_files,
+    new_issues,
     verify_browser_report,
     verify_files,
 )
@@ -104,6 +106,35 @@ class VerifyFilesTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(valid, [])
 
+    async def test_values_are_compared_with_the_format_in_the_task(self):
+        tpl = '```json\n{"da_ap_dung": ["YC-...", ...], "tu_choi": [{"ma": "YC-...", "ly_do": "A" | "B"}, ...]}\n```'
+
+        async def check(answer) -> list[str]:
+            return await self._check_temp_file(
+                "answer.json", lambda p: p.write_text(json.dumps(answer), encoding="utf-8"), tpl
+            )
+
+        self.assertEqual(await check({"da_ap_dung": ["YC-1"], "tu_choi": [{"ma": "YC-2", "ly_do": "B"}]}), [])
+        [issue] = await check({"da_ap_dung": ["YC-1", "DV-101-15"], "tu_choi": []})
+        self.assertIn("DV-101-15", issue)
+        self.assertIn("the format in the task", issue)
+        [issue] = await check({"da_ap_dung": []})  # Said once, not by both checks.
+        self.assertIn("missing required JSON keys: tu_choi", issue)
+        [issue] = await self._check_temp_file(
+            "kq.csv", lambda p: p.write_text("ma,gia\n1,2\n", encoding="utf-8"), "```\nma,ten\n```\n"
+        )
+        self.assertIn("ma, ten", issue)
+
+    async def test_differences_from_the_format_block_only_once(self):
+        soft = "a.json: ds[] has \"X-1\", but the format in the task shows \"Y-...\" there."
+        hard = "a.json: file is missing."
+        shown: set[str] = set()
+        self.assertEqual(new_issues([hard, soft], shown), [hard, soft])
+        self.assertEqual(new_issues([hard, soft], shown), [hard])
+        self.assertEqual(new_issues([soft], shown), [])
+        self.assertIn("keep it and call finish again", finish_blocked([soft]))
+        self.assertNotIn("keep it", finish_blocked([hard]))
+
     async def test_csv_xlsx_and_txt_structural_checks(self):
         bad_csv = await self._check_temp_file(
             "out.csv", lambda p: p.write_text("a,b\n1,2,3\n", encoding="utf-8")
@@ -156,6 +187,12 @@ class VerifyFilesTest(unittest.IsolatedAsyncioTestCase):
 
 
 class VerifyBrowserReportTest(unittest.TestCase):
+    def test_browser_report_is_compared_with_the_format(self):
+        task = 'Ghi `/app/output/answer.json`:\n```json\n{"da_duyet": ["PC-...."], "tong": 0}\n```'
+        self.assertEqual(verify_browser_report(task, '{"da_duyet": ["PC-0001"], "tong": 5}'), [])
+        [issue] = verify_browser_report(task, '{"da_duyet": ["PC-0001"], "tong": "5 đ"}')
+        self.assertIn("a number", issue)
+
     def test_browser_report_checks_presence_and_keys(self):
         instruction = (
             "Save `/app/output/answer.json`:\n"
