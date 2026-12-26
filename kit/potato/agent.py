@@ -274,8 +274,9 @@ BROWSER_PROMPT = """
 Using the tools. Every call takes 15 to 40 seconds, and all work has to be done within 9 minutes. So do as
 much as is certain in one call.
 - read_records opens all records in scope, one after the other, and returns every page with the PDF files
-  it links to. Use it as soon as the list shows which records are in scope. It also reads the other pages
-  of a list: pass their page numbers. Do not open a file or picture again that you have already seen whole.
+  and pictures it links to. Use it as soon as the list shows which records are in scope. It also reads the
+  other pages of a list: pass their page numbers. Do not open a file or picture again that you have already
+  seen whole.
 - Facts about the customer, employee or product of a record are on its own page: read_records with all
   these IDs, which are links in the record or in the list. When such a page has links to more facts, such as
   invoices, payments or contracts, call read_records again with links = the texts of these links. It opens

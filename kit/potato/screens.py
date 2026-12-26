@@ -17,6 +17,7 @@ DARK = (14, 14, 14)  # Chromium shows a single image on this background.
 MAX_FIXED = 120  # Largest bar that stays at the top while a page scrolls.
 TILE = 64  # Width of the pieces of a row that are compared when text has moved.
 MAX_MOVE = 300
+LETTERS = 14  # Width of the pieces of a link that are compared: one or two letters.
 _WEIGHTS = np.random.default_rng(0).integers(1, 1 << 30, (4096, 3), dtype=np.int64)
 
 Box = tuple[int, int, int, int]  # x, y, width, height
@@ -76,10 +77,22 @@ def drawn_differently(before: np.ndarray, after: np.ndarray) -> bool:
 
     Chromium changes between the two ways while a page stays open, for example when it scrolls.
     """
-    fewer, more = sorted(
-        np.count_nonzero(cv2.subtract(picture[:, :, 2], picture[:, :, 0]) > 24) for picture in (before, after)
-    )
-    return more > 300 and more > 4 * fewer
+    changed = differs(before, after)
+    fewer, more = sorted(np.count_nonzero(_colored_edges(picture) & changed) for picture in (before, after))
+    return more > 300 and more > 4 * fewer and more > 0.1 * np.count_nonzero(changed)
+
+
+def _colored_edges(picture: np.ndarray) -> np.ndarray:
+    """Pixels with more red than blue that have the opposite within four pixels to the right.
+
+    The two sides of a letter drawn with colors look like this. A yellow cell has only the first of them.
+    """
+    more_red = picture[:, :, 2].astype(np.int16) - picture[:, :, 0]
+    warm, cold = more_red > 24, more_red < -24
+    near = np.zeros_like(cold)
+    for step in range(1, 5):
+        near[:, :-step] |= cold[:, step:]
+    return warm & near
 
 
 def other_content(before: np.ndarray, after: np.ndarray) -> np.ndarray:
@@ -324,6 +337,15 @@ def similar(before: np.ndarray, after: np.ndarray) -> float:
     return np.count_nonzero(old & new) / union
 
 
+def recolored(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    """The columns of a line of text that show the same shapes, whatever their color. A visited link has another one."""
+    same = np.zeros(before.shape[1], bool)
+    for left in range(0, before.shape[1], LETTERS):
+        part = slice(None), slice(left, left + LETTERS)
+        same[part[1]] = similar(before[part], after[part]) >= 0.65
+    return same
+
+
 def same_frame(before: np.ndarray, after: np.ndarray, x: int, y: int, w: int, h: int) -> bool:
     """Whether the outline of a control is still there, even if its content has changed."""
     old, new = (image[y : y + h, x : x + w] for image in (before, after))
@@ -483,7 +505,8 @@ class Page:
     parent: "Page | None" = None  # The page before this one in the browser's history.
     way: tuple | None = None  # The link that opened it: targets.Target and its picture.
     address: np.ndarray | None = None  # The browser's address bar.
-    names_files: bool = False  # Names a PDF file in plain text, such as the attachment of a record.
+    names_files: bool = False  # Names a file in plain text, such as the attachment of a record.
+    walked: bool = False  # Was scrolled through once more, for a text that is not there.
     fits: bool = False  # The whole page was visible at once when it was read.
 
     def view(self, screen: np.ndarray, height: int) -> np.ndarray:

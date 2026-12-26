@@ -271,6 +271,61 @@ class BrowserTest(IsolatedAsyncioTestCase):
         reply = await self.act({"action": "click", "label": "PC-4425"}, {"action": "back"})
         self.assertIn("already seen", reply.note)
 
+    async def test_yellow_cells_do_not_hide_that_letters_are_drawn_in_another_way(self):
+        self.browser.pages["start"].items += [Item("area", 900, 190 + 40 * i, w=300) for i in range(12)]
+        await self.desktop.run("look", {}, self.env, 60)
+        page, number = self.desktop.page, self.desktop.last_number
+        self.browser.colors_when_typing = True
+        reply = await self.act({"action": "fill", "mark": 1, "value": "PC-4402"})
+        self.assertIn("filled", reply.note)
+        self.assertIs(self.desktop.page, page)
+        self.assertEqual(self.desktop.last_number, number)
+
+    async def test_a_record_keeps_its_numbers_when_it_is_opened_again_after_typing(self):
+        await self.act({"action": "click", "label": "PC-4401"})
+        field = next(n for n, t in self.desktop.page.targets.items() if t.kind == "field")
+        buttons = [n for n, t in self.desktop.page.targets.items() if t.kind == "button"]
+        await self.act({"action": "fill", "mark": field, "value": "THIEU_HOA_DON"}, {"action": "back"})
+        self.browser.pages["record"].items[3].text = ""  # The browser does not fill it in again.
+        reply = await self.act(
+            {"action": "click", "label": "PC-4401"}, {"action": "fill", "mark": field, "value": "SAI_SO_TIEN"},
+            {"action": "click", "mark": buttons[0]},
+        )
+        self.assertIn('1. click "PC-4401": a new page.', reply.note)  # It has other input, so it is shown.
+        self.assertNotIn("NOT DONE", reply.note)
+        self.assertEqual(self.browser.log[-2:], [("type", "SAI_SO_TIEN"), ("open", "saved")])
+
+    async def test_a_form_at_another_address_gets_other_numbers(self):
+        await self.act({"action": "click", "label": "PC-4401"})
+        field = next(n for n, t in self.desktop.page.targets.items() if t.kind == "field")
+        await self.act({"action": "fill", "mark": field, "value": "THIEU_HOA_DON"}, {"action": "back"})
+        self.browser.pages["record"].items[3].text = ""
+        self.desktop.known[-2 if self.desktop.known[-1] is self.desktop.page else -1].address[:] = 0
+        reply = await self.act({"action": "click", "label": "PC-4401"}, {"action": "fill", "mark": field, "value": "A"})
+        self.assertIn("older picture", reply.note)
+
+    async def test_a_link_with_the_color_of_visited_ones_is_not_a_new_page(self):
+        self.browser.shows_visited = True
+        self.browser.pages["record"].items += [
+            Item("link", 60, 300, "Phuc Loc (KH-4139)", "dealer"), Item("text", 500, 300, "Debt 12.000.000"),
+        ]
+        self.browser.pages["dealer"] = FakePage([
+            Item("link", 60, 20, "All vouchers", "start"),
+            *[Item("text", 60, 100 + 24 * n, f"Invoice {n} of this dealer") for n in range(20)],
+        ])
+        await self.act({"action": "click", "label": "PC-4401"})
+        page = self.desktop.page
+        await self.act({"action": "click", "label": "Phuc Loc (KH-4139)"}, {"action": "click", "label": "All vouchers"})
+        self.desktop._forget()  # Now the record has to be read again.
+        reply = await self.act({"action": "click", "label": "PC-4401"})
+        self.assertTrue(self.browser.pages["record"].items[-2].visited)
+        self.assertIn("already seen", reply.note)
+        self.assertIs(self.desktop.page, page)
+        self.browser.pages["record"].items[-2].text = "Phuc Loc (KH-4133)"
+        self.desktop._forget()
+        reply = await self.act({"action": "back"}, {"action": "click", "label": "PC-4401"})
+        self.assertIsNot(self.desktop.page, page)
+
     async def test_filling_in_a_button_does_not_press_it(self):
         await self.desktop.run("look", {}, self.env, 60)
         button = next(n for n, t in self.desktop.page.targets.items() if t.kind == "button")
@@ -628,6 +683,34 @@ class RecordsTest(IsolatedAsyncioTestCase):
         self.assertIn("that text is option 1 in this list", reply.note)
         self.assertEqual(self.browser.log[-1], ("open", "r1"))
 
+    async def test_nothing_is_pressed_while_the_options_were_only_shown(self):
+        await self.act({"action": "click", "label": "PC-000"})
+        numbers = {t.kind: n for n, t in self.desktop.page.targets.items()}
+        for press in ({"action": "click", "label": "All vouchers"}, {"action": "key", "key": "Enter"}):
+            with self.subTest(press=press):
+                reply = await self.act({"action": "choose", "mark": numbers["select"]}, press)
+                self.assertIn(f"2. {Desktop._step_name(press)}: NOT DONE. The step choose {numbers['select']} only shows", reply.note)
+                self.assertEqual(self.browser.log, [("open", "r0")])
+        await self.act({"action": "choose", "label": "Status", "option": 2}, {"action": "click", "label": "All vouchers"})
+        self.assertEqual(self.browser.log[-2:], [("choose", "Approved"), ("open", "start")])
+
+    async def test_a_number_that_was_guessed_before_the_options_were_seen_is_checked_first(self):
+        reply = await self.act(
+            {"action": "click", "label": "PC-000"}, {"action": "choose", "label": "Status"},
+            {"action": "choose", "label": "Status", "option": 3}, {"action": "click", "label": "All vouchers"},
+        )
+        self.assertIn('4. click "All vouchers": NOT DONE. An option was chosen by number', reply.note)
+        self.assertEqual(self.browser.log, [("open", "r0"), ("choose", "Rejected")])
+
+    def test_an_option_is_known_again_when_its_row_starts_higher(self):
+        def row(text: str, down: int) -> np.ndarray:
+            image = np.full((18, 200, 3), 255, np.uint8)
+            cv2.putText(image, text, (3, 11 + down), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1, cv2.LINE_AA)
+            return image
+
+        self.assertGreater(Desktop._alike(row("TRUNG_CA_TRUC", 0), row("TRUNG_CA_TRUC", 2)), 0.9)
+        self.assertLess(Desktop._alike(row("TRUNG_CA_TRUC", 0), row("HET_NGAY_PHEP", 1)), 0.6)
+
     async def test_nothing_is_pressed_after_an_option_that_was_chosen_unseen(self):
         reply = await self.act(
             {"action": "click", "label": "PC-000"}, {"action": "choose", "label": "Status", "option": 2},
@@ -653,11 +736,11 @@ class RecordsTest(IsolatedAsyncioTestCase):
 
 
 class FilesTest(IsolatedAsyncioTestCase):
-    """PDF files that the harness opens without being asked."""
+    """PDF files and pictures that the harness opens without being asked."""
 
     async def asyncSetUp(self):
         def mail(number: int, *files: str) -> FakePage:
-            links = [Item("link", 160, 100 + 30 * n, f"{name}.pdf", name) for n, name in enumerate(files)]
+            links = [Item("link", 160, 100 + 30 * n, name if "." in name else f"{name}.pdf", name) for n, name in enumerate(files)]
             return FakePage([
                 Item("link", 60, 20, "Inbox", "start"), Item("link", 200, 20, "Policy (PDF)", "policy"),
                 *[Item("text", 60, 200 + 40 * n, f"This is line {n} of the long mail {number}") for n in range(9)], *links,
@@ -681,7 +764,7 @@ class FilesTest(IsolatedAsyncioTestCase):
     async def test_first_look_opens_the_rules(self):
         reply = await self.desktop.run("look", {}, self.env, 60)
         self.assertEqual([title for title, _ in reply.pictures], ["Current page", "Document that this page links to (1)"])
-        self.assertIn("1 PDF files of this page were opened", reply.note)
+        self.assertIn("1 files (PDF or picture) that this page links to were opened", reply.note)
         self.assertEqual((self.browser.page, self.browser.log), ("start", [("open", "policy")]))
         await self.desktop.run("look", {}, self.env, 60)
         self.assertEqual(self.browser.log, [("open", "policy")])
@@ -700,6 +783,37 @@ class FilesTest(IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(self.browser.page, "start")
+
+
+    async def test_pictures_of_a_record_come_with_it(self):
+        names = ["IMG_1.png", "IMG_2.JPG", "IMG_3.jpeg", "IMG_4.png"]
+        for name in names:
+            self.browser.pages[name] = FakePage([Item("text", 260, 100, f"Content of the file {name}")], document=True)
+        self.browser.pages["m1"].items += [Item("link", 160, 100 + 30 * n, name, name) for n, name in enumerate(names)]
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.desktop.run("read_records", {"records": ["M-101"], "links": names[2:]}, self.env, 60)
+        self.assertEqual([name for _, name in self.browser.log], ["policy", "m1", *names[:3], "IMG_3.jpeg", "IMG_4.png"])
+        self.assertIn("3 files (PDF or picture) that this page links to were opened for you and closed again.", reply.note)
+        self.assertIn("It links to 1 more, which were not opened.", reply.note)
+        self.assertIn('"IMG_3.jpeg": this file is already among the pictures of this call', reply.note)
+        self.assertEqual(
+            [title for title, _ in reply.pictures],
+            [
+                "Record M-101: Current page", *[f"Record M-101: Document that this page links to ({n})" for n in (1, 2, 3)],
+                "Record M-101, IMG_4.png: Document that this step opened", "The screen now",
+            ],
+        )
+
+    async def test_a_long_record_is_scrolled_through_once_for_links_that_it_does_not_have(self):
+        self.browser.pages["m1"].items += [Item("text", 60, 600 + 100 * n, f"Part {n} of the mail") for n in range(14)]
+        self.browser.pages["m1"].height = 2100
+        await self.desktop.run("look", {}, self.env, 60)
+        with patch.object(self.desktop, "_read_page", wraps=self.desktop._read_page) as read:
+            reply = await self.desktop.run(
+                "read_records", {"records": ["M-101"], "links": ["Invoices", "Payments", "Contracts"]}, self.env, 60
+            )
+        self.assertEqual(reply.note.count("There is no such link on this page"), 3)
+        self.assertEqual(read.await_count, 2)  # The record itself, and once more for the first missing link.
 
 
 class ReportTest(IsolatedAsyncioTestCase):

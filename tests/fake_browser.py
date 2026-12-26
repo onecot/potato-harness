@@ -15,7 +15,7 @@ from potato.screens import PAGE_BOTTOM, PAGE_TOP
 WIDTH, HEIGHT = 1280, 720
 VIEW = PAGE_BOTTOM - PAGE_TOP
 FONT, SCALE = cv2.FONT_HERSHEY_SIMPLEX, 0.5
-BLUE = (238, 0, 0)
+BLUE, PURPLE, YELLOW = (238, 0, 0), (139, 26, 85), (150, 240, 255)
 
 
 def width_of(text: str) -> int:
@@ -41,7 +41,7 @@ def put_line(image: np.ndarray, text: str, x: int, y: int, w: int, h: int) -> No
 
 @dataclass
 class Item:
-    kind: str  # text, link, button, field or select
+    kind: str  # text, link, button, field, select or area, a yellow cell below other items
     x: int
     y: int  # Top of the item on its page.
     text: str = ""
@@ -49,9 +49,12 @@ class Item:
     w: int = 0
     options: tuple[str, ...] = ()  # Of a drop-down list.
     address: bool = False  # A link that is drawn as a button. The browser shows where it leads.
+    visited: bool = False  # A link in another color, because it was opened before.
 
     @property
     def box(self) -> tuple[int, int, int, int]:
+        if self.kind == "area":
+            return self.x, self.y, self.w, 40
         if self.kind == "button":
             return self.x, self.y, self.w or width_of(self.text) + 28, 28
         if self.kind in ("field", "select"):
@@ -90,6 +93,7 @@ class FakeBrowser:
     fail_after: int | None = None  # Lose the connection after this many actions.
     colors_when_typing: bool = False  # Draw letters in another way as soon as something is typed.
     colored: bool = False
+    shows_visited: bool = False
     pointed: bool = False  # The pointer is on a link, whose address is shown in the lower left corner.
     unsaved: bool = False  # The form of the current page has input that was not sent.
     question: Callable | None = None  # "Leave site?" is on the screen. This happens after the answer Leave.
@@ -173,7 +177,13 @@ class FakeBrowser:
                     self.open(item.to)
                 elif item.to:
                     self.leave(lambda: self.open(item.to))
+                    self.visit(item.to)
                 return
+
+    def visit(self, name: str) -> None:
+        """Every link to this page has another color now."""
+        for item in (item for page in self.pages.values() for item in page.items):
+            item.visited |= self.shows_visited and item.kind == "link" and item.to == name
 
     def do_scroll(self, action) -> None:
         assert action["dy"]  # The real desktop does not accept 0.
@@ -249,9 +259,11 @@ class FakeBrowser:
         if self.current.document:
             page[:] = 40
             page[56:, 200:1000] = 255
-        for item in self.current.items:
+        for item in sorted(self.current.items, key=lambda i: i.kind != "area"):
             x, y, w, h = item.box
-            if item.kind == "button":
+            if item.kind == "area":
+                page[y : y + h, x : x + w] = YELLOW
+            elif item.kind == "button":
                 cv2.rectangle(page, (x, y), (x + w - 1, y + h - 1), (235, 99, 37), -1)
             elif item.kind in ("field", "select"):
                 cv2.rectangle(page, (x, y), (x + w - 1, y + h - 1), (118, 118, 118), 1)
@@ -263,11 +275,12 @@ class FakeBrowser:
             color = (50, 150, 250) if number == self.match % len(found) else (0, 255, 255)
             cv2.rectangle(page, (x, top), (x + w - 1, top + 16), color, -1)
         for item in self.current.items:
-            color = {"link": BLUE, "button": (255, 255, 255)}.get(item.kind, (30, 30, 30))
+            blue = PURPLE if item.visited else BLUE
+            color = {"link": blue, "button": (255, 255, 255)}.get(item.kind, (30, 30, 30))
             cv2.putText(page, item.text, item.text_at, FONT, SCALE, color, 1, cv2.LINE_AA)
-            if item.kind == "link":
+            if item.kind == "link":  # The line leaves out a bracket at the end.
                 x, base = item.text_at
-                cv2.line(page, (x, base + 4), (x + width_of(item.text) - 1, base + 4), BLUE)
+                cv2.line(page, (x, base + 4), (x + width_of(item.text.removesuffix(")")) - 1, base + 4), blue)
         if self.unfolded:
             x, y, w, h = self.unfolded.box
             y, rows = y + h + 1, len(self.unfolded.options)

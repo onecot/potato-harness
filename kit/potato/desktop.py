@@ -26,7 +26,8 @@ MAX_NOTCHES = 10  # The HTTP desktop rejects larger wheel turns.
 MAX_PAGE_SCREENS = 9
 MAX_STEPS = 20
 MAX_PICTURES = 12  # Per call. Later steps wait for the next call.
-MAX_FILES = 3  # PDF files to open for one page.
+MAX_FILES = 3  # Files to open for one page.
+FILE_TEXTS = ("pdf", ".png", ".jp")  # What the text of a link to a PDF file or a picture contains.
 PART_ROWS = 1300  # Longer pages are sent in parts of this height.
 SEARCH_BAR = (810, 76, 400, 66)  # Where Chromium shows it: x, y, width, height.
 ADDRESS = slice(52, 74), slice(100, 800)  # Rows and columns of the text in the address bar.
@@ -91,9 +92,10 @@ LOOK = (
 )
 READ_HTTP = (
     "Open several records of the page that is on the screen, one after the other, and return the "
-    "whole page or document of each, together with the PDF files that the page links to. With links, it "
-    "also opens these links inside each record, such as the invoices and payments of a customer. Comes "
-    "back to this page after each record. Changes nothing. Use it to read all records in scope in one call."
+    "whole page or document of each, together with the PDF files and pictures that the page links to. "
+    "With links, it also opens these links inside each record, such as the invoices and payments of a "
+    "customer. Comes back to this page after each record. Changes nothing. Use it to read all records in "
+    "scope in one call."
 )
 READ_X11 = (
     "Select several rows of the list in the window, one after the other, and return the whole "
@@ -211,13 +213,15 @@ class Desktop:
         self.origin: Page | None = None  # Where the last click was made.
         self.choices: dict[int, np.ndarray] = {}  # What each option number showed when it was chosen.
         self.options: list[np.ndarray] = []  # The options that the model has seen in a picture.
+        self.known_options = 0  # How many of them it had seen before this call.
         self.unseen: list[tuple[str, bytes]] = []  # The list of an option chosen in this call before it was seen.
         self.opened = ""  # The link or row that led to the current page.
         self.entered: list[str] = []  # Fields filled in since then.
         self.log: list[str] = []  # Buttons pressed so far, each with the fields filled in before.
-        self.files: list[bytes] = []  # PDF files opened for the model, by the picture of their first part.
+        self.files: list[bytes] = []  # Files opened for the model, by the picture of their first part.
+        self.in_call: set[bytes] = set()  # Those of them that this call has opened.
         self.repeated: set[tuple[int, int, int]] = set()  # Places of links to a file already opened.
-        self.without_files = 0  # Records read in a row that link to no PDF file.
+        self.without_files = 0  # Records read in a row that link to no file.
         self.pressed = False  # The last step pressed a button.
         self.read_rows: set[bytes] = set()  # Rows of lists in windows that new_list has given out.
         self.error: tuple[str, int] = ("", 0)
@@ -575,11 +579,18 @@ class Desktop:
         self.page = await self._read_page()
         self.page.address = self.screen[ADDRESS].copy()
         self.page.fits = not self._scrolls()
-        same = next((old for old in reversed(self.stale + self.known) if self._same_page(old, self.page)), None)
+        seen = [*reversed(self.stale + self.known)]
+        same = next((old for old in seen if self._same_page(old, self.page)), None)
         if same:
             self.page = same
         else:
-            form = self._same_form(before, self.page) if before else {}
+            # The same record with other input, such as a form that was left without sending it.
+            form = next((old.targets for old in seen if self._same_page(old, self.page, inputs=False)
+                         and np.array_equal(old.address, self.page.address)), None)
+            if form is not None:
+                form = {n: t for n, t in form.items() if t.kind != "link"}
+            else:
+                form = self._same_form(before, self.page) if before else {}
             self.page.targets.update(form)
             self._number(self.page)
             for number, target in form.items():
@@ -599,9 +610,7 @@ class Desktop:
         """
         rows, width = min(len(old.picture), len(new.picture)), min(old.picture.shape[1], new.picture.shape[1])
         mask = screens.changes(old.picture[:rows, :width], new.picture[:rows, :width])
-        for t in old.targets.values():
-            if t.kind in ("field", "select"):  # The content and the frame of the active field.
-                mask[max(0, t.y - 4) : t.y + t.h + 4, max(0, t.x - 4) : t.x + t.w + 4] = False
+        _without_inputs(mask, old.targets.values())
         mask = screens.without_specks(screens.without_pointer(mask, [*old.pointers, *new.pointers]))
         changed = np.flatnonzero(mask.any(axis=1))
         end = int(changed[0]) if len(changed) else rows
@@ -613,13 +622,19 @@ class Desktop:
         self.known.clear()
 
     @staticmethod
-    def _same_page(old: Page, new: Page) -> bool:
+    def _same_page(old: Page, new: Page, inputs: bool = True) -> bool:
+        """Whether two pictures show the same page. inputs: the content of input fields counts, too."""
         if old.picture.shape != new.picture.shape or old.complete != new.complete:
             return False
         mask = screens.changes(old.picture, new.picture)
         mask = screens.without_pointer(mask, [*old.pointers, *new.pointers])
-        for t in (*old.links, *new.links):  # A visited link has another color.
-            mask[max(0, t.y - 3) : t.y + t.h + 3, max(0, t.x - 3) : t.x + t.w + 3] = False
+        for t in (*old.links, *new.links):
+            # The line under a link can end before its last letter, as below a bracket.
+            area = slice(max(0, t.y - 3), t.y + t.h + 3), slice(max(0, t.x - screens.LETTERS), t.x + t.w + screens.LETTERS)
+            if mask[area].any():
+                mask[area][:, screens.recolored(old.picture[area], new.picture[area])] = False
+        if not inputs:
+            _without_inputs(mask, (*old.targets.values(), *new.targets.values()))
         return not screens.without_specks(mask).any()
 
     def _unchanged(self, page: Page, offset: int) -> bool:
@@ -776,8 +791,12 @@ class Desktop:
         """
         await self._search(text)
         page = self.page
-        if page and screens.highlights(self.screen)[0] is None and len(page.picture) > 2 * (PAGE_BOTTOM - PAGE_TOP):
-            # The rest of a long list may load only when it is scrolled to.
+        if (
+            page and screens.highlights(self.screen)[0] is None
+            and len(page.picture) > 2 * (PAGE_BOTTOM - PAGE_TOP) and not (skip and page.walked)
+        ):
+            # The rest of a long list may load only when it is scrolled to. For links of a record, once is enough.
+            page.walked = True
             await self._close_search()
             await self._read_page()
             await self._search(text)
@@ -956,33 +975,40 @@ class Desktop:
         await self._send([["act", NO_MATCH], self._key_op("Escape"), ["shot", 0.1, 0.5]])
 
     async def _file_links(self, skip: Page | None) -> list[Target]:
-        """Links to PDF files on the current page, by their text. Links of the page skip do not count."""
+        """Links to PDF files and pictures on the current page, by their text. Links of the page skip do not count."""
         page = self.page
         known = {(t.x, t.y, t.w) for t in skip.links} | self.repeated if skip else self.repeated
         links = [t for t in page.links if (t.x, t.y, t.w) not in known]
         if not links or skip and self.without_files >= 2 and not skip.names_files:
             return []  # Each search takes seconds, so two records without a file are enough.
-        images = await self._send([
-            ["act", {"type": "key", "keys": ["ctrl", "f"]}], ["act", {"type": "type", "text": "pdf"}],
-            ["shot", 0.3, 0.8], ["act", NO_MATCH], self._key_op("Escape"), ["shot", 0.1, 0.5],
-        ])
-        current, others = screens.highlights(images[0])
-        offset = self._on_page()
-        if current is None or offset is None:
-            return []
-        places = [(x + w / 2 - page.left, y + h / 2 - page.top + offset) for x, y, w, h in (current, *others)]
+        searches = [
+            op for text in FILE_TEXTS for op in (
+                ["act", {"type": "key", "keys": ["ctrl", "f"]}], ["act", {"type": "type", "text": text}], ["shot", 0.3, 0.8],
+            )
+        ]
+        images = await self._send([*searches, ["act", NO_MATCH], self._key_op("Escape"), ["shot", 0.1, 0.5]])
+        places = []
+        for image in images[: len(FILE_TEXTS)]:
+            current, others = screens.highlights(image)
+            offset = self._on_page(self._without_search(image, [current, *others])) if current else None
+            if offset is not None:
+                places += [(x + w / 2 - page.left, y + h / 2 - page.top + offset) for x, y, w, h in (current, *others)]
         page.names_files = any(not any(t.contains(*place) for t in page.links) for place in places)
-        return [t for t in links if any(t.contains(*place) for place in places)][:MAX_FILES]
+        return [t for t in links if any(t.contains(*place) for place in places)]
 
-    async def _read_files(self, skip: Page | None = None) -> tuple[list[tuple[str, bytes]], int]:
-        """Open the PDF files that the current page links to. (pictures, number of files opened)"""
-        page, pictures, count = self.page, [], 0
+    async def _read_files(self, skip: Page | None = None) -> tuple[list[tuple[str, bytes]], str]:
+        """Open the PDF files and pictures that the current page links to.
+
+        Returns what they show and a note, which is empty if no file was opened.
+        """
+        page, pictures, count, done = self.page, [], 0, 0
         links = await self._file_links(skip)
         if skip:
             self.without_files = 0 if links else self.without_files + 1
-        for link in links:
+        for link in links[:MAX_FILES]:
             if self._left() < 25:
                 break
+            done += 1
             x, y = await self._show(page, link)
             page.clicked = [*page.clicked[-3:], link]
             await self._send([self._click_op(x, y), ["shot", 0.25, 3.0]])
@@ -995,10 +1021,14 @@ class Desktop:
                 self.repeated.add((link.x, link.y, link.w))
                 continue
             self.files.append(new[0][1])
+            self.in_call.add(new[0][1])
             count += 1
             name = f"this page links to ({count})"
             pictures += [(label.replace("this step opened", name), image) for label, image in new]
-        return pictures, count
+        note = f" {count} files (PDF or picture) that this page links to were opened for you and closed again." if count else ""
+        if count and done < len(links):
+            note += f" It links to {len(links) - done} more, which were not opened."
+        return pictures, note
 
     async def _short_link(self, page: Page) -> Target | None:
         """The link or button that holds only the searched text, such as a page number.
@@ -1204,12 +1234,11 @@ class Desktop:
         note = self._controls(self.page)
         if first:  # The rules are often one click away from the first page.
             try:
-                files, count = await self._read_files()
+                files, opened = await self._read_files()
             except StepError:
-                files, count = [], 0
-            if count:
-                note += f" {count} PDF files of this page were opened for you and closed again."
-                return Reply(note, [*pictures, *files], True)
+                files, opened = [], ""
+            if opened:
+                return Reply(note + opened, [*pictures, *files], True)
         return Reply(note, pictures)
 
     def _controls(self, page: Page) -> str:
@@ -1370,9 +1399,12 @@ class Desktop:
             except StepError as exc:
                 notes.append(f'"{text}": NOT opened. {exc}')
                 continue
-            notes.append(f'"{text}": {result.rstrip(".")}')
-            pictures += [(f"{title}, {text}: {label}", image) for label, image in new]
-            document = document or is_document
+            if is_document and new[0][1] in self.in_call:
+                notes.append(f'"{text}": this file is already among the pictures of this call')
+            else:
+                notes.append(f'"{text}": {result.rstrip(".")}')
+                pictures += [(f"{title}, {text}: {label}", image) for label, image in new]
+                document = document or is_document
             if self.page is not record and not await self._return_to(record):
                 break
         return "; ".join(notes), pictures, document
@@ -1382,6 +1414,7 @@ class Desktop:
         steps = self._checked(steps)
         notes, pictures = [], []
         document = False
+        self.in_call.clear()
         if self.screen is None:
             first = await self._look()
             pictures, document = first.pictures, first.document
@@ -1396,7 +1429,8 @@ class Desktop:
         started = monotonic()
         start, opened = self.page, self.opened
         self.missing.clear()
-        self.unseen = []
+        self.unseen, self.known_options = [], len(self.options)
+        undecided = {}  # Lists that this call has only opened to see their options.
         problem = []
         shown = None  # The page whose full pictures are the last ones.
         for index, step in enumerate(steps, 1):
@@ -1412,6 +1446,13 @@ class Desktop:
                 notes.append(
                     f"{index}. {name}: NOT DONE. An option was chosen by number, but its list was not shown before. "
                     f"Check in the pictures that it is the option you want, then go on from step {index}."
+                )
+                break
+            if undecided and self._may_press(step):
+                notes.append(
+                    f"{index}. {name}: NOT DONE. The step {', '.join(undecided.values())} only shows the options of the "
+                    "list, so nothing is chosen yet. Read their numbers in the picture, choose the right one, then go on "
+                    f"from step {index}."
                 )
                 break
             try:
@@ -1430,6 +1471,11 @@ class Desktop:
                     continue
                 break
             notes.append(f"{index}. {name}: {text}")
+            if step["action"] == "choose":
+                control = step.get("mark", step.get("label"))
+                undecided.pop(control, None)
+                if "option" not in step:
+                    undecided[control] = name
             pictures += [(f"{title}: {label}", image) for label, image in new]
             document = document or is_document
             shown = self.page if new and not is_document else None
@@ -1438,12 +1484,12 @@ class Desktop:
                 start = self.origin or start
                 if self.page is not start and not is_document and not self.dialog:
                     try:
-                        files, count = await self._read_files(start)
+                        files, found = await self._read_files(start)
                     except StepError as exc:
-                        files, count = [], 0
-                        notes.append(f"A PDF file of this page was not opened: {exc}")
-                    if count:
-                        notes[-1] += f" {count} PDF files of this page were opened and closed again."
+                        files, found = [], ""
+                        notes.append(f"A file that this page links to was not opened: {exc}")
+                    if found:
+                        notes[-1] += found
                         pictures += [(f"{title}: {label}", image) for label, image in files]
                         document, shown = True, None
                     if links and self.page is not start:
@@ -1469,6 +1515,13 @@ class Desktop:
             )
         notes.append(self._controls(self.page))
         return Reply("\n".join(notes), pictures, document)
+
+    def _may_press(self, step: dict) -> bool:
+        """Whether a step can press a button. A text can belong to a button, too."""
+        if step["action"] == "key":
+            return step["key"] in ("Enter", "Space", "Ctrl+S")
+        _, target = self.numbers.get(step.get("mark"), (None, None))
+        return step["action"] == "click" and (target is None or target.kind == "button")
 
     def _remember(self, step: dict, name: str, result: str) -> None:
         """Keep a log of what was entered and pressed for which record."""
@@ -1815,7 +1868,8 @@ class Desktop:
             moved = self._moved_option(option, texts)
             if not moved:
                 self.choices[option] = texts[option - 1]
-                if not any(self._alike(known, texts[option - 1]) > 0.75 for known in self.options):
+                seen = self.options[: self.known_options]
+                if not any(self._alike(known, texts[option - 1]) > 0.75 for known in seen):
                     self.unseen = self._options_view(rows, self.screen)
                 await self._send([self._click_op(*rows[option - 1].center), ["shot", 0.25, 2.0]])
                 return None
@@ -1847,8 +1901,10 @@ class Desktop:
 
     @staticmethod
     def _alike(known: np.ndarray, text: np.ndarray) -> float:
+        """How alike two options look, from 0 to 1. A row can start a pixel or two higher than the last time."""
         h, w = min(known.shape[0], text.shape[0]), min(known.shape[1], text.shape[1])
-        return screens.similar(known[:h, :w], text[:h, :w])
+        middle = known[2 : h - 2, 2 : w - 2]
+        return max(screens.similar(middle, text[y : y + h - 4, x : x + w - 4]) for y in range(5) for x in range(5))
 
     def _moved_option(self, option: int, texts: list[np.ndarray]) -> int:
         """The number that the text of an earlier choice has now, 0 if it kept its number or is not here."""
@@ -1906,6 +1962,13 @@ class Desktop:
             await self._send([["sleep", 0.5], shot])
             return await self._tk_result(before, last)
         return text, pictures, document
+
+
+def _without_inputs(mask: np.ndarray, controls) -> None:
+    """Ignore the content of input fields and the frame of the active one."""
+    for t in controls:
+        if t.kind in ("field", "select"):
+            mask[max(0, t.y - 4) : t.y + t.h + 4, max(0, t.x - 4) : t.x + t.w + 4] = False
 
 
 def _ranges(numbers: list[int]) -> str:
