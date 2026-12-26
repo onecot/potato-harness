@@ -111,6 +111,7 @@ def _extract_top_keys(block: str) -> list[str]:
                 and text[k] == ":"
                 and token
                 and not any(marker in token for marker in ("...", "<", ">", "*", " "))
+                and not shape.is_pattern_key(token)
             ):
                 keys.append(token)
             i = j + 1

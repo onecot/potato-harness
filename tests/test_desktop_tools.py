@@ -112,8 +112,12 @@ class ListTextTest(IsolatedAsyncioTestCase):
         done = [rows[0] + " OK", *rows[1:]]  # One record was decided, another one is selected.
         self.assertNotIn("another model", str(await self.show(desktop, window(done, selected=1), reader)))
         self.assertEqual(reader.read_pictures.await_count, 1)
-        await self.show(desktop, window([f"Request {i} 3 days" for i in range(5)]), reader)
+        # Partial scroll with >=3 unseen rows (even <50% of 8 visible rows) triggers OCR.
+        partial = [*rows[3:], "Toan 1 2026-12-01 D", "Toan 2 2026-12-02 TR", "Toan 3 2026-12-03 N"]
+        self.assertIn("another model", str(await self.show(desktop, window(partial), reader)))
         self.assertEqual(reader.read_pictures.await_count, 2)
+        await self.show(desktop, window([f"Request {i} 3 days" for i in range(5)]), reader)
+        self.assertEqual(reader.read_pictures.await_count, 3)
 
     async def test_short_lists_and_unreadable_ones_add_nothing(self):
         reader = AsyncMock()

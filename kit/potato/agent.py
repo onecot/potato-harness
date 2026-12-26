@@ -267,10 +267,13 @@ Order of work
    Signature: find the box of the role that the rules name and look for ink in exactly that box. A printed
    name or title is not a signature, and an empty box of another role does not matter. Stamp: look for
    its color, shape and text where the rules require it.
-4. Carry out the decision with the code from the rules. Before the final confirmation compare record ID,
-   action, code and text with your notes. Then check the new state of that record on the screen.
-   Never repeat a change before you have checked that the first try was not saved.
-5. Finish when every record in scope is done, checked and reported. Never guess missing data."""
+4. Carry out the decision with the code from the rules. Save verified records in small batches as soon
+   as their rules and facts are confirmed (do not wait until the final minutes with nothing saved).
+   Before the final confirmation compare record ID, action, code and text with your notes. Then check
+   the new state of that record on the screen. Never repeat a change before you have checked that the
+   first try was not saved.
+5. Finish when every record in scope is done, verified on screen, and reported. Report only results
+   actually saved on screen. Never guess missing data."""
 
 BROWSER_PROMPT = """
 
@@ -292,6 +295,9 @@ much as is certain in one call.
 - Click a link, button, tab or menu item by its exact visible text (label), a field by its pink number
   (mark) or by the text beside it. Pink numbers belong to the page they were shown on. They are valid
   whenever that page is open again.
+- Browser tabs: if Chromium has several open tabs, the harness shows the tab bar and tab count. Switch
+  between browser tabs with action tab (tab = 1..N from left to right) or key Ctrl+1..Ctrl+8 / Ctrl+Tab.
+  Do not search for another browser tab's title inside the current page.
 - A PDF or picture that a step opens is returned whole and is closed again. Continue on the page before it.
 - The link of a record is also found when another record is open: the browser then goes back to the list
   first. So one call can read several records with their attachments: click the record, click its
@@ -314,7 +320,8 @@ much as is certain in one call.
 - When all decisions are clear, one act call can do several records: click the row, choose the code, press
   the button, click the next row.
 - Do not use xdotool or your own screenshots: the tools do this, and they return a document whole,
-  with the parts that are hidden in the window.
+  with the parts that are hidden in the window. Check the stitched panel picture ("The whole document
+  of this panel, hidden parts included") before trying to scroll or crop a panel yourself.
 - A document can have several pages: go through all of them with its page buttons, up to the last page of
   the page indicator, even when the wanted value was already found.
 - fill replaces the old content. Compare every value in the picture before you press the save button,
@@ -1124,12 +1131,14 @@ class Potato(BaseAgent):
                     ]
                 for turn in range(max_turns):
                     turns_left = max_turns - turn
+                    seconds_left = None
                     if extended:
                         elapsed = TIME_BUDGET - (deadline - monotonic())
                         if elapsed > TIME_BUDGET - STOP_MARGIN:
                             trajectory.extra = {"stop_reason": "time_limit"}
                             return
                         turns_left = turns_within_time(turns_left, turn, elapsed, overhead)
+                        seconds_left = max(0, int(TIME_BUDGET - STOP_MARGIN - elapsed))
                     call = feedback = None  # The call of this turn and its result, once they are there.
                     try:
                         news = ""
@@ -1155,6 +1164,7 @@ class Potato(BaseAgent):
                             structural_issues=checkpoint_issues if pending_checkpoint else None,
                             post_write_check=pending_post_write_check,
                             news=news,
+                            seconds_left=seconds_left,
                         )
                         ask = partial(
                             ask_model,

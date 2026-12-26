@@ -166,19 +166,38 @@ def _text_cells(picture: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return numbers, letters
 
 
-def moved_text(before: np.ndarray, after: np.ndarray, inputs: list[Box]) -> tuple[int, np.ndarray]:
+def moved_text(
+    before: np.ndarray,
+    after: np.ndarray,
+    inputs: list[Box],
+    pointers: list[tuple[int, int]] = (),
+) -> tuple[int, np.ndarray]:
     """How far text moved down (up if negative) because rows came or went above it, and where it was.
 
-    Such text has left its place and stands where something else was before. The content of inputs
-    does not count: a new value can hold the same lines at another height. The second result has one
-    column for every 64 pixels.
+    Such text has left its place and stands where something else was before. The content of inputs,
+    mouse pointer positions, and pure background/color recoloring (such as CSS tr:hover) do not count.
+    The second result has one column for every 64 pixels.
     """
     (old, letters), (new, _) = _text_cells(before), _text_cells(after)
-    changed = old != new
+    height, count = len(before), before.shape[1] // TILE
+    gray_b = cv2.cvtColor(before[:, : count * TILE], cv2.COLOR_BGR2GRAY).astype(np.int16).reshape(height, count, TILE)
+    gray_a = cv2.cvtColor(after[:, : count * TILE], cv2.COLOR_BGR2GRAY).astype(np.int16).reshape(height, count, TILE)
+    contrast_b = np.abs(gray_b - np.median(gray_b, axis=2, keepdims=True))
+    contrast_a = np.abs(gray_a - np.median(gray_a, axis=2, keepdims=True))
+    shape_changed = np.count_nonzero(np.abs(contrast_b - contrast_a) > 40, axis=2) >= 3
+    changed = (old != new) & shape_changed
     gone = changed & letters
+    pointer_tiles = np.zeros_like(gone)
     for x, y, w, h in inputs:
         gone[max(0, y) : y + h, max(0, x) // TILE : (x + w - 1) // TILE + 1] = False
-    best, count, place = 0, 19, np.zeros_like(gone)
+    for px, py in pointers:
+        if px + 22 <= 0 or py + 28 <= 0:
+            continue
+        rows_slice = slice(max(0, py - 14), max(0, py + 28))
+        cols_slice = slice(max(0, px - 10) // TILE, max(0, px + 22) // TILE + 1)
+        gone[rows_slice, cols_slice] = False
+        pointer_tiles[rows_slice, cols_slice] = True
+    best, count_best, place = 0, 19, np.zeros_like(gone)
     rows = np.flatnonzero(gone.any(axis=1))
     if not len(rows):
         return best, place
@@ -188,10 +207,10 @@ def moved_text(before: np.ndarray, after: np.ndarray, inputs: list[Box]) -> tupl
         fits = (there >= 0) & (there < len(new))
         if not step or not fits.any():
             continue
-        same = gone[fits] & changed[there[fits]] & (old[fits] == new[there[fits]])
+        same = gone[fits] & changed[there[fits]] & ~pointer_tiles[there[fits]] & (old[fits] == new[there[fits]])
         found = np.count_nonzero(same)
-        if found > count:
-            best, count = step, found
+        if found > count_best:
+            best, count_best = step, found
             place[:] = False
             place[rows[fits]] = same
     return best, place
@@ -479,18 +498,70 @@ def highlights(screen: np.ndarray) -> tuple[Box | None, list[Box]]:
     def boxes(low, high) -> list[Box]:
         mask = cv2.inRange(page, low, high)
         mask[:, max(0, page.shape[1] - 16) :] = 0  # Ticks beside the scrollbar.
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 9), np.uint8))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
         count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
         return [
             (x, y + PAGE_TOP, w, h)
             for x, y, w, h, area in stats[1:count].tolist()
-            if area > 60 and h >= 8
+            if area >= 24 and w >= 4 and h >= 8
         ]
 
     current = boxes((40, 140, 245), (60, 160, 255))
     others = boxes((0, 245, 245), (12, 255, 255))
     # A match may be split over two lines. The larger part is the better place to click.
     return max(current, key=lambda box: box[2] * box[3], default=None), others
+
+
+def browser_tabs(screen: np.ndarray) -> tuple[int, int, int] | None:
+    """Count open Chromium tabs, 1-based active tab index, and the '+' button x center.
+
+    Returns None if no new-tab '+' cross is visible in the top tab strip.
+    """
+    if screen.shape[0] < 42 or screen.shape[1] < 400:
+        return None
+    strip = screen[0:42, :]
+    gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    bg = int(np.median(gray[10:32, min(600, screen.shape[1] - 100) : min(1150, screen.shape[1] - 10)]))
+    dark = (bg - gray) > 35
+    # Locate the rightmost symmetric '+' cross in the tab strip (works on Chromium and FakeBrowser).
+    right_limit = min(1190, screen.shape[1] - 90)
+    n, _, stats, _ = cv2.connectedComponentsWithStats(dark[8:34, 150:right_limit].astype(np.uint8), connectivity=8)
+    plus_x = None
+    for i in range(1, n):
+        x, y, w, h, area = stats[i].tolist()
+        if not (8 <= w <= 16 and 8 <= h <= 16 and abs(w - h) <= 2):
+            continue
+        if not (0.20 * w * h <= area <= 0.65 * w * h):
+            continue
+        patch = dark[8 + y : 8 + y + h, 150 + x : 150 + x + w]
+        cy, cx = h // 2, w // 2
+        if not (patch[cy, :].all() and patch[:, cx].all()):
+            continue
+        # Corners of a '+' are empty; corners of an 'x' or square are filled.
+        if patch[0, 0] or patch[0, -1] or patch[-1, 0] or patch[-1, -1]:
+            continue
+        center_x = 150 + x + w // 2
+        if plus_x is None or center_x > plus_x:
+            plus_x = center_x
+    if plus_x is None:
+        return None
+    # Active tab has a solid bright-white body extending into the lower half of the tab strip.
+    white_col = (strip[16:38, 36 : min(plus_x, right_limit), :].min(axis=2) >= 245).mean(axis=0) > 0.7
+    runs = [r for r in _runs(white_col) if r[1] - r[0] >= 36]
+    active_run = max(runs, key=lambda r: r[1] - r[0]) if runs else None
+    if plus_x < 1050:
+        count = 1 + max(0, round((plus_x - 292) / 238))
+    elif active_run is not None:
+        tab_w = max(40, (active_run[1] - active_run[0]) + 6)
+        count = max(1, round((plus_x - 52) / tab_w))
+    else:
+        count = 1 + max(0, round((plus_x - 292) / 238))
+    active = 1
+    if active_run is not None and count > 1:
+        active_center = 36 + (active_run[0] + active_run[1]) / 2
+        tab_w = max(1.0, (plus_x - 52) / count)
+        active = max(1, min(count, int((active_center - 40) // tab_w) + 1))
+    return count, active, plus_x
 
 
 def searches(screen: np.ndarray) -> bool:

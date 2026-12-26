@@ -149,6 +149,27 @@ class BrowserTargetTest(TestCase):
         self.assertEqual([r.h for r in rows], [24] * 4)
         self.assertEqual(targets.options(before, control, "http"), [])
 
+    def test_wide_link_beats_internal_strokes_and_keeps_standalone_digit_link(self):
+        image = np.full((160, 420, 3), 255, np.uint8)
+        blue = (180, 90, 20)
+        # Wide underlined link containing underscores and digits (like "thong_bao_412.pdf").
+        cv2.putText(image, "thong_bao_412.pdf", (40, 56), cv2.FONT_HERSHEY_SIMPLEX, 0.5, blue, 1, cv2.LINE_AA)
+        image[59, 40:196] = blue
+        # Simulate an extra 5px internal horizontal stroke (like the bar of '4') and underscore pixels.
+        image[55, 132:137] = blue
+        image[60, 86:91] = blue
+        image[60, 117:122] = blue
+        # Standalone narrow 1-digit underlined link ("1", 6px wide).
+        cv2.putText(image, "1", (42, 116), cv2.FONT_HERSHEY_SIMPLEX, 0.4, blue, 1, cv2.LINE_AA)
+        image[119, 43:49] = blue
+        links = [t for t in targets.find(image, "http") if t.kind == "link"]
+        self.assertEqual(len(links), 2, links)
+        wide = next(t for t in links if t.y < 80)
+        narrow = next(t for t in links if t.y > 80)
+        self.assertGreaterEqual(wide.w, 120)
+        self.assertTrue(wide.contains(180, 52))
+        self.assertEqual(narrow.w, 6)
+
 
 class WordsTest(TestCase):
     def test_buttons_that_differ_in_one_letter(self):

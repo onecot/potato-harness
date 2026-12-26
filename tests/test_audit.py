@@ -106,6 +106,29 @@ class CaseTest(TestCase):
             parse_findings('{"problems": [{"item": "q4", "verdict": "Unsure", "mine": null}]}'),
             [{"item": "q4", "verdict": "Unsure", "mine": "None"}],
         )
+        for empty in (None, "", "   "):
+            with self.assertRaises(ValueError):
+                parse_findings(empty)
+        # Handles prose before JSON and stray regex backslash escapes inside JSON strings.
+        tricky = (
+            'Review result:\n{\n "problems": [\n  {\n'
+            '   "item": "YC-503",\n   "verdict": "wrong",\n'
+            '   "reason": "Regex `foo:\\s+([^\\n]+)` failed",\n'
+            '   "mine": "105 Tran Phu"\n  }\n ]\n}'
+        )
+        parsed = parse_findings(tricky)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["item"], "YC-503")
+        # Already-escaped backslashes (\\d+) alongside stray escapes (\s+, \user) must not break.
+        mixed = (
+            '{"problems": [{"item": "R-1", "verdict": "wrong", '
+            '"reason": "match \\\\d+ and \\s+ in \\user"}]}'
+        )
+        parsed_mixed = parse_findings(mixed)
+        self.assertEqual(len(parsed_mixed), 1)
+        self.assertIn(r"\d+", parsed_mixed[0]["reason"])
+        self.assertIn(r"\s+", parsed_mixed[0]["reason"])
+        self.assertIn(r"\user", parsed_mixed[0]["reason"])
 
 
 class AuditorTest(IsolatedAsyncioTestCase):
@@ -168,6 +191,7 @@ class AuditorTest(IsolatedAsyncioTestCase):
         self.assertNotIn("extra_body", second)
         self.assertEqual((len(second["messages"]), second["timeout"]), (3, 40))
         self.assertIn("Order 7 is missing.", second["messages"][-1]["content"])
+        self.assertEqual(auditor.take_records()[0]["error"], "ValueError")
 
     async def test_time_limits(self):
         for left, models in ((189, [FALLBACK_MODEL]), (190, [AUDIT_MODEL]), (99, [])):

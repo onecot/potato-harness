@@ -185,10 +185,55 @@ def build_case(
     return "\n\n".join(f"# {name}\n{body or '(none)'}" for name, body in sections)
 
 
-def parse_findings(content: str) -> list[dict]:
+_JSON_ESCAPE = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})|\\')
+
+
+def _escape_stray_backslashes(text: str) -> str:
+    """Double stray backslashes (e.g. \\s, \\d) without corrupting already-escaped pairs (e.g. \\\\d)."""
+    return _JSON_ESCAPE.sub(lambda m: m.group(0) if len(m.group(0)) > 1 else r"\\", text)
+
+
+def _decode_json_object(text: str):
+    """Parse JSON from a model reply, tolerating leading prose or stray invalid regex escapes."""
+    decoder = json.JSONDecoder()
+    candidates = [text]
+    for match in re.finditer(r"```(?:json)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE):
+        candidates.append(match.group(1).strip())
+    for cand in candidates:
+        if not cand:
+            continue
+        try:
+            obj, _ = decoder.raw_decode(cand)
+            return obj
+        except ValueError:
+            pass
+        # Fix unescaped backslashes (e.g. \s, \d, \w inside regex quotes) and retry.
+        fixed = _escape_stray_backslashes(cand)
+        if fixed != cand:
+            try:
+                obj, _ = decoder.raw_decode(fixed)
+                return obj
+            except ValueError:
+                pass
+        # Scan for the first JSON object or array after leading prose.
+        for start in (m.start() for m in re.finditer(r"[\{\[]", cand)):
+            snippet = cand[start:]
+            for variant in (snippet, _escape_stray_backslashes(snippet)):
+                try:
+                    obj, _ = decoder.raw_decode(variant)
+                    if isinstance(obj, (dict, list)):
+                        return obj
+                except ValueError:
+                    continue
+    raise ValueError("No valid JSON object or array")
+
+
+def parse_findings(content: str | None) -> list[dict]:
     """Items judged wrong or unsure. Raises on an unusable answer."""
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Empty content")
     text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", content.strip())
-    result, _ = json.JSONDecoder().raw_decode(text)  # Now and then stray brackets follow.
+    result = _decode_json_object(text)
     items = result
     if isinstance(result, dict):
         items = result["problems"] if "problems" in result else result["items"]
@@ -266,7 +311,15 @@ class Auditor:
                     hedge=False,  # A long review is normal and costs many tokens.
                     **options,
                 )
-                findings = parse_findings(response.choices[0].message.content)
+                choice = response.choices[0] if response.choices else None
+                content = choice.message.content if choice and choice.message else None
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError(
+                        "Truncated empty content"
+                        if choice and choice.finish_reason == "length"
+                        else "Empty content"
+                    )
+                findings = parse_findings(content)
             except Exception as exc:  # noqa: BLE001 - the review is optional
                 error = type(exc).__name__
             if response is not None:

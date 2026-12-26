@@ -37,12 +37,12 @@ CALL_TIMEOUT = 120
 PROGRAM_TIMEOUT = 45
 PDF_BAR = 56  # Height of the PDF viewer's toolbar.
 REST = (1244, 600)  # The mouse pointer rarely hides text here.
-ACTIONS = ("click", "double_click", "right_click", "fill", "choose", "key", "scroll", "drag", "back", "look")
-FIELDS = ("action", "mark", "label", "value", "option", "key", "direction", "amount", "to")
+ACTIONS = ("click", "double_click", "right_click", "fill", "choose", "key", "scroll", "drag", "back", "tab", "look")
+FIELDS = ("action", "mark", "label", "value", "option", "key", "direction", "amount", "to", "tab")
 INPUTS = ("field", "date", "select")  # Kinds of controls whose content changes.
 EVERY = "true: also number every other text and sign, for a place that has no number."
 # What a step without an action means, by the first of these fields that it has.
-IMPLIED = {"to": "drag", "value": "fill", "option": "choose", "key": "key", "direction": "scroll", "label": "click", "mark": "click"}
+IMPLIED = {"to": "drag", "value": "fill", "option": "choose", "key": "key", "direction": "scroll", "tab": "tab", "label": "click", "mark": "click"}
 NO_MATCH = {"type": "type", "text": "\u00a4\u00a4"}  # Clears the matches of the browser's search.
 ARROWS = "\u2190\u2192\u2039\u203a\u00ab\u00bb\u27f5\u25c0\u25c2<> "
 RECORD_ID = re.compile(r"(?=\D*\d)[A-Z][\w./-]*")
@@ -82,7 +82,26 @@ KEYS = {
     "Delete": ("Delete", ["Delete"]),
     "Ctrl+A": ("ctrl+a", ["ctrl", "a"]),
     "Ctrl+S": ("ctrl+s", ["ctrl", "s"]),
+    "Ctrl+Tab": ("ctrl+Tab", ["ctrl", "Tab"]),
+    "Ctrl+Shift+Tab": ("ctrl+shift+Tab", ["ctrl", "shift", "Tab"]),
+    **{f"Ctrl+{n}": (f"ctrl+{n}", ["ctrl", str(n)]) for n in range(1, 9)},
 }
+
+# Common X11/browser key aliases normalized to KEYS before validation.
+KEY_ALIASES = {
+    **{name.lower(): name for name in KEYS},
+    "return": "Enter",
+    "esc": "Escape",
+    "prior": "PageUp",
+    "page_up": "PageUp",
+    "pgup": "PageUp",
+    "next": "PageDown",
+    "page_down": "PageDown",
+    "pgdn": "PageDown",
+    "del": "Delete",
+    "bs": "Backspace",
+}
+TAB_KEYS = {"Ctrl+Tab", "Ctrl+Shift+Tab", *(f"Ctrl+{n}" for n in range(1, 9))}
 
 # X11 types these capital letters as small ones, unless they are sent as a key together with Shift.
 CAPITALS = {
@@ -117,7 +136,8 @@ ACT_HTTP = (
     "again. Steps: click a link, button, checkbox, tab or menu by its exact visible text (label) or by its "
     "pink number (mark); fill an input field, by mark or by the label beside it, with value; "
     "choose from a drop-down list (mark, option = number of the option; leave option out to see "
-    "the numbered options); key; scroll; drag to the place in to; back = previous page."
+    "the numbered options); key; scroll; drag to the place in to; back = previous page; "
+    "tab = switch browser tab (tab = 1-8 from left to right, or omit for next tab)."
 )
 ACT_X11 = (
     f"Do 1-{MAX_STEPS} steps in the program, in order, then see the result. Steps: click a button, tab or "
@@ -214,6 +234,9 @@ class Desktop:
         self.pointers: list[tuple[int, int]] = []
         self.plus: np.ndarray | None = None  # The "new tab" sign, which tells the number of tabs.
         self.tabs = 1
+        self.base_tabs = 1
+        self.active_tab = 1
+        self.plus_x = 292
         self.sent: list[tuple[np.ndarray, Target]] = []  # Buttons that led to another page.
         self.ways: dict[str, tuple[Target, np.ndarray]] = {}  # Record ID -> the link to a list that has it.
         self.missing: set[str] = set()  # Texts that this call did not find on the pages before.
@@ -246,7 +269,10 @@ class Desktop:
         step = {
             "action": {
                 "type": "string",
-                "enum": [action for action in ACTIONS if action != "look" and (browser or action != "back")],
+                "enum": [
+                    action for action in ACTIONS
+                    if action != "look" and (browser or action not in ("back", "tab"))
+                ],
             },
             "mark": {"type": "integer", "description": "Pink number of the control in the latest pictures."},
             "label": {
@@ -257,11 +283,13 @@ class Desktop:
             "option": {"type": "integer", "description": "choose: number of the option in its list."},
             "key": {"type": "string", "enum": list(KEYS)},
             "direction": {"type": "string", "enum": ["up", "down"]},
-            "amount": {"type": "integer", "description": "scroll: wheel notches, 1-10. key: how many times."},
+            "amount": {"type": "integer", "description": "scroll: wheel notches, 1-20. key: how many times."},
             "to": {"type": "string", "description": f"drag: pink number{' or text' if browser else ''} of the place to drop it."},
+            "tab": {"type": "integer", "description": "tab: 1-based browser tab number (1-8, left to right). Omit for next tab."},
         }
         if not browser:
             del step["label"]
+            del step["tab"]
         steps = {
             "type": "array",
             "items": {"type": "object", "properties": step, "required": ["action"]},
@@ -451,6 +479,15 @@ class Desktop:
         return PAGE_TOP + (PDF_BAR if screens.is_document(self.screen) == "pdf" else 0)
 
     def _count_tabs(self) -> int:
+        info = screens.browser_tabs(self.screen)
+        if info is not None:
+            count, active, plus_x = info
+            self.active_tab, self.plus_x = active, plus_x
+            if self.plus is None:
+                self.base_tabs = count
+                left = max(0, plus_x - 12)
+                self.plus = self.screen[6:34, left : left + 25].copy()
+            return count
         strip = self.screen[6:34]
         if self.plus is None:
             self.plus = strip[:, 280:305].copy()
@@ -459,6 +496,18 @@ class Desktop:
         distance = np.abs(wide - self.plus.transpose(0, 2, 1)[:, None, :, :]).mean(axis=(0, 2, 3))
         best = int(distance[200:].argmin()) + 200
         return self.tabs if distance[best] > 6 else 1 + max(0, round((best - 280) / 238))
+
+    def _tab_picture(self) -> list[tuple[str, bytes]]:
+        """Cropped browser tab strip when multiple tabs are open."""
+        if self.kind != "http" or self.screen is None or self.tabs <= 1:
+            return []
+        end = min(self.screen.shape[1], max(340, self.plus_x + 24))
+        strip = self.screen[0:42, 34:end]
+        label = (
+            f"Browser tabs ({self.tabs} open, tab {self.active_tab} active; "
+            f"numbered 1-{self.tabs} left to right)"
+        )
+        return [(label, screens.encode(strip))]
 
     async def _read_page(self) -> Page:
         """Scroll through the current page and join its screens."""
@@ -529,7 +578,10 @@ class Desktop:
         visible = {n: t for n, t in page.targets.items() if offset <= t.y and t.y + t.h <= offset + height}
         inputs = [(t.x, t.y - offset, t.w, t.h) for t in visible.values() if t.kind in INPUTS]
         after = page.view(self.screen, height)[: len(before)]
-        step, text = screens.moved_text(before, after, inputs)
+        pointers = [
+            (x - page.left, y - page.top) for x, y in self._pointer_places()
+        ] + [(x, y - offset) for x, y in page.pointers]
+        step, text = screens.moved_text(before, after, inputs, pointers)
         if step and len(page.picture) > height or page.fits and self._scrolls():
             return False
         page.paste(self.screen, height, offset)
@@ -539,16 +591,27 @@ class Desktop:
         def stays(t: Target, step: int = 0) -> bool:
             """Whether this control was here and is now so many rows further down."""
             top, across = t.y - offset, slice(t.x, t.x + t.w)
-            old = before[top : top + t.h, across].copy()
-            new = after[max(0, top + step) : top + step + t.h, across].copy()
+            old_raw = before[top : top + t.h, across]
+            new_raw = after[max(0, top + step) : top + step + t.h, across]
+            if t.kind in INPUTS:
+                if old_raw.shape != new_raw.shape or min(old_raw.shape[:2]) < 8:
+                    return False
+                same = ~screens.differs(old_raw, new_raw)
+                for x, y in self.pointers:
+                    px, py = x - page.left - t.x, y - page.top - top
+                    for row in {py, py - step}:
+                        same[max(0, row - 12) : max(0, row + 26), max(0, px - 9) : max(0, px + 20)] = True
+                edge = np.concatenate(
+                    [same[:2].ravel(), same[-2:].ravel(), same[2:-2, :2].ravel(), same[2:-2, -2:].ravel()]
+                )
+                return bool(edge.mean() >= 0.9)
+            old, new = old_raw.copy(), new_raw.copy()
             for x, y in self.pointers:  # The arrow hides a part of a button that was just clicked.
                 x, y = x - page.left - t.x, y - page.top - top
                 for row in {y, y - step}:
                     hidden = slice(max(0, row - 12), max(0, row + 26)), slice(max(0, x - 9), max(0, x + 20))
                     for crop in filter(np.size, (old, new)):
                         crop[hidden] = np.median(crop, axis=(0, 1))
-            if t.kind in INPUTS:
-                return screens.same_frame(old, new, 0, 0, t.w, t.h)
             return screens.similar(old, new) >= 0.5 or t.kind == "button" and screens.same_text(old, new)
 
         pushed = {}
@@ -762,6 +825,17 @@ class Desktop:
             return await self._browser_result()
         return "entered in the message. key Enter = OK.", self._message()[1] if last else [], False
 
+    async def _handle_document(self, opened: bool) -> tuple[str, list[tuple[str, bytes]], bool]:
+        """Read a PDF/image viewer screen and close it back to the application."""
+        pictures = await self._read_document()
+        await self._leave_document(opened)
+        if screens.is_document(self.screen):
+            raise StepError("The document could not be closed. Call look.")
+        if self._on_page() is None:
+            pictures += await self._new_page()
+            return "opened a document, now closed. The application page has changed.", pictures, True
+        return "opened a document, now closed. The page before it is on the screen again.", pictures, True
+
     async def _browser_result(self, follow: bool = False) -> tuple[str, list[tuple[str, bytes]], bool]:
         """Compare the screen with the current page. (text, pictures, whether they show a document)
 
@@ -774,15 +848,24 @@ class Desktop:
         tabs = self._count_tabs()
         opened = tabs > self.tabs
         self.tabs = tabs
+        # A newly opened tab or navigating page may briefly be blank before the PDF viewer or page paints.
+        def unready(screen: np.ndarray) -> bool:
+            if screens.is_document(screen):
+                return False
+            area = screen[PAGE_TOP:PAGE_BOTTOM]
+            if opened and not screens.busy(area):
+                return True
+            return (opened or self._on_page(screen) is None) and screens.ink(area).mean() < 0.0005
+
+        for _ in range(6):
+            if not unready(self.screen):
+                break
+            await self._send([["sleep", 0.35], ["shot", 0.1, 1.0]])
+            tabs = self._count_tabs()
+            opened = opened or tabs > self.tabs
+            self.tabs = tabs
         if screens.is_document(self.screen):
-            pictures = await self._read_document()
-            await self._leave_document(opened)
-            if screens.is_document(self.screen):
-                raise StepError("The document could not be closed. Call look.")
-            if self._on_page() is None:
-                pictures += await self._new_page()
-                return "opened a document, now closed. The application page has changed.", pictures, True
-            return "opened a document, now closed. The page before it is on the screen again.", pictures, True
+            return await self._handle_document(opened)
         offset = self._on_page()
         if offset is None and answered and self.page and self.page.fits and not self._scrolls() and np.array_equal(
             self.screen[ADDRESS], self.page.address
@@ -796,6 +879,11 @@ class Desktop:
                 return CHANGED, [], False
         before = self.page
         pictures = await self._new_page()
+        if screens.is_document(self.screen):
+            # The document viewer appeared while _new_page was scrolling; never cache it as a normal page.
+            self.known = [p for p in self.known if p is not self.page]
+            self.page = before
+            return await self._handle_document(opened)
         if follow and self.page is before:
             return UNCHANGED, [], False
         if not pictures:
@@ -877,11 +965,18 @@ class Desktop:
             found = [(score, match) for score, match in found if not self._on_both(page, skip, match)]
         if not found:
             await self._close_search()
+            tab_hint = (
+                f" Browser has {self.tabs} open tabs (tab {self.active_tab} active). "
+                f"If this is in another tab, switch with action tab (tab = 1..{min(8, self.tabs)}) "
+                f"or key Ctrl+1..Ctrl+{min(8, self.tabs)} / Ctrl+Tab."
+                if self.tabs > 1
+                else ""
+            )
             raise NotFound(
                 f'No text "{text}" on this page. Read it again, letter by letter and digit by digit: some may be '
                 "wrong or swapped. Or use a pink number: the links have numbers now, too. For a sign without text, "
-                "use look with all = true.",
-                self._with_links(),
+                f"use look with all = true.{tab_hint}",
+                [*self._with_links(), *self._tab_picture()],
             )
         if label:
             return page, [match for _, match in sorted(found, key=lambda f: -(f[0] % 2))]
@@ -889,6 +984,10 @@ class Desktop:
         choices = [match for score, match in found if score == best]
         if best == 2 and self._same_link(page, choices):
             return page, choices[:1]
+        if best == 2 and len(choices) > 1:
+            exact_plain = [match for score, match in found if score == 1]
+            if len(exact_plain) == 1:
+                return page, exact_plain
         if best in (0, 2) and len(choices) > 1:
             await self._close_search()
             raise StepError(
@@ -961,7 +1060,12 @@ class Desktop:
         rows, width = min(len(t) for t in texts), min(t.shape[1] for t in texts)
         if any(len(t) > rows + 2 or t.shape[1] > width + 2 for t in texts):
             return False
-        return all(screens.similar(texts[0][:rows, :width], t[:rows, :width]) >= 0.8 for t in texts[1:])
+        first = texts[0][:rows, :width]
+        return all(
+            screens.similar(first, t[:rows, :width]) >= 0.8
+            and (width < 12 or screens.same_words(first, t[:rows, :width]))
+            for t in texts[1:]
+        )
 
     def _right_button(self, page: Page, button: Target) -> Target:
         """The button of the form that was filled in, if several buttons have the same text."""
@@ -1130,17 +1234,21 @@ class Desktop:
         """
         height = PAGE_BOTTOM - page.top
         small = [t for t in (*page.links, *page.targets.values()) if t.kind in ("link", "button") and t.w <= 48]
-        for offset, turn in ((max(0, len(page.picture) - height), 1), (0, -1)):
+        ends = ((0, -1),) if len(page.picture) <= height else ((max(0, len(page.picture) - height), 1), (0, -1))
+        for offset, turn in ends:
             near = [t for t in small if offset <= t.y and t.y + t.h <= offset + height]
             if not near or not page.complete:
                 continue
             notches = turn * (len(page.picture) // NOTCH + 1)
             await self._send([*self._wheel_ops(notches, *REST), ["shot", 0.1, 0.8]])
             current, others = screens.highlights(self.screen)
-            for x, y, w, h in filter(None, (current, *others)):
+            for box in filter(None, (current, *others)):
+                x, y, w, h = box
+                if not screens.stands_alone(self.screen, box):
+                    continue
                 for target in near:
                     across, down = target.center
-                    if abs(x + w / 2 - across - page.left) <= 3 and abs(y + h / 2 - page.top + offset - down) <= 7:
+                    if abs(x + w / 2 - across - page.left) <= 4 and abs(y + h / 2 - page.top + offset - down) <= 7:
                         return target
         return None
 
@@ -1249,7 +1357,8 @@ class Desktop:
         page = self.page
         self._keep_others(page, before, area)
         gone = dict(page.targets)
-        if self.pressed and before.shape == area.shape and screens.moved_text(before, area, [])[0]:
+        x11_pointers = [(px - page.left, py - page.top) for px, py in self.pointers]
+        if self.pressed and before.shape == area.shape and screens.moved_text(before, area, [], x11_pointers)[0]:
             # A record left the list, so the rows below it stand for other records now.
             for number in [n for n, t in gone.items() if t.kind == "row"]:
                 del gone[number]
@@ -1280,7 +1389,7 @@ class Desktop:
                 self.numbers.pop(number, None)
 
     def new_list(self) -> bytes | None:
-        """The list in a program window with the names of its columns, if most of its rows are new."""
+        """The list in a program window with the names of its columns, if enough of its rows are new."""
         targets = self.page.targets.values() if self.kind == "x11" and self.page and not self.dialog else ()
         rows = [target for target in targets if target.kind == "row"]
         picture, shapes = self.page.picture if rows else None, set()
@@ -1289,7 +1398,8 @@ class Desktop:
             if box := screens.bounds(drawn):
                 x, y, w, h = box
                 shapes.add(drawn[y : y + h, x : x + w].tobytes())
-        if len(shapes) < LIST_ROWS or 2 * len(shapes - self.read_rows) <= len(shapes):
+        unseen = shapes - self.read_rows
+        if len(shapes) < LIST_ROWS or (len(unseen) < LIST_ROWS and 2 * len(unseen) <= len(shapes)):
             return None
         self.read_rows |= shapes
         left, top = min(t.x for t in rows), min(t.y for t in rows)
@@ -1363,6 +1473,7 @@ class Desktop:
             pictures = await self._read_document()
             return Reply("The browser shows a document. Use back to return to the application.", pictures, True)
         pictures = await self._new_page(show=True)
+        tab_pics = self._tab_picture()
         note = self._controls(self.page)
         if first:  # The rules are often one click away from the first page.
             try:
@@ -1370,8 +1481,8 @@ class Desktop:
             except StepError:
                 files, opened = [], ""
             if opened:
-                return Reply(note + opened, [*pictures, *files], True)
-        return Reply(note, pictures)
+                return Reply(note + opened, [*pictures, *tab_pics, *files], True)
+        return Reply(note, [*pictures, *tab_pics])
 
     def _controls(self, page: Page) -> str:
         """What the pink numbers are, and which boxes are ticked."""
@@ -1398,12 +1509,17 @@ class Desktop:
             note += " For a place without a number, such as a menu, use look with all = true."
         if not page.complete:
             note += " The page is longer than shown: scroll down for the rest."
+        if self.kind == "http" and self.tabs > 1:
+            note += (
+                f" Browser tabs: {self.tabs} open (tab {self.active_tab} active; "
+                f"switch with action tab, tab=1..{min(8, self.tabs)}, or key Ctrl+1..Ctrl+{min(8, self.tabs)} / Ctrl+Tab)."
+            )
         return note
 
     async def _follow_the_way(self, text: str) -> tuple[Page, list[Target]] | None:
         """Click the link that led to this record before, such as a filter of the list that is open now."""
         page, (link, look) = self.page, self.ways.get(text, (None, None))
-        if page is None or link is None or self.tabs > 1:
+        if page is None or link is None or self.tabs > self.base_tabs:
             return None
         now = page.picture[link.y : link.y + link.h, link.x : link.x + link.w]
         if now.shape != look.shape or screens.similar(look, now) < 0.8:
@@ -1432,7 +1548,7 @@ class Desktop:
         """Go back to the list from which the open record came, and look for the text there."""
         page, place, steps, gone = self.page, self.page and self.page.parent, 1, 0
         # A walk takes seconds. Several texts that are not there are rather links inside the records.
-        if self.tabs > 1 or text in self.missing or len(self.missing) >= 2:
+        if self.tabs > self.base_tabs or text in self.missing or len(self.missing) >= 2:
             raise problem
         while place:
             if len(place.links) == len(page.links) and place.parent:
@@ -1461,7 +1577,7 @@ class Desktop:
 
     async def _back(self) -> bool:
         """The browser's Back, or the end of a tab that was opened. False if the browser asks something."""
-        keys = ["ctrl", "w"] if self.tabs > 1 else ["alt", "Left"]
+        keys = ["ctrl", "w"] if self.tabs > self.base_tabs else ["alt", "Left"]
         await self._send([["act", {"type": "key", "keys": keys}], ["shot", 0.3, 2.5]])
         await self._see_message()
         return self.dialog is None
@@ -1679,8 +1795,12 @@ class Desktop:
                 self.entered = []
         elif action == "drag" and not result.startswith(UNCHANGED):
             self.log.append(f"{self.opened or 'first page'}: {name}")
-        elif action in ("click", "back") and result not in (UNCHANGED, CHANGED):
-            self.opened = step.get("label") or (f"number {step['mark']}" if "mark" in step else "")
+        elif action in ("click", "back", "tab") and result not in (UNCHANGED, CHANGED):
+            self.opened = (
+                step.get("label")
+                or (f"tab {step['tab']}" if action == "tab" and "tab" in step else "")
+                or (f"number {step['mark']}" if "mark" in step else "")
+            )
             self.entered = []
 
     def done(self) -> str:
@@ -1714,6 +1834,8 @@ class Desktop:
             what += f" option {step['option']}"
         if step["action"] == "drag":
             what += f" to {step['to']}"
+        if step["action"] == "tab":
+            what = f" {step['tab']}" if "tab" in step else " next"
         if step.get("double") or step.get("right"):
             what = f" {'twice' if step.get('double') else 'with the right button'}{what}"
         if step["action"] == "fill":
@@ -1740,12 +1862,36 @@ class Desktop:
             if not isinstance(step, dict) or step.get("action") not in ACTIONS:
                 raise StepError(f"Step {index} needs an action: {', '.join(ACTIONS)}. Nothing was done.")
             item = {k: v for k, v in step.items() if k in FIELDS and v not in (None, "")}
-            for name in ("mark", "option"):
-                if isinstance(item.get(name), str) and item[name].strip().isdigit():
+            for name in ("mark", "option", "tab"):
+                if isinstance(item.get(name), str) and item[name].strip().isascii() and item[name].strip().isdigit():
                     item[name] = int(item[name])
             if item["action"] in ("double_click", "right_click"):
                 item |= {"action": "click", item["action"].removesuffix("_click"): True}
             action = item["action"]
+            if action == "key" and isinstance(item.get("key"), str):
+                normalized = KEY_ALIASES.get(item["key"].strip().lower())
+                if normalized:
+                    item["key"] = normalized
+            if action == "tab":
+                if self.kind == "x11":
+                    problem = "is not available in this program"
+                else:
+                    raw_tab = item.get("tab")
+                    if raw_tab is None:
+                        for fallback in ("mark", "amount", "value"):
+                            candidate = item.pop(fallback, None)
+                            if isinstance(candidate, str) and candidate.strip().isascii() and candidate.strip().isdigit():
+                                candidate = int(candidate.strip())
+                            if type(candidate) is int:
+                                raw_tab = candidate
+                                break
+                    if raw_tab is not None:
+                        if type(raw_tab) is not int or not 1 <= raw_tab <= 8:
+                            problem = "needs tab between 1 and 8, or leave it out for the next tab"
+                        else:
+                            item["tab"] = raw_tab
+                    elif "label" in item:
+                        problem = "needs tab (1-8, left to right), or leave it out for the next tab"
             if "mark" in item:
                 item.pop("label", None)
             if action in ("click", "fill", "choose", "drag"):
@@ -1776,7 +1922,7 @@ class Desktop:
             if action == "scroll" and item.get("direction") not in ("up", "down"):
                 problem = "needs direction up or down"
             if action in ("key", "scroll"):
-                most, usual = (MAX_NOTCHES, 5) if action == "scroll" else (MAX_PRESSES, 1)
+                most, usual = (2 * MAX_NOTCHES, 5) if action == "scroll" else (MAX_PRESSES, 1)
                 amount = str(item.get("amount", usual))
                 item["amount"] = min(most, max(1, int(amount))) if amount.isdigit() else usual
             if action == "back" and self.kind == "x11":
@@ -1810,6 +1956,13 @@ class Desktop:
             result = await self._browser_result()
             self.restored = self.page
             return result
+        if action == "tab":
+            keys = ["ctrl", str(step["tab"])] if "tab" in step else ["ctrl", "Tab"]
+            await self._send([["act", {"type": "key", "keys": keys}], ["shot", 0.25, 2.5]])
+            text, pictures, is_doc = await self._settled()
+            if self.tabs > 1:
+                pictures = [*pictures, *self._tab_picture()]
+            return text, pictures, is_doc
         if action == "key":
             if step["key"] in ("Enter", "Ctrl+S"):
                 self._forget()
@@ -1819,6 +1972,11 @@ class Desktop:
                 if screens.asks_to_leave(self.screen, self.dialog):
                     self.entered = []  # The model throws it away.
             await self._send([*presses, ["shot", 0.25, 2.5]])
+            if step["key"] in TAB_KEYS:
+                text, pictures, is_doc = await self._settled()
+                if self.tabs > 1:
+                    pictures = [*pictures, *self._tab_picture()]
+                return text, pictures, is_doc
             if step["key"] in ("Enter", "Ctrl+S", "Space") or self.dialog:
                 return await self._settled()
             return await self._browser_result()

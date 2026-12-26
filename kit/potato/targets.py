@@ -576,12 +576,23 @@ def _links(image: np.ndarray) -> list[Target]:
         pieces.append([y, start, end, color])
     found: list[Target] = []
     for y, start, end, color in pieces:
-        if end - start < 7 or y < 16 or end - start > image.shape[1] // 2:
+        if end - start < 5 or y < 16 or end - start > image.shape[1] // 2:
             continue
         text = image[y - 13 : y - 1, start:end].astype(np.int16)
         near = np.abs(text - color).max(axis=2) <= 70
         if not 0.04 < near.mean() < 0.6:
             continue
+        if end - start < 7:
+            # Short 5-6px runs are often horizontal letter bars (e.g. '4', 'T', '_') inside a wider word;
+            # accept them only as standalone underlines with no same-colored ink right beside or below.
+            below = image[y + 2 : min(image.shape[0], y + 6), max(0, start - 2) : min(image.shape[1], end + 2)].astype(np.int16)
+            left = image[max(0, y - 13) : y + 1, max(0, start - 5) : start].astype(np.int16)
+            right = image[max(0, y - 13) : y + 1, end : min(image.shape[1], end + 5)].astype(np.int16)
+            if any(
+                patch.size and (np.abs(patch - color).max(axis=2) <= 70).any()
+                for patch in (below, left, right)
+            ):
+                continue
         link = Target("link", start, y - 14, end - start, 16)
         above = next((t for t in reversed(found[-12:]) if abs(t.x - link.x) <= 3 and 0 < link.y - t.y <= 21), None)
         if above:  # One link on two lines.
@@ -708,7 +719,10 @@ def find(image: np.ndarray, desktop: str) -> list[Target]:
         groups = [checks, outlined, focused, [t for t in _filled(image) if t.kind == "button"], _links(image)]
     result: list[Target] = []
     for group in groups:
-        for target in sorted(group, key=lambda t: t.w * t.h):
+        # Links never nest other links, whereas underscores/letter bars inside a link can produce narrower runs;
+        # keep the widest link first so internal fragments never shadow the real link.
+        order = sorted(group, key=(lambda t: -t.w * t.h) if group and group[0].kind == "link" else (lambda t: t.w * t.h))
+        for target in order:
             x, y = target.center
             if any(other.contains(x, y) or target.contains(*other.center) for other in result):
                 continue

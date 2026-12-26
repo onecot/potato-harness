@@ -58,6 +58,56 @@ class MovementTest(TestCase):
     def test_unrelated_screens_do_not_match(self):
         self.assertIsNone(screens.moved_by(np.full((600, 400, 3), 255, np.uint8), noise(600, 400), 200))
 
+    def test_moved_text_ignores_hover_recoloring_and_pointer_movement(self):
+        # Two rows share prefixes ("NCC-15", "Cong ty") while CSS tr:hover tint shifts from row 1 to row 4.
+        before = np.full((360, 640, 3), 255, np.uint8)
+        for i, suffix in enumerate(("A1", "B2", "C3", "D4", "E5")):
+            y = 40 + 40 * i
+            bg = (252, 247, 243) if i == 1 else (255, 255, 255)
+            before[y - 20 : y + 12, 10:630] = bg
+            cv2.putText(before, f"NCC-15{i}   Cong ty TNHH {suffix}", (20, y), 0, 0.48, (25, 25, 25), 1, cv2.LINE_AA)
+        after = np.full((360, 640, 3), 255, np.uint8)
+        for i, suffix in enumerate(("A1", "B2", "C3", "D4", "E5")):
+            y = 40 + 40 * i
+            bg = (252, 247, 243) if i == 4 else (255, 255, 255)
+            after[y - 20 : y + 12, 10:630] = bg
+            cv2.putText(after, f"NCC-15{i}   Cong ty TNHH {suffix}", (20, y), 0, 0.48, (25, 25, 25), 1, cv2.LINE_AA)
+        step, _ = screens.moved_text(before, after, [], pointers=[(580, 80), (580, 200)])
+        self.assertEqual(step, 0)
+
+    def test_highlights_detects_single_digit_and_keeps_nearby_digits_separate(self):
+        image = np.full((720, 1280, 3), 255, np.uint8)
+        # Single-digit pagination link "1" (6x12 highlight with dark stroke inside).
+        y0 = PAGE_TOP + 520
+        image[y0 : y0 + 12, 81:87] = (0, 255, 255)
+        cv2.line(image, (84, y0 + 2), (84, y0 + 10), (200, 40, 0), 2)
+        # Two "1" highlights in "151" separated by a 6px digit "5".
+        y1 = PAGE_TOP + 120
+        for x in (60, 73):
+            image[y1 : y1 + 12, x : x + 6] = (0, 255, 255)
+            cv2.line(image, (x + 3, y1 + 2), (x + 3, y1 + 10), (200, 40, 0), 2)
+        current, others = screens.highlights(image)
+        self.assertIsNone(current)
+        # Expect all three narrow "1" highlights to be found separately (not merged across "5").
+        self.assertEqual(len(others), 3)
+        self.assertTrue(any(abs(x - 81) <= 2 and abs(y - y0) <= 2 for x, y, _, _ in others))
+
+    def test_browser_tabs_counts_initial_multi_tabs_and_active_tab(self):
+        for count in (1, 2, 3):
+            for active in range(1, count + 1):
+                image = np.full((720, 1280, 3), 255, np.uint8)
+                image[0:42, :] = (253, 227, 211)  # Light Chromium tab-strip background.
+                # Draw active tab in solid white.
+                x0 = 40 + 238 * (active - 1)
+                image[8:42, x0 : x0 + 232] = 255
+                # Draw 10x10 '+' cross right after the last tab.
+                plus_x = 292 + 238 * (count - 1)
+                image[19:21, plus_x - 5 : plus_x + 5] = 60
+                image[15:25, plus_x - 1 : plus_x + 1] = 60
+                info = screens.browser_tabs(image)
+                self.assertIsNotNone(info)
+                self.assertEqual(info[:2], (count, active))
+
 
 class BrowserScreenTest(TestCase):
     def setUp(self):

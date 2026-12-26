@@ -137,6 +137,11 @@ def read_sample(text: str) -> Shape | None:
         return None
 
 
+def is_pattern_key(text: str) -> bool:
+    """Whether a sample JSON object key is a pattern/example code rather than a fixed field name."""
+    return _is_pattern(text)
+
+
 def _is_pattern(text: str) -> bool:
     return bool(_start(text) or _date_form(text) or re.fullmatch(r"\W*|.*<.*|.*(?:\.{2,}|…).*", text, re.S))
 

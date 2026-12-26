@@ -158,6 +158,10 @@ class FakeBrowser:
     entry: str = ""  # In the input line of the message.
     touched: Item | None = None  # A disabled field that was clicked.
     selected: Item | None = None  # The one whose text Ctrl+A has selected.
+    tabs: list[str] = field(default_factory=list)  # Optional multi-tab session; empty = single-tab legacy mode.
+    active_tab: int = 0
+    blank_shots: int = 0  # Blank white loading frames before a newly opened page/document paints.
+    document_blank_shots: int = 0  # Automatically set blank_shots when opening a document page.
 
     async def run_program(self, kind, ops, environment, timeout_sec) -> Result:
         result = Result()
@@ -201,12 +205,18 @@ class FakeBrowser:
         """Back or forward. Chromium fills in the form of a page again."""
         others.append((self.page, self.offset))
         self.page, self.offset = places.pop()
+        if self.tabs and not self.current.document:
+            self.tabs[self.active_tab] = self.page
         self.focus, self.unsaved = None, self.current.guarded
 
     def open(self, name: str) -> None:
         self.before.append((self.page, self.offset))
         self.after.clear()
         self.page, self.offset, self.focus = name, 0, None
+        if self.tabs and not self.current.document:
+            self.tabs[self.active_tab] = name
+        if self.current.document and self.document_blank_shots:
+            self.blank_shots = self.document_blank_shots
         self.log.append(("open", name))
 
     def do_click(self, action) -> None:
@@ -333,6 +343,23 @@ class FakeBrowser:
             self.show_match()
         elif keys == "ctrl+a" or keys == "Tab":
             pass
+        elif keys in ("ctrl+Tab", "ctrl+shift+Tab") and self.tabs:
+            delta = -1 if "shift" in keys else 1
+            self.active_tab = (self.active_tab + delta) % len(self.tabs)
+            self.page, self.offset, self.focus = self.tabs[self.active_tab], 0, None
+            self.log.append(("tab", self.active_tab + 1))
+        elif keys.startswith("ctrl+") and keys[5:].isdigit() and self.tabs:
+            idx = int(keys[5:]) - 1
+            if 0 <= idx < len(self.tabs):
+                self.active_tab = idx
+                self.page, self.offset, self.focus = self.tabs[self.active_tab], 0, None
+                self.log.append(("tab", self.active_tab + 1))
+        elif keys == "ctrl+w" and self.tabs and not self.current.document:
+            if len(self.tabs) > 1:
+                self.tabs.pop(self.active_tab)
+                self.active_tab = max(0, self.active_tab - 1)
+                self.page, self.offset, self.focus = self.tabs[self.active_tab], 0, None
+                self.log.append(("close_tab", len(self.tabs)))
         elif keys in ("alt+Left", "ctrl+w"):
             if self.before:
                 self.leave(lambda: self.go(self.before, self.after))
@@ -378,10 +405,22 @@ class FakeBrowser:
 
     def screen(self) -> np.ndarray:
         image = np.full((HEIGHT, WIDTH, 3), 245, np.uint8)
-        tabs = 1 + (1 if self.current.document else 0)
+        base = len(self.tabs) if self.tabs else 1
+        tabs = base + (1 if self.current.document else 0)
+        if self.tabs:
+            image[0:42, :] = (253, 227, 211)
+            active = tabs - 1 if self.current.document else self.active_tab
+            x0 = 40 + 238 * active
+            image[8:42, x0 : x0 + 232] = 255
+            for idx, name in enumerate(self.tabs):
+                cv2.putText(image, name[:18], (58 + 238 * idx, 25), FONT, 0.45, (30, 30, 30), 1, cv2.LINE_AA)
         plus = 292 + 238 * (tabs - 1)
         cv2.line(image, (plus - 6, 20), (plus + 6, 20), (60, 60, 60), 2)
         cv2.line(image, (plus, 14), (plus, 26), (60, 60, 60), 2)
+        if self.blank_shots > 0:
+            self.blank_shots -= 1
+            image[PAGE_TOP:PAGE_BOTTOM] = 255
+            return image
         page = np.full((max(VIEW, self.current.height), WIDTH, 3), 255, np.uint8)
         if self.current.document:
             page[:] = 40
