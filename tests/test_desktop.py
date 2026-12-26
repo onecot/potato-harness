@@ -219,7 +219,7 @@ class BrowserTest(IsolatedAsyncioTestCase):
         self.assertLess(self.size(reply, 1)[1], 700)
         before = set(self.desktop.others)
         await self.desktop.run("look", {"all": True}, self.env, 60)
-        self.assertFalse(before & self.desktop.others)
+        self.assertEqual(self.desktop.others, before)  # What has not changed keeps its number.
 
     async def test_a_form_that_comes_back_with_another_choice_is_shown_again(self):
         self.options()

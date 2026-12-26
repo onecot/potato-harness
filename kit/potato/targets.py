@@ -11,6 +11,7 @@ PINK = (120, 0, 210)
 MAX_TARGETS = 160  # Numbered controls of one page. Links are found by their text.
 SELECTED = (132, 105, 74)  # Selected row in Tk's default theme (BGR).
 WINDOW = 217  # Gray of a Tk window.
+POINTED = 236  # Its gray under the pointer.
 TK_EDGES = (130, 255), ((145, 154, 158), (200, 205, 207))  # Upper and lower edge of small Tk boxes in two themes.
 BUTTON_FACE = 239  # Gray of Chromium's own buttons.
 WIDEST = 900  # Controls are not wider than this.
@@ -31,7 +32,7 @@ _SIGNS = {
 
 @dataclass(frozen=True)
 class Target:
-    kind: str  # field, date, select, check, button, link, row or text, any other sign that marks() has found
+    kind: str  # field, date, select, check, button, link, row, menu or text, any other sign that marks() has found
     x: int
     y: int
     w: int
@@ -414,6 +415,57 @@ def _raised(image: np.ndarray) -> list[Target]:
     return found
 
 
+def _menus(image: np.ndarray) -> list[Target]:
+    """Entries of open Tk menus: a gray box, white above and on the left, dark below and on the right."""
+    white, dark = (cv2.inRange(image, (low,) * 3, (high,) * 3) // 255 for low, high in ((250, 255), (122, 138)))
+    above = np.vstack([np.zeros((1, image.shape[1]), np.int32), white.cumsum(axis=0, dtype=np.int32)])
+    gray, found = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.int16), []
+    for right, top, bottom in _runs(dark.T > 0, 34)[:400].tolist():
+        start = max(0, right - 700)
+        full = np.flatnonzero((above[bottom - 1] - above[top + 1])[start : max(start, right - 40)] >= 0.97 * (bottom - top - 2))
+        if bottom - top > 700 or not len(full):
+            continue
+        left = start + int(full[-1])
+        columns = slice(left + 4, right - 3)
+        edges = white[max(0, top - 3) : top + 3, columns], dark[bottom - 3 : bottom + 2, columns]
+        if min(edge.mean(axis=1).max() for edge in edges) < 0.9:
+            continue
+        box = gray[top + 2 : bottom - 2, columns]
+        plain = np.mean((np.abs(box - WINDOW) <= 2) | (np.abs(box - POINTED) <= 2)) > 0.6
+        if not plain or cv2.erode(white[top + 2 : bottom - 2, columns], np.ones((6, 12), np.uint8), borderValue=0).any():
+            continue  # A panel with inputs.
+        written = np.abs(box - np.median(box, axis=1, keepdims=True)) > 60  # A line between two entries is not.
+        rows = cv2.morphologyEx(written.any(axis=1).astype(np.uint8)[None], cv2.MORPH_CLOSE, np.ones((1, 3), np.uint8))
+        entries = [(a, b) for _, a, b in _runs(rows > 0, 5).tolist()]
+        if len(entries) > 1 and all(b - a <= 20 and np.flatnonzero(written[a:b].any(axis=0))[0] <= 40 for a, b in entries):
+            found += [Target("menu", left + 1, top - 8 + (a + b) // 2, right - left - 2, 20) for a, b in entries]
+    return found
+
+
+def _bar(image: np.ndarray) -> list[Target]:
+    """The names in the menu bar of a Tk window: a raised strip along its upper edge."""
+    along = lambda y, near: np.mean(near(image[y].astype(np.int16)))
+    top = next((y for y in range(min(6, len(image))) if along(y, lambda row: row.min(axis=1) >= 250) > 0.8), None)
+    if top is None:
+        return []
+    rows = range(top + 18, min(top + 42, len(image)))
+    bottom = next((y for y in rows if along(y, lambda row: np.abs(row - 130).max(axis=1) <= 8) > 0.6), None)
+    if bottom is None:
+        return []
+    strip = cv2.cvtColor(image[top + 3 : bottom - 2, 2:-5], cv2.COLOR_BGR2GRAY).astype(np.int16)
+    if np.mean(np.abs(strip - WINDOW) <= 2) < 0.7:
+        return []
+    upright = (np.abs(strip - WINDOW) > 25).all(axis=0)
+    # The name of the open menu has a light ground and edges. A list has lines between its headings.
+    light = (np.abs(strip - POINTED) <= 2).mean(axis=0) > 0.5
+    if (upright & (cv2.dilate(light.astype(np.uint8)[None], np.ones((1, 7), np.uint8))[0] == 0)).any():
+        return []
+    strip[:, upright] = WINDOW
+    names = cv2.morphologyEx((np.abs(strip - WINDOW) > 60).any(axis=0).astype(np.uint8)[None], cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8))
+    found = [Target("menu", max(0, a - 4), top + 3, b - a + 12, bottom - top - 5) for _, a, b in _runs(names > 0, 8).tolist()]
+    return found if all(t.w <= 260 for t in found) else []
+
+
 def _tabs(image: np.ndarray) -> list[Target]:
     """Tabs of a Tk window that are not in front: a darker gray with text."""
     fill = cv2.inRange(image, (165, 175, 175), (200, 200, 200))
@@ -431,8 +483,14 @@ def _tabs(image: np.ndarray) -> list[Target]:
 def _arrows(image: np.ndarray, x: int, y: int, w: int, h: int) -> int:
     """How many black arrows are at the right end: 1 in a drop-down list, 2 in an input with a number to turn up and down."""
     black = image[y + 2 : y + h - 2, max(0, x + w - 18) : x + w - 2].max(axis=2) <= 40
-    count, _, stats, _ = cv2.connectedComponentsWithStats(black.astype(np.uint8), connectivity=8)
-    return sum(5 <= width <= 11 and 3 <= height <= 7 for _, _, width, height, _ in stats[1:count].tolist())
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(black.astype(np.uint8), connectivity=8)
+    found = 0
+    for number, (left, top, width, height, _) in enumerate(stats[:count].tolist()):
+        if number and 5 <= width <= 11 and 3 <= height <= 7:  # Pieces of digits have this size too, but not this shape.
+            rows = np.count_nonzero(labels[top : top + height, left : left + width] == number, axis=1)
+            steps = np.diff(rows) * (1 if rows[0] < rows[-1] else -1)
+            found += rows.max() == width and steps.min() >= 1 and steps.max() <= 3
+    return int(found)
 
 
 def _framed(image: np.ndarray) -> list[Target]:
@@ -607,11 +665,31 @@ def _links(image: np.ndarray) -> list[Target]:
     return found
 
 
+def _headed(image: np.ndarray, x: int, y: int, w: int) -> bool:
+    """Whether the names of the columns of a Tk list stand above this place: a raised strip of one color."""
+    if y < 16:
+        return False
+    strip = image[max(0, y - 40) : y, x + 4 : x + w - 4].mean(axis=2)
+    rows = np.median(strip, axis=1)
+    for end in range(len(rows) - 1, len(rows) - 6, -1):  # Below the strip are one or two dark lines.
+        ground, start = rows[end - 1], end - 1
+        while start and abs(rows[start - 1] - ground) <= 2:
+            start -= 1
+        if 12 <= end - start <= 30:
+            raised = start and 180 <= ground <= 235 and rows[start - 1] > ground + 8 and rows[end] < ground - 8
+            return bool(raised and (strip[start:end] < 110).any())
+    return False
+
+
 def _rows(image: np.ndarray) -> list[Target]:
     """Rows of a Tk list or of an open drop-down list: evenly spaced text on white."""
     paper = cv2.inRange(image, (250, 250, 250), (255, 255, 255))
     chosen = cv2.inRange(image, tuple(c - 6 for c in SELECTED), tuple(c + 6 for c in SELECTED))
     paper |= chosen | cv2.inRange(image, (193, 193, 193), (197, 197, 197))
+    for t in _tabs(image):  # They can have the color of a selected row, and stand close above a list.
+        around = image[max(0, t.y - 5) : max(0, t.y - 2), t.x : t.x + t.w], image[t.y + t.h + 2 : t.y + t.h + 5, t.x : t.x + t.w]
+        if not any(area.size and np.median(area) >= 250 for area in around):  # A selected row lies on white.
+            paper[t.y : t.y + t.h + 2, t.x : t.x + t.w] = 0
     # Drop thin highlights of borders, then bridge the lines of text.
     solid = cv2.morphologyEx(paper, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     closed = cv2.morphologyEx(solid, cv2.MORPH_CLOSE, np.ones((19, 1), np.uint8))
@@ -639,9 +717,12 @@ def _rows(image: np.ndarray) -> list[Target]:
         pitch = float(np.median(np.diff(middles)))
         if not 13 <= pitch <= 30 or lines[0][0] > pitch:
             continue
-        # Text of a list starts at the edge. A document has a margin.
-        first = [int(np.flatnonzero(drawn[a:b].any(axis=0))[0]) for a, b in lines]
-        if np.median(first) > 12:
+        # Text of a list starts at the edge, in a tree only the signs of the groups. A document has a margin.
+        first = np.array([int(np.flatnonzero(drawn[a:b].any(axis=0))[0]) for a, b in lines])
+        steps = (first - first.min()) % 20
+        tree = first.min() <= 12 and np.ptp(first) <= 120 and np.diff(first).max() <= 36  # One level more at a time.
+        tree &= ((steps <= 3) | (steps >= 17) | (np.abs(steps - 12) <= 3)).all()
+        if np.median(first) > 12 and not tree and not _headed(image, x, y, w):
             continue
         index = np.round((middles - middles[0]) / pitch)
         fit = np.polyfit(index, middles, 1) if len(lines) > 2 else (pitch, middles[0])
@@ -716,8 +797,8 @@ def find(image: np.ndarray, desktop: str) -> list[Target]:
     if desktop == "x11":
         # A Tk box under the pointer has a light edge on a light ground.
         groups = [
-            _checks(image, 9, 12), _rows(image), _lone_row(image), _ringed(image), _raised(image), _tabs(image),
-            _boxes(image), _filled(image), _framed(image),
+            _menus(image), _checks(image, 9, 12), _rows(image), _lone_row(image), _ringed(image), _raised(image),
+            _tabs(image), _boxes(image), _filled(image), _framed(image),
         ]
     else:
         outlined, focused = (
@@ -738,6 +819,8 @@ def find(image: np.ndarray, desktop: str) -> list[Target]:
             if any(other.contains(x, y) or target.contains(*other.center) for other in result):
                 continue
             result.append(target)
+    if desktop == "x11" and (bar := _bar(image)) and not any(t.y < bar[0].y + bar[0].h for t in result):
+        result += bar
     # The rows of one list stay together.
     tops = {(t.x, t.w): t.y for t in reversed(sorted(result, key=lambda t: t.y)) if t.kind == "row"}
     order = sorted(result, key=lambda t: ((tops[t.x, t.w] if t.kind == "row" else t.y) // 8, t.x, t.y))
@@ -827,7 +910,9 @@ def draw(image: np.ndarray, numbered: dict[int, Target]) -> np.ndarray:
         else:
             sides = [(x - bw - 2, middle), (x + w + 2, middle)]
             options = [
-                *(sides if target.kind != "button" else sides[::-1]),
+                # An entry of a menu has room at its right end, a name in the menu bar only below it.
+                *([(x + w - bw - 3, middle) if h <= 20 else (x + w // 2 - bw // 2, y + h - 7)] if target.kind == "menu" else []),
+                *(sides if target.kind not in ("button", "menu") else sides[::-1]),
                 (x + w // 2 - bw // 2, y - bh - 1), (x + w // 2 - bw // 2, y + h + 1),
                 (x, y + h + 1), (x + w - bw, y + h + 1), (x, y - bh - 1),
             ]
@@ -844,7 +929,7 @@ def draw(image: np.ndarray, numbered: dict[int, Target]) -> np.ndarray:
                 )
             ]
             place = next((p for p in options if _blank(picture, *p, bw, bh)), None)
-            if place is None and target.kind in ("check", "text") and options:
+            if place is None and target.kind in ("check", "text", "menu") and options:
                 place = min(options, key=lambda p: _drawn(picture, *p, bw, bh))
             if place is None and target.kind == "select" and w > 70 and _blank(picture, x + w - bw - 20, middle, bw, bh):
                 place = x + w - bw - 20, middle  # Beside the arrow.

@@ -1,11 +1,12 @@
 """The desktop session against a Tk program drawn in memory. No Docker, network or model."""
 
+import re
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 
 import cv2
 import numpy as np
-from fake_window import FakeWindow, Widget, put_tk_box
+from fake_window import FakeWindow, Table, Widget, put_tk_box
 from potato import screens, targets
 from potato.desktop import Desktop
 
@@ -71,6 +72,70 @@ class WindowTest(IsolatedAsyncioTestCase):
         reply = await self.act({"action": "fill", "mark": self.number(self.note), "value": "first line\nsecond line"})
         self.assertIn("filled", reply.note)
         self.assertEqual(self.note.text, "first line\nsecond line")
+
+
+class TableTest(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        hours = [["An", "8", "8", ""], ["Binh", "8", "", ""], ["Chi", "8", "8", ""]]
+        self.table = Table("table", 60, 60, w=600, h=200, names=("Name", "01/12", "02/12", "03/12"), rows=hours)
+        self.records = Widget("label", 8, 0, "Records", w=60)
+        self.window = FakeWindow([self.records, self.table, Widget("button", 60, 320, "Save")])
+        self.records.run = lambda: self.window.widgets.append(Widget("menu", 8, 30, "Check\nPrint\nClose", w=120, h=68))
+        self.enterContext(patch("potato.desktop.run_program", self.window.run_program))
+        self.desktop = Desktop("x11")
+        self.first = (await self.desktop.run("look", {}, AsyncMock(), 60)).note
+
+    async def act(self, *steps):
+        reply = await self.desktop.run("act", {"steps": list(steps)}, AsyncMock(), 60)
+        return reply if isinstance(reply, str) else reply.note
+
+    async def heading(self, name: str) -> int:
+        """The number of a heading with everything numbered."""
+        await self.desktop.run("look", {"all": True}, AsyncMock(), 60)
+        x, _, wide = self.table.place(0, self.table.names.index(name))
+        return next(n for n, (_, t) in self.desktop.numbers.items() if t.kind == "text" and x < t.center[0] < x + wide and 60 < t.center[1] < 80)
+
+    async def test_an_empty_cell_is_filled_by_row_and_column(self):
+        self.assertIn("buttons: 4; list rows: 1-3", self.first)
+        column = await self.heading("03/12")
+        note = await self.act(
+            {"action": "double_click", "mark": 2, "column": column}, {"action": "fill", "value": "7.5"},
+            {"action": "key", "key": "Enter"},
+        )
+        self.assertIn(f"1. click twice 2 in the column of {column}: the window changed.", note)
+        self.assertIn('2. fill = "7.5": filled.', note)
+        self.assertEqual([row[3] for row in self.table.rows], ["", "7.5", ""])
+        self.assertIn("Other texts and signs", note)
+        self.assertEqual(await self.heading("03/12"), column)  # What has not changed keeps its number.
+        self.assertIn("mark for its row and column for its column", await self.act({"action": "click", "column": column}))
+        self.assertIn("uses number 99, which is not", await self.act({"action": "click", "mark": 1, "column": 99}))
+
+    async def test_a_value_needs_a_place_that_the_step_before_has_opened(self):
+        self.assertIn("Which field? Name its pink number (mark).", await self.act({"action": "fill", "value": "7"}))
+        column = await self.heading("Name")
+        note = await self.act({"action": "double_click", "mark": 1, "column": column}, {"action": "fill", "value": "7"})
+        self.assertIn("NOT DONE. Nothing was entered: no input has the cursor.", note)
+
+    async def test_the_number_of_a_row_does_not_pass_to_another_record(self):
+        def unfold():
+            self.table.rows[1:1] = [["An 1", "4", "4", ""], ["An 2", "4", "4", ""]]
+
+        self.table.run = unfold
+        await self.act({"action": "click", "mark": 2})
+        note = await self.act({"action": "double_click", "mark": 1}, {"action": "click", "mark": 2})
+        self.assertIn("There is no number 2 on the latest pictures", note)
+        self.assertIn("list rows: 1, 5-8", note)
+        self.assertEqual(self.table.chosen, 0)
+
+    async def test_the_entries_of_a_menu_have_numbers_at_once(self):
+        await self.desktop.run("look", {"all": True}, AsyncMock(), 60)
+        records = next(n for n, (_, t) in self.desktop.numbers.items() if t.contains(30, 16))
+        note = await self.act({"action": "click", "mark": records})
+        [first, last] = re.search(r"menu entries: (\d+)-(\d+)", note).groups()
+        self.assertEqual(int(last) - int(first), 2)
+        self.assertIn("is an entry of a menu, not an input", await self.act({"action": "fill", "mark": int(first), "value": "x"}))
+        await self.act({"action": "click", "mark": int(first) + 1})
+        self.assertEqual(self.window.log[-1], ("click", "Print"))
 
 
 class TkControlsTest(TestCase):

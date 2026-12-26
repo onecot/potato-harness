@@ -7,6 +7,7 @@ import numpy as np
 from fake_browser import FakeBrowser, FakePage, Item
 from potato import screens
 from potato.screens import PAGE_BOTTOM, PAGE_TOP, Scrollbar
+from potato.targets import SELECTED
 
 
 def noise(height: int, width: int, seed: int = 1) -> np.ndarray:
@@ -31,6 +32,21 @@ class EncodeTest(TestCase):
     def test_garbage_is_refused(self):
         with self.assertRaises(ValueError):
             screens.decode(b"not a picture")
+
+
+class RowTest(TestCase):
+    def test_a_row_is_known_when_it_is_selected_but_not_with_another_digit(self):
+        def row(text: str, selected: bool = False) -> np.ndarray:
+            image = np.full((20, 300, 3), 255, np.uint8)
+            if selected:
+                image[:] = SELECTED
+            cv2.putText(image, text, (8, 14), 0, 0.4, (255, 255, 255) if selected else (0, 0, 0), 1, cv2.LINE_AA)
+            return image
+
+        self.assertTrue(screens.same_row(row("HS-0412   14.800.000"), row("HS-0412   14.800.000", selected=True)))
+        self.assertFalse(screens.same_row(row("HS-0412   14.800.000"), row("HS-0412   14.300.000")))
+        self.assertFalse(screens.same_row(row("HS-0412   14.800.000"), row("HS-0418   14.800.000", selected=True)))
+        self.assertFalse(screens.same_row(row("HS-0412"), row("HS-0412")[:18]))
 
 
 class MovementTest(TestCase):

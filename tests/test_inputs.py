@@ -69,7 +69,7 @@ class InputTest(IsolatedAsyncioTestCase):
             {"action": "click", "label": "OK"},
         )
         self.assertEqual(self.browser.log, [("prompt", True, "Too many days"), ("prompt", True, "Late")])
-        self.assertIn("Which field?", await self.act({"action": "fill", "value": "x"}))
+        self.assertIn("Nothing was entered", await self.act({"action": "fill", "value": "x"}))
 
     async def test_the_heading_of_a_group_is_not_chosen(self):
         await self.act({"action": "choose", "label": "Kind"})
@@ -85,6 +85,28 @@ class InputTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.browser.log, [("drag", "Step one", "Step three"), ("right click", "Step two")])
         self.assertIn('drag "Step one" to Step three', self.desktop.done())
         self.assertIn("needs to", await self.act({"action": "drag", "label": "Step one"}))
+
+    async def test_a_cell_is_reached_by_its_row_and_column(self):
+        self.browser.pages["start"].items = [
+            Item("text", 60, 40, "Name"), Item("text", 300, 40, "Monday"), Item("text", 500, 40, "Tuesday"),
+            Item("text", 60, 80, "An"), Item("text", 300, 80, "8"), Item("text", 60, 120, "Binh"), Item("field", 300, 200),
+        ]
+        await self.desktop.run("look", {"all": True}, AsyncMock(), 60)
+        tuesday, binh = (max(n for n, (_, t) in self.desktop.numbers.items() if t.contains(x, y)) for x, y in ((520, 48), (70, 128)))
+        note = await self.act({"action": "double_click", "mark": binh, "column": tuesday})
+        self.assertIn(f"click twice {binh} in the column of {tuesday}", note)
+        [_, x, y] = next(entry for entry in self.browser.log if entry[0] == "double click")
+        self.assertTrue(500 < x < 560 and 115 < y < 140, (x, y))
+
+    async def test_a_value_goes_to_the_input_with_the_cursor(self):
+        field = Item("field", 300, 200)
+        self.browser.pages["start"].items = [Item("text", 60, 40, "Hours of Binh"), field]
+        await self.desktop.run("look", {}, AsyncMock(), 60)
+        note = await self.act({"action": "click", "mark": max(self.desktop.numbers)}, {"action": "fill", "value": "7.5"})
+        self.assertIn('2. fill = "7.5": filled.', note)
+        self.assertEqual(field.text, "7.5")
+        await self.act({"action": "look"})
+        self.assertIn("Which field?", await self.act({"action": "fill", "value": "8"}))
 
     async def test_a_key_is_pressed_several_times(self):
         await self.act({"action": "key", "key": "Down", "amount": 3})

@@ -394,6 +394,15 @@ def same_letters(one: np.ndarray, other: np.ndarray) -> bool:
     return np.count_nonzero(np.abs(first - second) > 0.3) <= 2
 
 
+def same_row(one: np.ndarray, other: np.ndarray) -> bool:
+    """Whether a row of a list has the same text to the last digit. When it is selected, its colors are others."""
+    if one.shape != other.shape or min(one.shape[:2]) < 12:
+        return False
+    away = [cv2.cvtColor(image[3:-2, 6:-6], cv2.COLOR_BGR2GRAY).astype(np.float32) for image in (one, other)]
+    first, second = (np.abs(gray - np.median(gray)) for gray in away)
+    return np.count_nonzero(np.abs(first / max(1, first.max()) - second / max(1, second.max())) > 0.4) <= 6
+
+
 def same_words(one: np.ndarray, other: np.ndarray) -> bool:
     """Whether two buttons of the same size have the same text up to the last letter. "N1" and "N7" do not."""
     h, w = min(one.shape[0], other.shape[0]), min(one.shape[1], other.shape[1])

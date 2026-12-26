@@ -59,6 +59,25 @@ def heading_list(image: np.ndarray, x: int, y: int, w: int, h: int, *rows: str, 
         write(image, x + 8, y + 34 + 20 * i, text, color)
 
 
+def open_menu(image: np.ndarray, x: int, y: int, w: int, *entries: str | None, pointed: int | None = None) -> list[int]:
+    """An open menu. None is a line between two entries. Gives the middle of each entry."""
+    h = sum(22 if entry else 7 for entry in entries) + 2
+    box(image, x, y, w, h, targets.WINDOW, (255, 130))
+    middles, top = [], y + 1
+    for i, entry in enumerate(entries):
+        if entry is None:
+            image[top + 3, x + 1 : x + w - 1], image[top + 4, x + 1 : x + w - 1] = 130, 255
+            top += 7
+            continue
+        if i == pointed:
+            box(image, x + 1, top, w - 2, 22, targets.POINTED, (255, 142))
+            image[top + 1, x + 2 : x + w - 2] = image[top + 1 : top + 21, x + 2] = 255
+        write(image, x + 6, top + 15, entry)
+        middles.append(top + 11)
+        top += 22
+    return middles
+
+
 class BrowserTargetTest(TestCase):
     def test_controls_in_reading_order(self):
         found = targets.find(
@@ -276,6 +295,79 @@ class TkTargetTest(TestCase):
         image = window(300, 500)
         heading_list(image, 20, 20, 440, 240)
         self.assertNotIn("row", [t.kind for t in targets.find(image, "x11")])
+
+    def test_the_rows_of_a_tree_below_tabs(self):
+        image = window(300, 500)
+        for x, text in (100, "Draft"), (180, "Done"):  # As gray as the selected row of another theme.
+            box(image, x, 14, 78, 24, 195)
+            write(image, x + 12, 31, text)
+        heading_list(image, 20, 40, 440, 220)
+        rows = (0, True, "Records 2026"), (1, True, "December"), (2, False, "HS-0412"), (2, False, "HS-0415"), (0, False, "HS-0398")
+        for i, (level, group, text) in enumerate(rows):
+            x, y = 26 + 20 * level, 66 + 20 * i
+            if group:
+                cv2.rectangle(image, (x, y), (x + 8, y + 8), (0, 0, 0))
+                image[y + 4, x + 2 : x + 7] = 0
+            write(image, x + 12 + 20 * (not group), y + 8, text)
+        found = targets.find(image, "x11")
+        self.assertEqual([t.kind for t in found], ["button"] * 2 + ["row"] * 5)
+        for i, target in enumerate(found[2:]):
+            self.assertLessEqual(abs(target.center[1] - 70 - 20 * i), 3)
+
+    def test_a_selected_row_as_gray_as_a_tab(self):
+        image = np.full((76, 213, 3), 255, np.uint8)  # The open list of a control.
+        image[21:39] = 195
+        for i, text in enumerate(["VUOT_HAN_MUC", "THIEU_CHUNG_TU", "DA_HUY", "VUOT_SO_DU"]):
+            write(image, 3, 16 + 18 * i, text)
+        self.assertEqual([t.kind for t in targets.find(image, "x11")], ["row"] * 4)
+
+    def test_digits_in_the_next_input_are_no_arrow(self):
+        image = window(120, 400)
+        for x in (40, 140):
+            box(image, x, 40, 98, 25)
+        for row, line in enumerate(["....#.", "...#..", "..#...", ".#....", "######"]):  # The lower part of a 2.
+            for column, sign in enumerate(line):
+                if sign == "#":
+                    image[53 + row, 144 + column] = 0
+        self.assertEqual([t.kind for t in targets.find(image, "x11")], ["field", "field"])
+
+    def test_the_entries_of_an_open_menu(self):
+        for ground in (targets.WINDOW, 255):
+            for pointed in (None, 0, 1):
+                image = window(300, 500)
+                image[60:260, 20:480] = ground
+                middles = open_menu(image, 200, 100, 150, "Mark as checked", "Return ...", None, "Details", pointed=pointed)
+                menus = [t for t in targets.find(image, "x11") if t.kind == "menu"]
+                self.assertEqual(len(menus), 3, (ground, pointed))
+                for target, middle in zip(menus, middles):
+                    self.assertLessEqual(abs(target.center[1] - middle), 4)
+
+    def test_a_raised_panel_with_inputs_is_no_menu(self):
+        image = window(300, 500)
+        box(image, 40, 40, 300, 160, targets.WINDOW, (255, 130))
+        for i, label in enumerate(["Name", "Kind", "Until"]):
+            write(image, 52, 70 + 40 * i, label)
+            box(image, 140, 54 + 40 * i, 180, 23)
+        self.assertEqual([t.kind for t in targets.find(image, "x11")], ["field"] * 3)
+
+    def test_the_menu_bar(self):
+        for opened in (None, 0, 1):
+            image = window(300, 500)
+            image[0], image[31] = 255, 130
+            for i, name in enumerate(["System", "Records", "Help"]):
+                if i == opened:
+                    box(image, 1 + 80 * i, 0, 78, 31, targets.POINTED, (255, 142))
+                write(image, 10 + 80 * i, 20, name)
+            found = targets.find(image, "x11")
+            self.assertEqual([t.kind for t in found], ["menu"] * 3, opened)
+            self.assertTrue(all(t.contains(20 + 80 * i, 16) for i, t in enumerate(found)))
+        drawn = targets.draw(image, dict(enumerate(found, 1)))
+        self.assertTrue(np.array_equal(drawn[8:21, 8:40], image[8:21, 8:40]))
+
+    def test_the_headings_of_a_list_are_no_menu_bar(self):
+        image = window(300, 500)
+        heading_list(image, 0, 0, 500, 240, "TS-047   Man hinh LG 27", "TS-048   May in")
+        self.assertEqual({t.kind for t in targets.find(image, "x11")}, {"row"})
 
     def test_a_table_in_a_picture_has_no_row(self):
         image = window(300, 500)

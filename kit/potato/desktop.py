@@ -39,7 +39,7 @@ PROGRAM_TIMEOUT = 45
 PDF_BAR = 56  # Height of the PDF viewer's toolbar.
 REST = (1244, 600)  # The mouse pointer rarely hides text here.
 ACTIONS = ("click", "double_click", "right_click", "fill", "choose", "key", "scroll", "drag", "back", "look")
-FIELDS = ("action", "mark", "label", "value", "option", "key", "direction", "amount", "to")
+FIELDS = ("action", "mark", "column", "label", "value", "option", "key", "direction", "amount", "to")
 INPUTS = ("field", "date", "select")  # Kinds of controls whose content changes.
 EVERY = "true: also number every other text and sign, for a place that has no number."
 # What a step without an action means, by the first of these fields that it has.
@@ -121,8 +121,8 @@ ACT_HTTP = (
     "the numbered options); key; scroll; drag to the place in to; back = previous page."
 )
 ACT_X11 = (
-    f"Do 1-{MAX_STEPS} steps in the program, in order, then see the result. Steps: click a button, tab or "
-    "list row by its pink number (mark); fill an input field (mark, value); choose from a "
+    f"Do 1-{MAX_STEPS} steps in the program, in order, then see the result. Steps: click a button, tab, menu "
+    "entry or list row by its pink number (mark); fill an input field (mark, value); choose from a "
     "drop-down list (mark, option = number of the option; leave option out to see the numbered "
     "options); key; scroll a list (mark, direction); drag to the number in to. When a step shows another "
     "document, the whole document is returned, including its hidden parts."
@@ -235,6 +235,7 @@ class Desktop:
         self.file_ends: list[np.ndarray] = []  # The last letters of links to files, such as ".png".
         self.without_files = 0  # Records read in a row that link to no file.
         self.pressed = False  # The last step pressed a button.
+        self.moved = False  # The last step was a click or a key, which can put the cursor into an input.
         self.read_rows: set[bytes] = set()  # Rows of lists in windows that new_list has given out.
         self.error: tuple[str, int] = ("", 0)
         self.filled: tuple[Page | None, Target | None] = None, None  # The last input field and its page.
@@ -251,11 +252,21 @@ class Desktop:
                 "enum": [action for action in ACTIONS if action != "look" and (browser or action != "back")],
             },
             "mark": {"type": "integer", "description": "Pink number of the control in the latest pictures."},
+            "column": {
+                "type": "integer",
+                "description": (
+                    "click, double_click: for a cell without a number of its own. mark = a number in its row, "
+                    "column = a number in its column, such as the heading (look with all shows it)."
+                ),
+            },
             "label": {
                 "type": "string",
                 "description": "Exact visible text to click, or the text beside the field to fill.",
             },
-            "value": {"type": "string", "description": "fill: the new content."},
+            "value": {
+                "type": "string",
+                "description": "fill: the new content. Without mark it goes to the input that the step before has opened.",
+            },
             "option": {"type": "integer", "description": "choose: number of the option in its list."},
             "key": {"type": "string", "enum": list(KEYS)},
             "direction": {"type": "string", "enum": ["up", "down"]},
@@ -757,6 +768,24 @@ class Desktop:
         """A click on OK or Cancel in a message of the browser is the same as its key."""
         key = ANSWERS.get(str(step.get("label")).strip().lower()) if self.dialog and step["action"] == "click" else None
         return {"action": "key", "key": key} if key else step
+
+    async def _fill_here(self, value: str, last: bool) -> tuple[str, list[tuple[str, bytes]], bool]:
+        """Enter a text where the cursor is, such as in a cell that a double click has just opened."""
+        if not self.moved:
+            place = "its pink number (mark)" if self.kind == "x11" else "its pink number (mark) or the text beside it (label)"
+            raise StepError(f"Which field? Name {place}.")
+        before, everything = self.screen, ["act", ["key", "--clearmodifiers", "ctrl+slash"]]
+        await self._send([
+            everything if self.kind == "x11" else self._key_op("Ctrl+A"),
+            *(self._type_ops(value) if value else [self._key_op("Delete")]), ["shot", 0.2, 0.8],
+        ])
+        nowhere = self.kind == "http" and self._still_selected(before, None)
+        if nowhere:  # Without an input, Ctrl+A has selected the whole page.
+            await self._send([self._click_op(*REST), ["shot", 0.2, 0.8]])
+        text, pictures, document = await (self._tk_result(before, last) if self.kind == "x11" else self._browser_result())
+        if nowhere or text == UNCHANGED:
+            raise StepError("Nothing was entered: no input has the cursor. Click the field first, or name its number.")
+        return "filled. Check the value in the picture.", pictures, document
 
     async def _fill_message(self, value: str, last: bool) -> tuple[str, list[tuple[str, bytes]], bool]:
         """Enter a text in the input line of the browser's message, which has the cursor."""
@@ -1292,6 +1321,9 @@ class Desktop:
                  and abs(t.center[1] - target.center[1]) <= 5 and abs(t.w - target.w) <= 40),
                 None,
             )
+            place = slice(target.y, target.y + target.h), slice(target.x, target.x + target.w)
+            if old is not None and target.kind == "row" and not screens.same_row(before[place], area[place]):
+                old = None  # A group was opened or the list has moved: another record stands here now.
             if old is None:
                 self.last_number += 1
                 old = self.last_number
@@ -1351,15 +1383,21 @@ class Desktop:
             n: Target(t.kind, t.x, t.y - offset, t.w, t.h) for n, t in page.targets.items()
             if offset <= t.y and t.y + t.h <= offset + len(view)
         }
-        for number in [n for n in self.others if self.numbers.get(n, (page,))[0] is page]:
-            self.others.discard(number)
-            self.numbers.pop(number, None)
+        known = {n: self.numbers.pop(n)[1] for n in self.others if self.numbers.get(n, (None,))[0] is page}
+        self.others = {n for n in self.others if n in self.numbers}
         fresh = []
         for t in targets.marks(view, list(shown.values()), self.kind):
-            self.last_number += 1
-            fresh.append(self.last_number)
-            shown[self.last_number] = t
-            self.numbers[self.last_number] = page, Target(t.kind, t.x, t.y + offset, t.w, t.h)
+            place = Target(t.kind, t.x, t.y + offset, t.w, t.h)
+            near = lambda o: max(abs(o.x - place.x), abs(o.y - place.y), abs(o.w - place.w), abs(o.h - place.h)) <= 1
+            number = next((n for n, o in known.items() if near(o)), None)
+            if number is None:
+                self.last_number += 1
+                number = self.last_number
+            else:
+                del known[number]
+            fresh.append(number)
+            shown[number] = t
+            self.numbers[number] = page, place
         self.others |= set(fresh)
         note = self._controls(page)
         if fresh:
@@ -1413,7 +1451,7 @@ class Desktop:
         names = {
             "field": "input fields", "date": "date or time fields (fill with YYYY-MM-DD, HH:MM or both)",
             "select": "drop-down lists", "check": "checkboxes and round options", "button": "buttons",
-            "link": "links", "row": "list rows",
+            "link": "links", "row": "list rows", "menu": "menu entries",
         }
         groups = {k: f"{names[k]}: {_ranges(kinds[k])}" for k in names if k in kinds}
         states = {n: targets.ticked(page.picture, page.targets[n]) for n in kinds.get("check", ())}
@@ -1425,7 +1463,7 @@ class Desktop:
         if self.kind == "http" and "link" not in kinds:
             note += " Click links by their text."
         if self.kind == "x11":
-            note += " For a place without a number, such as a menu, use look with all = true."
+            note += " For a place without a number use look with all = true."
         if not page.complete:
             note += " The page is longer than shown: scroll down for the rest."
         return note
@@ -1583,6 +1621,8 @@ class Desktop:
     async def _act(self, steps, reading: bool = False, links: list[str] | None = None) -> str | Reply:
         """Carry out steps. reading: open records and come back to the list after each one."""
         steps = self._checked(steps)
+        # Who works with the numbers of texts needs them again after the steps.
+        everything = any(step.get("mark") in self.others or "column" in step for step in steps)
         notes, pictures = [], []
         document = False
         self.in_call.clear()
@@ -1644,6 +1684,7 @@ class Desktop:
                     continue
                 break
             notes.append(f"{index}. {name}: {text}")
+            self.moved = step["action"] in ("click", "key")
             if step["action"] == "choose":
                 control = step.get("mark", step.get("label"))
                 undecided.pop(control, None)
@@ -1683,8 +1724,18 @@ class Desktop:
                 break
         if reading:
             self.opened = opened
+        more = None
+        if everything and not problem and not reading and not self.dialog:
+            try:
+                more = await self._every_mark()
+            except StepError:
+                pass  # The usual picture has to do.
         if problem:
             pictures += problem
+        elif more:
+            if shown is self.page and new and len(self.page.picture) <= PAGE_BOTTOM - self.page.top:
+                del pictures[-len(new) :]  # The same page without these numbers.
+            pictures += more.pictures
         elif (shown is not self.page or self.kind == "x11") and not self.dialog:
             pictures.append(self._view())
         pictures += self.unseen
@@ -1692,7 +1743,7 @@ class Desktop:
             notes.append(
                 f"One call can do {MAX_STEPS} steps: send all other fields and the button together in steps."
             )
-        notes.append(self._controls(self.page))
+        notes.append(more.note if more else self._controls(self.page))
         return Reply("\n".join(notes), pictures, document)
 
     def _may_press(self, step: dict) -> bool:
@@ -1700,7 +1751,7 @@ class Desktop:
         if step["action"] == "key":
             return step["key"] in ("Enter", "Space", "Ctrl+S")
         _, target = self.numbers.get(step.get("mark"), (None, None))
-        return step["action"] == "click" and (target is None or target.kind in ("button", "text"))
+        return step["action"] == "click" and (target is None or target.kind in ("button", "menu", "text"))
 
     def _remember(self, step: dict, name: str, result: str) -> None:
         """Keep a log of what was entered and pressed for which record."""
@@ -1743,6 +1794,8 @@ class Desktop:
     @staticmethod
     def _step_name(step: dict) -> str:
         what = f' "{step["label"]}"' if "label" in step else f" {step['mark']}" if "mark" in step else ""
+        if "column" in step:
+            what += f" in the column of {step['column']}"
         if step["action"] == "key":
             what = f" {step['key']}" + (f" {step['amount']} times" if step.get("amount", 1) > 1 else "")
         if step["action"] == "scroll":
@@ -1777,7 +1830,7 @@ class Desktop:
             if not isinstance(step, dict) or step.get("action") not in ACTIONS:
                 raise StepError(f"Step {index} needs an action: {', '.join(ACTIONS)}. Nothing was done.")
             item = {k: v for k, v in step.items() if k in FIELDS and v not in (None, "")}
-            for name in ("mark", "option"):
+            for name in ("mark", "column", "option"):
                 if isinstance(item.get(name), str) and item[name].strip().isdigit():
                     item[name] = int(item[name])
             if item["action"] in ("double_click", "right_click"):
@@ -1786,15 +1839,19 @@ class Desktop:
             if "mark" in item:
                 item.pop("label", None)
             if action in ("click", "fill", "choose", "drag"):
+                missing = [
+                    n for n in (item.get("mark"), item.get("column"))
+                    if type(n) is int and not (n in self.numbers or self.page and n in self.page.targets)
+                ]
                 if type(item.get("mark")) is not int and not isinstance(item.get("label"), str):
-                    if action != "fill" or self.kind == "x11":  # A message of the browser has only one input.
+                    if action != "fill":  # Its value can go to the input that has the cursor.
                         problem = "needs mark or label"
                 elif "label" in item and self.kind == "x11":
                     problem = "needs mark, the pink number: this program has no text search"
-                elif index == 1 and "mark" in item and not (
-                    item["mark"] in self.numbers or self.page and item["mark"] in self.page.targets
-                ):
-                    problem = f"uses number {item['mark']}, which is not on the latest pictures"
+                elif index == 1 and missing:
+                    problem = f"uses number {missing[0]}, which is not on the latest pictures"
+                if "column" in item and (type(item["column"]) is not int or type(item.get("mark")) is not int):
+                    problem = "needs two pink numbers for a cell: mark for its row and column for its column"
             if action == "fill":
                 value = step.get("value", step.get("text"))
                 if not isinstance(value, str | int | float) or isinstance(value, bool):
@@ -1839,7 +1896,7 @@ class Desktop:
                 return await self._fill_message(step["value"], last)
             raise StepError(f"First answer the browser's message: {QUESTION if asks else DIALOG}")
         if action == "fill" and "mark" not in step and "label" not in step:
-            raise StepError("Which field? Name its pink number (mark) or the text beside it (label).")
+            return await self._fill_here(step["value"], last)
         if action == "drag":
             return await self._drag(step, last)
         if action == "back":
@@ -1868,6 +1925,8 @@ class Desktop:
         went_back = ""
         if "mark" in step:
             page, target = self._target(step["mark"])
+            if "column" in step:
+                target = self._cell(target, step["column"])
             others, searching = [], False
         else:
             searching = True
@@ -2058,6 +2117,11 @@ class Desktop:
             )
         return page, target
 
+    def _cell(self, target: Target, column: int) -> Target:
+        """The place in the row of one number and in the column of another one."""
+        _, above = self._target(column)
+        return Target("text", above.center[0] - 3, target.center[1] - 3, 7, 7)
+
     @staticmethod
     def _check_kind(step: dict, target: Target) -> None:
         """Filling in a button would press it."""
@@ -2068,8 +2132,8 @@ class Desktop:
             )
         if step["action"] == "choose" and target.kind == "date":
             raise StepError(f"Number {step['mark']} is a date or time field. Use fill with value {dates.FORMATS}.")
-        if step["action"] in ("fill", "choose") and target.kind in ("button", "link", "row"):
-            kind = "a row of a list" if target.kind == "row" else f"a {target.kind}"
+        if step["action"] in ("fill", "choose") and target.kind in ("button", "link", "row", "menu"):
+            kind = {"row": "a row of a list", "menu": "an entry of a menu"}.get(target.kind, f"a {target.kind}")
             raise StepError(
                 f"Number {step['mark']} is {kind}, not an input. Nothing was entered. Use the number of the "
                 "input. If this is the right place, click it first and look at the new picture."
@@ -2304,7 +2368,10 @@ class Desktop:
         shot = ["shot", 0.2, 1.0]
         if action == "key":
             await self._send([*[self._key_op(step["key"])] * step["amount"], shot])
-            return await self._tk_result(before, last)
+            result = await self._tk_result(before, last)
+            if result[0] == UNCHANGED and step["key"] in ("Left", "Right", "Up", "Down"):
+                return f"{UNCHANGED} Keys go to the control with the focus. Tab moves it to the next control.", [], False
+            return result
         if "mark" in step:
             page, target = self._target(step["mark"])
             now = self.screen[
@@ -2314,7 +2381,11 @@ class Desktop:
             old = page.picture[target.y : target.y + target.h, target.x : target.x + target.w]
             if screens.similar(old, now) < 0.35:
                 raise StepError(f"Number {step['mark']} is covered or no longer there. Use the latest picture.")
+            if "column" in step:
+                target = self._cell(target, step["column"])
             x, y = target.center[0] + page.left, target.center[1] + page.top
+        elif action == "fill":
+            return await self._fill_here(step["value"], last)
         else:
             _, _, w, h = self._window()
             x, y, target = w // 2, h // 2, None
@@ -2335,7 +2406,7 @@ class Desktop:
             await self._send([self._click_op(x, y, right=True), shot])
             return await self._tk_result(before, last)
         self._check_kind(step, target)
-        self.pressed = target.kind == "button"
+        self.pressed = target.kind in ("button", "menu")
         if action == "choose" or target.kind == "select":
             box = Target(target.kind, target.x + page.left, target.y + page.top, target.w, target.h)
             try:
@@ -2345,7 +2416,7 @@ class Desktop:
             return shown or await self._tk_result(before, last)
         ops = [self._click_op(x, y, 1 + step.get("double", False))]
         if action == "fill" and target.kind in ("field", "text"):
-            if "\n" in step["value"] and target.kind == "field":
+            if "\n" in step["value"] and target.kind == "field" and target.h <= 48:
                 raise StepError("This field takes one line of text.")
             # Ctrl+/ selects the whole text of a Tk input.
             ops.append(["act", ["key", "--clearmodifiers", "ctrl+slash"]])
