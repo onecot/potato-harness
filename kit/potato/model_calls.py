@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 from collections.abc import Callable
 from time import time
 from uuid import uuid4
@@ -64,6 +65,7 @@ class Gateway:
         self.chat = client.chat
         self.model = model  # The full name of the worker's model.
         self.places = asyncio.Semaphore(MAX_OPEN)
+        self.stream_disabled = False
 
 
 class StandIn:
@@ -136,6 +138,23 @@ async def create_patiently(client, *, timeout: float, spare: float = 0, **reques
             await asyncio.sleep(delay)
 
 
+def _stream_refused(error: Exception) -> bool:
+    """The gateway may report a bad option as either 400 or 500 (API guide §3.7)."""
+    if not isinstance(error, APIStatusError) or error.status_code not in (400, 500):
+        return False
+    # Read only the error fields. Some responses also echo the entire request.
+    body = error.body if isinstance(error.body, dict) else {}
+    message = f"{body.get('message') or error} {body.get('param', '')} {body.get('code', '')}".lower()
+    # Keep the normal recovery for long histories, bad images and transient outages.
+    if any(word in message for word in ("context", "too long", "image", "picture", "token", "messages", "outage")):
+        return False
+    return bool(re.search(
+        r"\bstream(?:ing|_options)?\b"
+        r"|(?:invalid|unknown|unsupported|unexpected|wrong|bad|unrecognized)[ _-]+(?:param|argument|option|field)"
+        r"|(?:param\w*|tham số).{0,30}(?:invalid|unsupported|not supported|không hợp lệ)|sai tham số", message
+    ))
+
+
 async def create(
     client, *, model: str, timeout: float, limit: float = 0, hedge: bool = True, stream: bool = False,
     think_tokens: int | None = None, **request
@@ -145,7 +164,6 @@ async def create(
     The wait for a place comes before that. Both together take at most limit seconds.
     A streamed answer is stopped, with the finish reason "length", after think_tokens of thinking.
     """
-    after = (SILENCE if stream else HEDGE_AFTER).get(model.rsplit("/", 1)[-1], 60)
     if "messages" in request:
         request["messages"] = sendable(request["messages"])
     loop = asyncio.get_running_loop()
@@ -158,6 +176,11 @@ async def create(
         except TimeoutError:
             raise _no_answer() from None
     end = min(latest, loop.time() + timeout)
+    fallback = stream and isinstance(client, Gateway) and client.stream_disabled
+    if fallback:
+        stream = hedge = False
+        request["stream"] = False
+    after = (SILENCE if stream else HEDGE_AFTER).get(model.rsplit("/", 1)[-1], 60)
     tasks: list[asyncio.Task] = []
     heard = loop.time()  # When a copy was sent or a piece of an answer arrived.
 
@@ -184,15 +207,36 @@ async def create(
             now = loop.time()
             again = hedge and len(tasks) < MAX_COPIES and end - now > after
             full = places is not None and places.locked()  # Then look again a little later.
+            wait = max(1 if full else 0.01, heard + after - now) if again else max(1, end - now + 2)
             done, pending = await asyncio.wait(
                 pending,
-                timeout=max(1 if full else 0.01, heard + after - now) if again else max(1, end - now + 2),
+                timeout=max(0, end - now) if fallback else wait,
                 return_when=asyncio.FIRST_COMPLETED,
             )
             for task in done:
                 if task.exception() is None:
-                    return task.result(), len(tasks)
+                    result = task.result()
+                    if fallback:
+                        if not hasattr(result, "choices"):
+                            raise _no_answer()
+                        if result.choices and isinstance(client, Gateway):
+                            client.stream_disabled = True
+                    return result, len(tasks)
                 error = error or task.exception()
+            if done and not pending and stream and _stream_refused(error):
+                # One retry within the original deadline. A long non-streamed answer
+                # is silent until complete, so do not send extra copies of it.
+                if loop.time() >= end:
+                    raise _no_answer()
+                if places:
+                    try:
+                        await asyncio.wait_for(places.acquire(), end - loop.time())
+                    except TimeoutError:
+                        raise _no_answer() from None
+                stream = hedge = False
+                request["stream"] = False
+                fallback, error = True, None
+                pending.add(send())
             if done:
                 continue  # A failed copy. Another one may still answer.
             if not again:
