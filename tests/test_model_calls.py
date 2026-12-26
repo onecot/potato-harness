@@ -258,6 +258,8 @@ class StreamFallbackTest(FakeGateway, IsolatedAsyncioTestCase):
                                 (400, "invalid parameter: reasoning_effort"),
                                 (500, "upstream stream closed unexpectedly"), (500, "error while streaming"),
                                 (500, "unexpected end of stream"), (500, "bad gateway while streaming"),
+                                (500, "unexpected EOF while streaming"), (500, "invalid response from stream"),
+                                (500, "bad response while streaming"),
                                 (500, "upstream connection failed"), (503, "stream unavailable")]:
             with self.subTest(status=status, message=message):
                 self.sent.clear()
@@ -270,11 +272,16 @@ class StreamFallbackTest(FakeGateway, IsolatedAsyncioTestCase):
     def test_refusal_reads_the_error_fields_without_the_echoed_request(self):
         error = self.refused(400, "Error code: 400")
         for body in ({"detail": "stream is not supported for messages"},
+                     {"message": "Error code: 400", "code": "unsupported_parameter", "param": "stream"},
+                     {"message": "Error code: 500", "detail": "streaming is disabled"},
+                     {"message": "invalid parameter", "code": "400"},
                      {"message": "stream_options include_usage tokens not supported"},
                      {"error": {"message": "Unsupported parameter", "param": "stream"}}):
             error.body = body
             self.assertTrue(model_calls._stream_refused(error))
         error.body = {"param": "temperature", "message": "invalid parameter", "request": {"stream": True}}
+        self.assertFalse(model_calls._stream_refused(error))
+        error.body = {"message": "invalid parameter: temperature", "code": "invalid_parameter"}
         self.assertFalse(model_calls._stream_refused(error))
 
     async def test_retry_cannot_exceed_the_total_copy_limit(self):

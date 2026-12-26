@@ -150,22 +150,27 @@ def _stream_refused(error: Exception) -> bool:
         param = body.get("param")
         if param and param not in ("stream", "stream_options", "stream_options.include_usage"):
             return False
-        message = next((body[k] for k in ("message", "detail", "error", "code")
-                        if isinstance(body.get(k), str) and body[k]), "")
-        if param:
-            message = f"{param} {message}"
+        messages = [body[k] for k in ("message", "detail", "error") if isinstance(body.get(k), str) and body[k]]
+        if isinstance(body.get("code"), str) and (param or not messages or "stream" in body["code"].lower()):
+            messages.append(body["code"])
     else:
-        message = body if isinstance(body, str) else str(error)
-    message = re.sub(r"[_-]+", " ", message.lower()).strip(" .!:")
-    # A dropped connection can mention streaming even though the option is supported.
-    rejected = r"invalid|unknown|unsupported|unexpected|wrong|bad|unrecognized|not (?:supported|allowed)|không (?:hợp lệ|hỗ trợ)"
-    if re.search(r"\bstream(?:ing)?\b", message):
-        if re.search(r"\b(?:closed|timeout|timed out|outage|disconnect\w*|interrupted|unexpected end|bad gateway)\b", message):
-            return False
-        return bool(re.search(rf"\b(?:{rejected}|does not support|disabled|not implemented)\b", message))
-    # Some gateways name no option at all. Probe once only for a bare parameter error.
+        messages = [body if isinstance(body, str) else str(error)]
+        param = None
+    # A transport error can mention a stream. Look for an option rejection, not just either word.
     option = r"(?:param(?:eter)?|argument|option|field|tham số)"
-    return bool(re.fullmatch(rf"(?:{rejected}) {option}|{option} (?:is )?(?:{rejected})|sai tham số", message))
+    bad = r"(?:invalid|unknown|unsupported|unexpected|wrong|bad|unrecognized)"
+    unsupported = r"(?:unsupported|not supported|not allowed|disabled|not implemented|không hỗ trợ)"
+    for raw in messages:
+        message = re.sub(r"[_-]+", " ", raw.lower()).strip(" .!:")
+        if re.search(r"\bstream(?:ing)?\b", message) or param:
+            if re.search(rf"\b(?:{unsupported}|does not support|{bad} {option}|{option} không hợp lệ)\b", message):
+                return True
+        # A bare error code alone is not evidence if the message identifies a different field.
+        if re.fullmatch(
+            rf"{bad} {option}|{option} (?:is )?(?:invalid|{unsupported}|không hợp lệ)|sai tham số", message
+        ):
+            return True
+    return False
 
 
 async def create(

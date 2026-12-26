@@ -76,6 +76,16 @@ class Folders(IsolatedAsyncioTestCase):
 
 
 class CompareTest(Folders):
+    def test_sheet_titles_belong_to_their_workbook(self):
+        paths = [f"{self.mine}/{name}.xlsx" for name in ("bao_cao", "khac")]
+        a, b = paths
+        task = f'Tạo sheet "A" trong {a} và sheet "B" trong {b}.'
+        self.assertEqual(second.sheet_names(task, a, paths), ["A"])
+        self.assertEqual(second.sheet_names(task, b, paths), ["B"])
+        for text in (f'Đọc sheet "Dữ liệu" từ nguồn.xlsx rồi ghi vào {a}.',
+                     f'Ghi {a} tổng hợp từ sheet "Nguồn" của /app/files/in.xlsx.'):
+            self.assertEqual(second.sheet_names(text, a, [a]), [])
+
     async def test_values_not_format(self):
         reason = "Not approved because the amount is far above the limit of the clause"
         self.write(

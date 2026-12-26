@@ -363,13 +363,25 @@ def sheet_names(task: str, path: str, paths: list[str]) -> list[str]:
     """Sheet titles explicitly associated with this output, including a title before its path."""
     if not path.lower().endswith((".xlsx", ".xlsm")):
         return []
-    start = task.find(path)
-    if start < 0:
-        return _SHEET.findall(task) if len(paths) == 1 else []
-    prefix = task[:start].rsplit("\n", 1)[-1]
-    if "/app/files/" in prefix or any(other in prefix for other in paths):
-        prefix = ""
-    return _SHEET.findall(prefix + part_about(task, path, paths))
+    titles = []
+    for match in _SHEET.finditer(task):
+        before = task[:match.start()]
+        after = task[match.end():].split("\n", 1)[0]
+        if re.search(r"\b(?:đọc|từ|from|read)\s*$", before, re.I):
+            continue
+        # A sheet followed by a workbook belongs to that file, even between two output paths.
+        book = re.match(r"\s*(?:trong|vào|của|từ|in|of|from)\s+(?:(?:file|tệp)\s+)?[`\"]?([^`\"]+?\.xls[mx])\b", after, re.I)
+        if book:
+            if book[1] == path:
+                titles.append(match[1])
+            continue
+        previous = max(paths, key=before.rfind)
+        if before.rfind(previous) >= 0:
+            if previous == path and before.rfind("/app/files/") < before.rfind(path):
+                titles.append(match[1])
+        elif len(paths) == 1 and "/app/files/" not in before.rsplit("\n", 1)[-1]:
+            titles.append(match[1])
+    return titles
 
 
 def any_order(task: str, inputs: str, path: str, paths: list[str]) -> bool:
