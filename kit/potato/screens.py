@@ -379,6 +379,21 @@ def recolored(before: np.ndarray, after: np.ndarray) -> np.ndarray:
     return same
 
 
+def same_letters(one: np.ndarray, other: np.ndarray) -> bool:
+    """Whether two links that begin at the same column have the same text to the last digit, whatever their color.
+
+    What is around the letters must be the same: a search paints its matches.
+    """
+    if one.shape != other.shape or not one.size:
+        return False
+    dark = [255 - cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32) for image in (one, other)]
+    around = np.abs(dark[0] - np.median(dark[0])) < 2
+    if (np.abs(one.astype(np.int16) - other).max(axis=2) > 8)[around].sum() > 2:
+        return False
+    first, second = (image / max(1, image.max()) for image in dark)
+    return np.count_nonzero(np.abs(first - second) > 0.3) <= 2
+
+
 def same_words(one: np.ndarray, other: np.ndarray) -> bool:
     """Whether two buttons of the same size have the same text up to the last letter. "N1" and "N7" do not."""
     h, w = min(one.shape[0], other.shape[0]), min(one.shape[1], other.shape[1])
@@ -600,7 +615,43 @@ class Page:
             found, _ = _match(old[offset : offset + shown], new[:shown], telling[:shown])
             if found > score:
                 best, score = offset, found
-        return self._drawn_again(screen, height) if best is None and self.top == PAGE_TOP else best
+        if best is None and self.top == PAGE_TOP:
+            best = self._with_visited_links(screen, height)
+            if best is None:
+                best = self._drawn_again(screen, height)
+        return best
+
+    def _near(self, screen: np.ndarray, height: int) -> range:
+        """The offsets that fit to the scrollbar of this screen."""
+        bar = browser_scrollbar(screen)
+        last = len(self.picture) - min(len(self.view(screen, height)), len(self.picture))
+        near, reach = min(bar.offset(height) if bar else 0, last), 3 + 2 * len(self.picture) // height
+        return range(max(0, near - reach), min(last, near + reach) + 1)
+
+    def _with_visited_links(self, screen: np.ndarray, height: int) -> int | None:
+        """Where this screen is on the page if many links have only got the color of visited ones.
+
+        In a short list of records that were all opened, no row of text is as before. The picture takes over the new colors.
+        """
+        view = self.view(screen, height)
+        new, telling = _signatures(view[self.fixed :])
+        for offset in self._near(screen, height):
+            old = self.picture[offset : offset + len(view)].copy()
+            shown = [(slice(t.y - offset, t.y - offset + t.h), slice(t.x, t.x + t.w)) for t in self.links]
+            visited = [
+                place for place in shown
+                if 0 <= place[0].start and place[0].stop <= len(old)
+                and (old[place] != view[place]).any() and same_letters(old[place], view[place])
+            ]
+            for place in visited:
+                old[place] = view[place]
+            if visited:
+                rows = min(len(old) - self.fixed, len(new))
+                if _match(_signatures(old[self.fixed :])[0][:rows], new[:rows], telling[:rows])[0]:
+                    for place in visited:
+                        self.picture[offset : offset + len(view)][place] = view[place]
+                    return offset
+        return None
 
     def _drawn_again(self, screen: np.ndarray, height: int) -> int | None:
         """Where this screen is on the page if the browser has only drawn the letters differently.
@@ -609,11 +660,8 @@ class Page:
         """
         view = self.view(screen, height)
         rows = min(len(view), len(self.picture))
-        bar = browser_scrollbar(screen)
-        near = min(bar.offset(height) if bar else 0, len(self.picture) - rows)
-        reach = 3 + 2 * len(self.picture) // height
         best, least = None, rows
-        for offset in range(max(0, near - reach), min(len(self.picture) - rows, near + reach) + 1):
+        for offset in self._near(screen, height):
             first, last = self.columns if self.columns and offset else (0, self.picture.shape[1])
             part = slice(self.fixed if offset else 0, rows), slice(first, last)
             old, new = self.picture[offset : offset + rows][part], view[part]

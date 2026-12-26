@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
 import httpx
@@ -72,10 +72,6 @@ class HedgeTest(FakeGateway, IsolatedAsyncioTestCase):
             with self.assertRaises(APITimeoutError):
                 await self.ask(self.client(*[(60, "x")] * 3), timeout=0.1)
         self.assertEqual((len(self.sent), len(self.cancelled)), (3, 3))
-
-    async def test_hedge_can_be_switched_off(self):
-        client = self.client((0.12, "a"))
-        self.assertEqual(await self.ask(client, hedge=False), ("a", 1))
 
 
 class PatienceTest(FakeGateway, IsolatedAsyncioTestCase):
@@ -228,9 +224,9 @@ class Pieces:
 class StreamTest(IsolatedAsyncioTestCase):
     def setUp(self):
         self.sent = []
-        limits = patch.dict(model_calls.SILENCE, {"v-flash": 0.2})
-        limits.start()
-        self.addCleanup(limits.stop)
+        for limits in patch.dict(model_calls.SILENCE, {"v-flash": 0.2}), patch.dict(model_calls.FIRST_PIECE, {"v-flash": 0.1}):
+            limits.start()
+            self.addCleanup(limits.stop)
 
     async def ask(self, *answers, **more):
         async def create(**request):
@@ -294,6 +290,17 @@ class StreamTest(IsolatedAsyncioTestCase):
         answer, copies = await self.ask(silent, Pieces([(0, piece(content="b")), (0, piece(finish="stop"))]))
         self.assertEqual((answer.choices[0].message.content, copies), ("b", 2))
         self.assertTrue(silent.closed)
+        self.assertEqual(answer.copied, [{"after_sec": 0.1, "begun": False}])
+
+    async def test_an_answer_that_has_begun_gets_more_time(self):
+        slow = Pieces([(0, piece(content="a")), (0.15, piece(content="b")), (0, piece(finish="stop"))])
+        answer, copies = await self.ask(slow)
+        self.assertEqual((answer.choices[0].message.content, copies), ("ab", 1))
+        self.sent.clear()
+        stuck = Pieces([(0, piece(content="a")), (60, piece(content="late"))])
+        answer, copies = await self.ask(stuck, Pieces([(0, piece(content="b")), (0, piece(finish="stop"))]))
+        self.assertEqual((answer.choices[0].message.content, copies), ("b", 2))
+        self.assertEqual(answer.copied, [{"after_sec": 0.2, "begun": True}])
 
     async def test_an_answer_that_flows_too_long_is_a_timeout_of_the_request_only(self):
         endless = Pieces([(0.05, piece(content="a")) for _ in range(200)])
@@ -304,3 +311,33 @@ class StreamTest(IsolatedAsyncioTestCase):
     async def test_an_answer_that_breaks_off_is_an_error(self):
         with self.assertRaises(APITimeoutError):
             await self.ask(Pieces([(0, piece(content="half"))]))
+
+class PatienceForStreamsTest(TestCase):
+    def setUp(self):
+        self.gateway = model_calls.Gateway(SimpleNamespace(chat=None), "x/v-pro")
+
+    def answer(self, first: float, flow: float, tokens: int = 400) -> None:
+        usage = SimpleNamespace(completion_tokens=tokens)
+        self.gateway.heard("v-pro", SimpleNamespace(first_piece_sec=first, flow_sec=flow, usage=usage))
+
+    def test_a_slow_day_gets_more_time_before_the_first_piece(self):
+        self.assertEqual(self.gateway.patience("v-pro"), (10, 22))
+        for first in 1.5, 2.5, 9.0:
+            self.answer(first, 4)
+        self.assertEqual(self.gateway.patience("v-pro"), (10, 22))  # 4 * 2.5
+        for first in 4.0, 4.5, 5.0:
+            self.answer(first, 9)
+        self.assertEqual(self.gateway.patience("v-pro"), (17, 22))
+        for _ in range(9):
+            self.answer(8.0, 9)
+        self.assertEqual(self.gateway.patience("v-pro"), (22, 22))
+        self.assertEqual(self.gateway.patience("v-flash"), (8, 13))
+        self.assertEqual(self.gateway.patience("other"), (60, 60))
+
+    def test_a_gateway_that_keeps_answers_until_their_end(self):
+        self.answer(21.0, 0.05)
+        self.assertEqual(self.gateway.patience("v-pro"), (50, 50))
+        self.answer(5.0, 0.02, tokens=30)  # Too short to tell.
+        self.assertEqual(self.gateway.patience("v-pro"), (50, 50))
+        self.answer(2.0, 3)
+        self.assertEqual(self.gateway.patience("v-pro"), (10, 22))

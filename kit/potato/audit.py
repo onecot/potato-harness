@@ -260,10 +260,9 @@ class Auditor:
                     model=model,
                     messages=messages,
                     max_tokens=max_tokens,
-                    stream=False,
+                    stream=True,  # A long review is normal. Silence shows a request that hangs.
                     timeout=timeout,
                     spare=max(0, self._left() - timeout),
-                    hedge=False,  # A long review is normal and costs many tokens.
                     **options,
                 )
                 findings = parse_findings(response.choices[0].message.content)

@@ -29,6 +29,7 @@ MAX_STEPS = 20
 MAX_PICTURES = 12  # Per call. Later steps wait for the next call.
 MAX_FILES = 3  # Files to open for one page.
 FILE_TEXTS = ("pdf", ".png", ".jp")  # What the text of a link to a PDF file or a picture contains.
+LINK_END = 26  # Columns at the end of a link that show the kind of its file.
 PART_ROWS = 1300  # Longer pages are sent in parts of this height.
 SEARCH_BAR = (810, 76, 400, 66)  # Where Chromium shows it: x, y, width, height.
 ADDRESS = slice(52, 74), slice(100, 800)  # Rows and columns of the text in the address bar.
@@ -230,7 +231,8 @@ class Desktop:
         self.log: list[str] = []  # Buttons pressed so far, each with the fields filled in before.
         self.files: list[bytes] = []  # Files opened for the model, by the picture of their first part.
         self.in_call: set[bytes] = set()  # Those of them that this call has opened.
-        self.repeated: set[tuple[int, int, int]] = set()  # Places of links to a file already opened.
+        self.repeated: list[tuple[Target, np.ndarray]] = []  # Links to a file already opened, with their text.
+        self.file_ends: list[np.ndarray] = []  # The last letters of links to files, such as ".png".
         self.without_files = 0  # Records read in a row that link to no file.
         self.pressed = False  # The last step pressed a button.
         self.read_rows: set[bytes] = set()  # Rows of lists in windows that new_list has given out.
@@ -891,7 +893,7 @@ class Desktop:
             return page, [match for _, match in sorted(found, key=lambda f: -(f[0] % 2))]
         best = max(score for score, _ in found)
         choices = [match for score, match in found if score == best]
-        if best == 2 and self._same_link(page, choices):
+        if best == 2 and page and self._same_link(page, choices):
             return page, choices[:1]
         if best in (0, 2) and len(choices) > 1:
             await self._close_search()
@@ -1070,13 +1072,23 @@ class Desktop:
         match and shows its address over the lower left corner of the page."""
         await self._send([["act", NO_MATCH], self._key_op("Escape"), ["shot", 0.1, 0.5]])
 
-    async def _file_links(self, skip: Page | None) -> list[Target]:
-        """Links to PDF files and pictures on the current page, by their text. Links of the page skip do not count."""
+    def _new_links(self, skip: Page | None) -> list[Target]:
+        """Links of the current page without those that lead to a file already shown or stand on the page skip, too."""
+        def text(page: Page, t: Target) -> np.ndarray:
+            return page.picture[t.y : t.y + t.h, t.x : t.x + t.w]
+
+        known = [*self.repeated, *((t, text(skip, t)) for t in (skip.links if skip else ()))]
+        return [
+            t for t in self.page.links
+            if not any((t.x, t.y, t.w) == (k.x, k.y, k.w) and screens.same_letters(text(self.page, t), old) for k, old in known)
+        ]
+
+    def _link_end(self, link: Target) -> np.ndarray:
+        return self.page.picture[link.y : link.y + link.h, max(link.x, link.x + link.w - LINK_END) : link.x + link.w]
+
+    async def _file_links(self, links: list[Target]) -> tuple[list[Target], bool]:
+        """Those of these links that lead to PDF files or pictures, by their text, and whether the page has more of them."""
         page = self.page
-        known = {(t.x, t.y, t.w) for t in skip.links} | self.repeated if skip else self.repeated
-        links = [t for t in page.links if (t.x, t.y, t.w) not in known]
-        if not links or skip and self.without_files >= 2 and not skip.names_files:
-            return []  # Each search takes seconds, so two records without a file are enough.
         searches = [
             op for text in FILE_TEXTS for op in (
                 ["act", {"type": "key", "keys": ["ctrl", "f"]}], ["act", {"type": "type", "text": text}], ["shot", 0.3, 0.8],
@@ -1090,15 +1102,27 @@ class Desktop:
             if offset is not None:
                 places += [(x + w / 2 - page.left, y + h / 2 - page.top + offset) for x, y, w, h in (current, *others)]
         page.names_files = any(not any(t.contains(*place) for t in page.links) for place in places)
-        return [t for t in links if any(t.contains(*place) for place in places)]
+        found = [t for t in page.links if any(t.contains(*place) for place in places)]
+        return [t for t in links if t in found], any(t not in links for t in found)
 
-    async def _read_files(self, skip: Page | None = None) -> tuple[list[tuple[str, bytes]], str]:
-        """Open the PDF files and pictures that the current page links to.
+    async def _read_files(
+        self, skip: Page | None = None, asked: bool = False
+    ) -> tuple[list[tuple[str, bytes]], str, str]:
+        """Open the PDF files and pictures that the current page links to, except those that the page skip has, too.
 
-        Returns what they show and a note, which is empty if no file was opened.
+        asked: the model named files, so they are looked for on every record and shown again if an earlier call had them.
+        Returns what they show, a note, which is empty if no file was opened, and the files that are left: "some",
+        "menu" for only those that the page skip has, too, or "".
         """
         page, pictures, count, done = self.page, [], 0, 0
-        links = await self._file_links(skip)
+        links, more = self._new_links(skip), False
+        if not links or skip and self.without_files >= 2 and not (asked or skip.names_files):
+            self.without_files += bool(skip)  # Each search takes seconds, so two records without a file are enough.
+            return [], "", "some"
+        # The search is not needed if all of them end like the files of the records before.
+        usual = skip and all(any(screens.similar(self._link_end(t), end) >= 0.85 for end in self.file_ends) for t in links)
+        if not usual:
+            links, more = await self._file_links(links)
         if skip:
             self.without_files = 0 if links else self.without_files + 1
         for link in links[:MAX_FILES]:
@@ -1113,8 +1137,10 @@ class Desktop:
                 break
             if not is_document:
                 continue
-            if new[0][1] in self.files:
-                self.repeated.add((link.x, link.y, link.w))
+            if skip and not usual and link.w > LINK_END:
+                self.file_ends.append(self._link_end(link))
+            if new[0][1] in self.in_call or new[0][1] in self.files and not asked:
+                self.repeated.append((link, page.picture[link.y : link.y + link.h, link.x : link.x + link.w].copy()))
                 continue
             self.files.append(new[0][1])
             self.in_call.add(new[0][1])
@@ -1124,7 +1150,7 @@ class Desktop:
         note = f" {count} files (PDF or picture) that this page links to were opened for you and closed again." if count else ""
         if count and done < len(links):
             note += f" It links to {len(links) - done} more, which were not opened."
-        return pictures, note
+        return pictures, note, "some" if done < len(links) else "menu" if more else ""
 
     async def _short_link(self, page: Page) -> Target | None:
         """The link or button that holds only the searched text, such as a page number.
@@ -1370,7 +1396,7 @@ class Desktop:
         note = self._controls(self.page)
         if first:  # The rules are often one click away from the first page.
             try:
-                files, opened = await self._read_files()
+                files, opened, _ = await self._read_files()
             except StepError:
                 files, opened = [], ""
             if opened:
@@ -1576,6 +1602,7 @@ class Desktop:
         self.missing.clear()
         self.unseen, self.known_options = [], len(self.options)
         undecided = {}  # Lists that this call has only opened to see their options.
+        searched = False  # A record was searched for all links by their text, and with it the menu of all records.
         problem = []
         shown = None  # The page whose full pictures are the last ones.
         for index, step in enumerate(steps, 1):
@@ -1629,19 +1656,25 @@ class Desktop:
             if reading and self.kind == "http":
                 start = self.origin or start
                 if self.page is not start and not is_document and not self.dialog:
+                    names = [text for text in links or () if any(part in text.lower() for part in FILE_TEXTS)]
                     try:
-                        files, found = await self._read_files(start)
+                        files, found, left = await self._read_files(start, bool(names))
                     except StepError as exc:
-                        files, found = [], ""
+                        files, found, left = [], "", "some"
                         notes.append(f"A file that this page links to was not opened: {exc}")
                     if found:
                         notes[-1] += found
                         pictures += [(f"{title}: {label}", image) for label, image in files]
                         document, shown = True, None
-                    if links and self.page is not start:
+                    complete = not left or left == "menu" and searched
+                    if complete and names and not found:
+                        notes[-1] += " It links to no PDF file or picture that you did not see in this call."
+                    others = [text for text in links or () if not (complete and text in names)]
+                    if others and self.page is not start:
                         inside, new, is_document = await self._open_links(
-                            links, title, MAX_PICTURES - len(pictures), start
+                            others, title, MAX_PICTURES - len(pictures), start
                         )
+                        searched = searched or not complete
                         notes[-1] += f" Links inside it - {inside}."
                         pictures += new
                         document, shown = document or is_document, None

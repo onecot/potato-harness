@@ -43,6 +43,7 @@ from .model_calls import (
     THINK_TOKENS,
     Gateway,
     StandIn,
+    time_facts,
     create,
     listed_models,
     model_name,
@@ -478,6 +479,7 @@ def record_vision_step(
         extra["finish_reason"] = choice.finish_reason
     if record["error"]:
         extra["error_type"] = record["error"]
+    extra.update(time_facts(response))
     step = Step(
         step_id=len(trajectory.steps) + 1,
         source="agent",
@@ -509,6 +511,7 @@ def record_audit_step(
         extra["finish_reason"] = choice.finish_reason
     if record["error"]:
         extra["error_type"] = record["error"]
+    extra.update(time_facts(response))
     step = Step(
         step_id=len(trajectory.steps) + 1,
         source="agent",
@@ -713,6 +716,7 @@ async def ask_model(
                 **({"retry_wait_sec": waited} if waited else {}),
                 **({"first_sec": first} if (first := getattr(response, "first_piece_sec", None)) else {}),
                 **({"request_copies": copies} if copies > 1 else {}),
+                **({"copied": copied} if (copied := getattr(response, "copied", None)) else {}),
                 **({"length_recovery": True} if cut_off else {}),
                 **({"asked_again": len(unusable), "unusable_ids": unusable} if unusable else {}),
                 **({"stand_in": model} if model != own_model else {}),

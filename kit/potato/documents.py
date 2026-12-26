@@ -28,7 +28,7 @@ GROUP_PAGES = 10
 GROUP_BYTES = 4 * 1024 * 1024
 PARALLEL = 3
 MAX_TOKENS = 8192
-REQUEST_TIMEOUT = 45
+REQUEST_TIMEOUT = 90  # 5 to 30 seconds are usual. An answer that is still coming is not lost on a slow day.
 CALL_LIMIT = 150
 TIME_RESERVE = 60  # Left for the agent after this call.
 ASSEMBLE_RESERVE = 8  # Left to write the result file.
@@ -1239,7 +1239,7 @@ class DocumentReader:
                         {"role": "user", "content": content},
                     ],
                     max_tokens=MAX_TOKENS,
-                    stream=False,
+                    stream=True,
                     timeout=min(REQUEST_TIMEOUT, max(1, int(left))),
                     limit=left,
                 )

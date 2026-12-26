@@ -907,6 +907,50 @@ class FilesTest(IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.browser.page, "start")
 
+    def attach(self, *names: str) -> None:
+        """Give each mail one file, with the link at the same place."""
+        self.browser.shows_visited = True
+        for number, name in enumerate(names):
+            self.browser.pages[name] = FakePage([Item("text", 260, 100, f"Content of the file {name}")], document=True)
+            mail = self.browser.pages[f"m{number}"]
+            mail.items = [i for i in mail.items if i.to not in ("offer", "terms")] + [Item("link", 160, 100, name, name)]
+
+    async def test_files_that_were_named_are_searched_for_once(self):
+        names = ["IMG_0001.png", "IMG_0002.png", "IMG_0003.png"]
+        kinds = ["pdf", ".png", ".jp"]
+        self.attach(*names)
+        # The policy in the menu of the mails is a file, too. One of the names could be the text of that link.
+        for menu, extra in ((True, names), (False, [])):
+            if not menu:
+                for number in range(3):
+                    mail = self.browser.pages[f"m{number}"]
+                    mail.items = [i for i in mail.items if i.to != "policy"]
+            self.browser.log.clear()
+            self.desktop = Desktop("http")
+            await self.desktop.run("look", {}, self.env, 60)
+            with patch.object(FakeBrowser, "do_type", autospec=True, side_effect=FakeBrowser.do_type) as typed:
+                reply = await self.desktop.run(
+                    "read_records", {"records": ["M-001", "M-101", "M-201"], "links": names}, self.env, 60
+                )
+            opened = [name for _, name in self.browser.log if name.startswith("IMG")]
+            self.assertEqual(opened, [*names[: len(extra) // 3], *names])
+            # The files of the next mails are known by the end of their names.
+            searched = [text for call in typed.call_args_list if (text := call.args[1]["text"]).isascii()]
+            self.assertEqual(searched, ["M-001", *kinds, *extra, "M-101", "M-201"])
+            self.assertEqual("NOT opened" in reply.note, menu)
+            self.assertEqual(sum("Document that this page links to (1)" in title for title, _ in reply.pictures), 3)
+
+    async def test_another_file_at_the_place_of_a_known_one_is_opened(self):
+        self.attach("IMG_0003.png", "IMG_0003.png", "IMG_0008.png")
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.desktop.run("read_records", {"records": ["M-001", "M-101", "M-201"]}, self.env, 60)
+        files = [title for title, _ in reply.pictures if "Document" in title]
+        self.assertEqual(files, [f"Record M-{n}01: Document that this page links to (1)" for n in (0, 2)])
+        # Only a file that the model asks for by name is shown a second time.
+        again = await self.desktop.run("read_records", {"records": ["M-001"]}, self.env, 60)
+        self.assertFalse([title for title, _ in again.pictures if "Document" in title])
+        named = await self.desktop.run("read_records", {"records": ["M-201"], "links": ["IMG_0008.png"]}, self.env, 60)
+        self.assertTrue([title for title, _ in named.pictures if "Document" in title], named)
 
     async def test_pictures_of_a_record_come_with_it(self):
         names = ["IMG_1.png", "IMG_2.JPG", "IMG_3.jpeg", "IMG_4.png"]

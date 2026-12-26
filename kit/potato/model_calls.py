@@ -3,6 +3,7 @@
 import asyncio
 import os
 from collections.abc import Callable
+from statistics import median
 from time import time
 from uuid import uuid4
 
@@ -20,6 +21,11 @@ from .safety import sendable
 HEDGE_AFTER = {"v-flash": 15, "v-swift": 30, "v-pro": 50}
 # A streamed answer shows when it begins, so a hang is noticed sooner and a long answer is not sent twice.
 SILENCE = {"v-flash": 13, "v-swift": 15, "v-pro": 22}
+# Before the first piece. In 1,328 answers of V Pro it came after 1.7 seconds, and always within 10.
+# On a slow day the limit is this many times the usual wait.
+FIRST_PIECE = {"v-flash": 8, "v-swift": 9, "v-pro": 10}
+SLOWER = 4
+FASTEST = 1000  # Tokens per second. No model is that fast: the gateway has kept the answer until its end.
 MAX_COPIES = 3
 # The gateway of round 2 refuses more than 5 open requests of one task. A copy that was dropped may
 # still count for a moment, so one place stays free.
@@ -64,6 +70,27 @@ class Gateway:
         self.chat = client.chat
         self.model = model  # The full name of the worker's model.
         self.places = asyncio.Semaphore(MAX_OPEN)
+        self.waits: dict[str, list[float]] = {}  # Seconds until the answers of a model began.
+        self.streams = True  # False if streamed answers come in one piece at their end.
+
+    def heard(self, name: str, answer) -> None:
+        """Learn from a complete streamed answer."""
+        first, flow = getattr(answer, "first_piece_sec", None), getattr(answer, "flow_sec", None)
+        if first is None:
+            return
+        tokens = getattr(getattr(answer, "usage", None), "completion_tokens", 0) or 0
+        if tokens >= 100:
+            self.streams = flow > tokens / FASTEST
+        if self.streams:
+            self.waits.setdefault(name, []).append(first)
+
+    def patience(self, name: str) -> tuple[float, float]:
+        """Seconds without a piece of an answer before another copy is sent: before the first piece, and later."""
+        if not self.streams:
+            return (HEDGE_AFTER.get(name, 60),) * 2
+        silence = SILENCE.get(name, 60)
+        usual = median(self.waits[name][-9:]) if name in self.waits else 0
+        return min(silence, max(FIRST_PIECE.get(name, silence), SLOWER * usual)), silence
 
 
 class StandIn:
@@ -89,6 +116,11 @@ def thoughts(response) -> list[dict]:
     if not isinstance(text, str) or not text.strip():
         return []
     return [{"role": "user", "content": THOUGHTS.format(text=text.strip())}]
+
+
+def time_facts(response) -> dict:
+    """What create noted about a request, for the trace."""
+    return {name: value for name in ("request_sec", "copied") if (value := getattr(response, name, None))}
 
 
 def rate_limit_delay(exc, now: float) -> int:
@@ -137,7 +169,7 @@ async def create_patiently(client, *, timeout: float, spare: float = 0, **reques
 
 
 async def create(
-    client, *, model: str, timeout: float, limit: float = 0, hedge: bool = True, stream: bool = False,
+    client, *, model: str, timeout: float, limit: float = 0, stream: bool = False,
     think_tokens: int | None = None, **request
 ):
     """(response, copies sent). timeout covers all copies. Raises the first error if all fail.
@@ -145,7 +177,9 @@ async def create(
     The wait for a place comes before that. Both together take at most limit seconds.
     A streamed answer is stopped, with the finish reason "length", after think_tokens of thinking.
     """
-    after = (SILENCE if stream else HEDGE_AFTER).get(model.rsplit("/", 1)[-1], 60)
+    name = model.rsplit("/", 1)[-1]
+    gateway = client if isinstance(client, Gateway) else Gateway(client, model)
+    first, later = gateway.patience(name) if stream else (HEDGE_AFTER.get(name, 60),) * 2
     if "messages" in request:
         request["messages"] = sendable(request["messages"])
     loop = asyncio.get_running_loop()
@@ -157,16 +191,19 @@ async def create(
             await asyncio.wait_for(places.acquire(), latest - loop.time())
         except TimeoutError:
             raise _no_answer() from None
-    end = min(latest, loop.time() + timeout)
+    started = loop.time()
+    end = min(latest, started + timeout)
     tasks: list[asyncio.Task] = []
-    heard = loop.time()  # When a copy was sent or a piece of an answer arrived.
+    copied: list[dict] = []  # When and why each further copy was sent.
+    heard, begun = started, False  # When a copy was sent or a piece of an answer arrived, and which of both.
 
     def alive() -> None:
-        nonlocal heard
-        heard = loop.time()
+        nonlocal heard, begun
+        heard, begun = loop.time(), True
 
     def send() -> asyncio.Task:
-        alive()
+        nonlocal heard, begun
+        heard, begun = loop.time(), False
         left = max(1, round(end - loop.time()))
         if stream:
             call = _streamed(client, alive, think_tokens, model=model, timeout=left, **request)
@@ -181,8 +218,8 @@ async def create(
     error = None
     try:
         while pending:
-            now = loop.time()
-            again = hedge and len(tasks) < MAX_COPIES and end - now > after
+            now, after = loop.time(), later if begun else first
+            again = len(tasks) < MAX_COPIES and end - now > after
             full = places is not None and places.locked()  # Then look again a little later.
             done, pending = await asyncio.wait(
                 pending,
@@ -191,15 +228,22 @@ async def create(
             )
             for task in done:
                 if task.exception() is None:
-                    return task.result(), len(tasks)
+                    answer = task.result()
+                    if stream:
+                        gateway.heard(name, answer)
+                    if hasattr(answer, "choices"):
+                        answer.request_sec = round(loop.time() - started, 1)
+                        answer.copied = copied
+                    return answer, len(tasks)
                 error = error or task.exception()
             if done:
                 continue  # A failed copy. Another one may still answer.
             if not again:
                 raise error or _no_answer()
-            if loop.time() - heard >= after - 0.01 and not (places and places.locked()):
+            if loop.time() - heard >= (later if begun else first) - 0.01 and not (places and places.locked()):
                 if places:
                     await places.acquire()  # Free, so this does not wait.
+                copied.append({"after_sec": round(loop.time() - started, 1), "begun": begun})
                 pending.add(send())
         raise error
     finally:
@@ -225,6 +269,8 @@ async def _streamed(
     pieces = await client.chat.completions.create(
         stream=True, stream_options={"include_usage": True}, **request
     )
+    if hasattr(pieces, "choices"):  # The whole answer, although a stream was asked for.
+        return pieces
     answer = {"object": "chat.completion", "usage": None}
     text: dict[str, list[str]] = {"content": [], "reasoning_content": []}
     calls: dict[int, dict] = {}
@@ -273,4 +319,5 @@ async def _streamed(
             call["id"] = call["id"] or f"call-{uuid4().hex[:12]}"
     answer["choices"] = [{"index": 0, "finish_reason": finish, "logprobs": None, "message": message}]
     answer["first_piece_sec"] = round(first - started, 1)
+    answer["flow_sec"] = loop.time() - first
     return ChatCompletion.construct(**answer)

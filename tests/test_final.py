@@ -73,7 +73,7 @@ class FinalTest(FinalBase):
 
         async def create(**request):
             self.sent.append(request)
-            answer = left.pop(0) if request["stream"] else APITimeoutError(REQUEST)
+            answer = left.pop(0) if "tools" in request else APITimeoutError(REQUEST)
             if isinstance(answer, Exception):
                 raise answer
             return answer

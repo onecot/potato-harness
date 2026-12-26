@@ -92,7 +92,7 @@ class BrokenPartTest(FinalBase):
         async def create(**request):
             json.dumps(request["messages"], ensure_ascii=False).encode()
             self.sent.append(request)
-            if request["stream"]:
+            if "tools" in request:
                 return left.pop(0) if left else use("finish")
             raise APITimeoutError(REQUEST)
 
@@ -204,7 +204,7 @@ class RefusedRequestTest(FinalBase):
         left = list(answers)
 
         async def create(**request):
-            if not request["stream"]:
+            if "tools" not in request:
                 raise APITimeoutError(REQUEST)
             self.sent.append(request)
             if wrong(request):

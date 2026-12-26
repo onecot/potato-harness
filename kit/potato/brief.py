@@ -107,7 +107,7 @@ async def write_brief(
                 {"role": "user", "content": case},
             ],
             max_tokens=BRIEF_MAX_TOKENS,
-            stream=False,
+            stream=True,
             timeout=timeout,
             reasoning_effort="medium",
         )
