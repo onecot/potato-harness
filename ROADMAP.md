@@ -575,8 +575,8 @@ Kết quả kiểm tra ngày 26/12/2026:
 - Toàn bộ test ngoại tuyến đạt. Sáu bộ test chính đạt cả khi chạy bên trong image.
 - Bước tự kiểm của BTC báo `OK 3.12.16 harbor 0.27.0`. Tệp `image.tar.gz` nặng 294,5 MB, `code.zip` nặng 0,5 MB, mã trong hai tệp giống hệt nhau.
 - Sáu bài mẫu có chấm, mỗi nhóm D1–D6 một bài, chạy bên trong image: cả sáu đều được 1,0.
-- Sáu bài Public nặng (D2–D5, có hai bài màn hình và một bài thư), cũng chạy trong image: ba bài tệp trùng với đáp án tự tính, ba bài còn lại trùng với bài của lô V4.3 đã kiểm tra tay.
-- Cả 12 lượt chạy trong image mở nhiều nhất 4 yêu cầu cùng lúc, 14 yêu cầu và 125 nghìn token mỗi phút (hạn mức là 5, 30 và 300 nghìn). Nạp harness mất 3–5 giây. Sáu lượt có đo bộ nhớ dùng nhiều nhất 323 MB trong 4 GB.
+- Chín bài Public nặng (D2–D5, có hai bài màn hình, một bài thư và bốn bài nhiều ảnh quét), cũng chạy trong image: sáu bài tệp trùng với đáp án tự tính, ba bài còn lại trùng với bài của lô V4.3 đã kiểm tra tay.
+- Cả 15 lượt chạy trong image mở nhiều nhất 4 yêu cầu cùng lúc, 14 yêu cầu và 125 nghìn token mỗi phút (hạn mức là 5, 30 và 300 nghìn). Nạp harness mất 3–5 giây. Chín lượt có đo bộ nhớ dùng nhiều nhất 323 MB trong 4 GB.
 
 Chưa chạy: cả 100 bài Public với đúng bản này. Khoản chờ do hết hạn mức trong các lượt trên đến từ việc chạy tới 6 bài cùng lúc trên một key, nên lô vẫn giữ `-n 3`.
 
