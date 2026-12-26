@@ -2627,12 +2627,32 @@ def confirm_request(result: dict) -> dict | None:
     return None if fields is None else {"url": actions[0], "fields": fields}
 
 
+def _form_kind(action: str) -> str:
+    """The same for one form on the pages of all records."""
+    return re.sub(r"[^/?&=]*\d[^/?&=]*", "#", urlsplit(action)._replace(scheme="", netloc="").geturl())
+
+
 def post_sender(
     allowed: list, session_path: str = SESSION_PATH, log_path: str = POST_LOG
 ):
     """Build the web_post function that is predefined in run_python."""
     origins = {tuple(item) for item in allowed}
     lock = threading.Lock()
+    known: set[str] = set()
+
+    def show_next_forms(url, result):
+        """A new record often takes its lines on its own page. Scripts that print only the title miss that."""
+        known.add(_form_kind(url))
+        for form in result.get("forms", []):
+            names = [f["name"] for f in form["fields"] if f.get("name") and f["type"].lower() not in ("hidden", "submit")]
+            kind = _form_kind(form["action"])
+            if form["method"] != "POST" or not names or kind in known or form["action"] in result.get("confirm_actions", []):
+                continue
+            known.add(kind)
+            print(
+                f"web_post: the page that came back, {result.get('title') or url!r}, also has this form: "
+                f"POST {form['action']} with {', '.join(names)}"
+            )
 
     def send(url, fields, repeat, as_json):
         try:
@@ -2683,6 +2703,8 @@ def post_sender(
     def web_post(url, fields, json=False, repeat=False) -> dict:
         with lock:  # Threads must not send the same request side by side.
             result = send(url, fields, repeat, bool(json))
+            if not result.get("error"):
+                show_next_forms(url, result)
         return {**result, "confirm": confirm_request(result)}
 
     return web_post

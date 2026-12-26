@@ -6,6 +6,7 @@ import os
 import shlex
 import tempfile
 import threading
+from contextlib import redirect_stdout
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -753,6 +754,14 @@ class FormHandler(BaseHTTPRequestHandler):
             self.reply(400, "<title>Lỗi</title><p>Thiếu lý do</p>")
         elif self.path == "/drop":
             self.close_connection = True
+        elif self.path == "/order":
+            order = "/order/DH-" + fields["id"][0]
+            self.reply(
+                200,
+                f'<title>Đơn {order[7:]}</title><form method="post" action="{order}/items"><input name="sku">'
+                '<input name="qty"><input type="hidden" name="v" value="1"><button>Thêm</button></form>'
+                f'<form method="post" action="{order}/cancel"><button>Hủy</button></form>',
+            )
         else:
             self.reply(200, "<title>Phiếu 7</title><p>Đã lưu</p>")
 
@@ -801,6 +810,16 @@ class WebPostTest(TestCase):
         self.assertEqual(len(self.sent()), 3)
         if os.name == "posix":
             self.assertEqual(self.log.stat().st_mode & 0o777, 0o600)
+
+    def test_new_form_on_the_page_that_comes_back_is_named_once(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.post("/order", {"id": 1})
+            self.post("/order", {"id": 2})
+            self.post("/order/DH-1/items", {"sku": "A", "qty": 2})
+            self.post("/approve", {"id": 7})  # Its confirmation form is reported by needs_confirmation.
+        self.assertEqual(out.getvalue().count("web_post:"), 1)
+        self.assertIn(f"'Đơn DH-1', also has this form: POST {self.base}/order/DH-1/items with sku, qty", out.getvalue())
 
     def test_unknown_outcome_waits_and_client_error_may_be_sent_again(self):
         for attempt in range(2):
