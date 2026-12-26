@@ -190,6 +190,7 @@ confirmation and result pages. Do the remaining changes in one loop with web_pos
 r["needs_confirmation"], check r["text"], then send web_post(**r["confirm"]). Print each record's ID and
 final status. HTTP 200 does not prove a change was saved: read the changed records back with web_pages.
 An identical request is never sent twice, so a corrected loop can run again safely.
+Leave a field empty if neither the task nor the documents say what goes into it, such as a note.
 """
 
 # With audit on, the first change is reviewed together with the saved answer.
@@ -268,7 +269,8 @@ Order of work
    Signature: find the box of the role that the rules name and look for ink in exactly that box. A printed
    name or title is not a signature, and an empty box of another role does not matter. Stamp: look for
    its color, shape and text where the rules require it.
-4. Carry out the decision with the code from the rules. Before the final confirmation compare record ID,
+4. Carry out the decision with the code from the rules. Leave a field empty if neither the task nor the
+   rules say what goes into it, such as a note. Before the final confirmation compare record ID,
    action, code and text with your notes. Then check the new state of that record on the screen.
    Never repeat a change before you have checked that the first try was not saved.
 5. Finish when every record in scope is done, checked and reported. Never guess missing data."""
