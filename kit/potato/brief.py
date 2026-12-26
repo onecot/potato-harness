@@ -65,7 +65,9 @@ MEANINGS = (
     (
         r"(?:thao tác|việc) nào khác|no other action",
         "No other action: make exactly the changes and send exactly the messages that the task and its "
-        "documents ask for. A record or letter that fits none of the named cases gets no order, note or reply.",
+        "documents ask for. A record or letter that fits none of the named cases gets no order, note or reply. "
+        "The same holds for a kind that is named only to say what it does not get, as in \"letters that only ask "
+        "for a price get no order\": they get no reply either, even if they ask for one.",
     ),
 )
 

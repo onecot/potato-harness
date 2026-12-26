@@ -33,6 +33,8 @@ _NUMBER_NOTE = re.compile(r"\W*(?:số|tổng|int|integer|number|float)\b|.*\bs�
 _CODE_NOTE = re.compile(r"\bsố (?:hiệu|phiếu|đơn|đề nghị|hóa đơn|hoá đơn|hợp đồng)\b(?! đã)", re.I)
 _LIKE_NUMBER = re.compile(r"(?:[-+]?\d[\d.,\s]*(?:đ|đồng|vnd|₫|%)?)?", re.I)
 _CODE = re.compile(r"[A-ZĐ][A-Z0-9Đ]*?(?:[-_/.][A-Z0-9Đ]+?)*?[-_/.]?")
+_FILE = re.compile(r".*\w\.(?:pdf|docx?|xlsx?|csv|txt|json|xml|png|jpe?g|eml|zip|gz|html?)", re.I | re.S)
+_FILE_NOTE = re.compile(r"\b(?:tệp|tập tin|file|đường dẫn|path)\b", re.I)
 
 
 @dataclass
@@ -153,11 +155,20 @@ def _date_form(text: str) -> re.Pattern | None:
     return re.compile(form + re.sub(r"\d", r"\\d", re.escape(text[place:])))
 
 
+def _other_name(note: str, value: str) -> bool:
+    """Whether a file name stands where <mã ...> asks for a code, or something else for <tên tệp ...>."""
+    if re.match(r"\W*(?:mã|code|id)\b", note, re.I):
+        return bool(_FILE.fullmatch(value)) and not _FILE_NOTE.search(note)
+    return bool(re.match(r"\W*(?:tên )?(?:tệp|tập tin|file)\b", note, re.I)) and not re.search(r"\.\w{1,8}$", value)
+
+
 def _fits(shape: Shape, value: str) -> bool:
     """Whether a text can stand where the sample has this one."""
     sample = shape.text
     if re.fullmatch(r"<[^<>]*>|\.{2,}|…", value) or value == sample and re.match(r"M[AÃ]_", sample):
         return False  # The sample itself was left in the answer.
+    if (shape.kind == "free" or re.fullmatch(r"<[^<>]*>", sample)) and _other_name(sample.strip("<>"), value):
+        return False
     if shape.kind == "free":
         return True
     if start := _start(sample):

@@ -51,6 +51,14 @@ class DifferencesTest(unittest.TestCase):
                 self.assertEqual(found(json.dumps({"ma": sample}), {"ma": right}), [])
                 self.assertEqual(len(found(json.dumps({"ma": sample}), {"ma": wrong})), 1)
 
+    def test_codes_and_file_names_are_not_mixed_up(self):
+        sample = '{"hop_le": ["<mã>", ...], "trung": [["<tên tệp gốc 1>", "<tên tệp gốc 2>"], ...], "nguon": <mã tệp>}'
+        right = {"hop_le": ["GPKD", "HD.01"], "trung": [["a_01.pdf", "a_02.dwg"]], "nguon": "x.pdf"}
+        self.assertEqual(found(sample, right), [])
+        [line] = found(sample, {**right, "hop_le": ["a_01.pdf", "GPKD", "b.docx"]})
+        self.assertIn('hop_le[] has "a_01.pdf", "b.docx", but the format in the task shows "<mã>"', line)
+        self.assertEqual(len(found(sample, {**right, "trung": [["GPKD", "a_02.pdf"]]})), 1)
+
     def test_unclear_samples_pass(self):
         for sample, value in (
             ("0000...", "1234567"), ("...", "gì cũng được"), ("Nguyễn...", "Trần An"), ("Kho A", "Kho B"), ("<mã>", "X"),
