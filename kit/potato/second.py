@@ -62,17 +62,20 @@ _ORDER = re.compile(
     r"(?<!số )thứ tự|trình tự|lần lượt|s[ắa]p x[ếe]p|(?:sắp|xếp|liệt kê) (?:theo|từ|hạng|thứ)|(?:tăng|giảm) dần|"
     r"bảng chữ cái|theo (?:thời gian|vần|alphabet)|(?:đầu|cuối) (?:danh sách|bảng)|(?:dòng|hàng) cuối|(?:trên|dưới) cùng|"
     r"từ trên xuống|từ (?:lớn|nhỏ|cao|thấp|nhiều|ít|mới|cũ|sớm|muộn|a)\b[^.\n]{0,20} (?:đến|tới|xuống|lên|về) |"
-    r"nhất [^.,;\n]{0,12}(?:trước|đầu|trên)\b|\btop \d|"
+    r"nhất [^.,;\n]{0,12}(?:trước|đầu|trên)\b|\btop[ -]?\d|giữ (?:nguyên )?vị trí (?:các )?(?:dòng|hàng)|"
     r"(?<![\w./-])(?:[2-9]|\d\d|hai|ba|bốn|mười) (?!ngày|tuần|tháng|năm)[^.,;:\n]{1,40} nhất\b|"
     r"\bsort|\border(?:ed)? by\b|\bin [\w ]{0,30}order\b|\b(?:a|de)scending|\balphabetical|\bchronological|\branked\b|"
-    r"\b(?:new|old|larg|high|low|small)est first", re.I,
+    r"\b(?:keep|preserve|same) (?:the )?(?:original )?order\b|\b(?:highest to lowest|lowest to highest)\b|"
+    r"\b(?:(?:new|old|larg|high|low|small|earli|lat)est|most recent) first", re.I,
 )
 _ONE_EACH = re.compile(
     r"mỗi [^.\n]{1,40}? (?:một|1) (?:dòng|hàng)\b|mỗi (?:dòng|hàng) (?:là |ghi )?(?:một|1) |"
     r"(?:một|1) (?:dòng|hàng) (?:cho )?mỗi |\bone (?:row|line) (?:per|for each) ", re.I,
 )
-_SHEET = re.compile(r"""\b(?:sheet|tab|trang tính)\b(?:(?!cột|dòng)[^`"“*\n]){0,25}[`"“*]+([^`"“”*\n]{1,31})""", re.I)
-_QUOTED = re.compile(r"""[`"“*]([^`"“”*\n]{1,31})(?=[`"”*])""")
+_SHEET = re.compile(
+    r"""\b(?:sheet|tab|trang tính)\b[ \t]*(?:(?:có tên|tên|named|called|là)[ \t]*){0,2}[:=]?[ \t]*"""
+    r"""(?:[`"'“‘]|\*{1,2})([^`"'“”‘’*\n]{1,31})(?:[`"'”’]|\*{1,2})""", re.I,
+)
 
 # Both scripts are executed inside the task container in isolated mode. This one runs the program as
 # a user who cannot change the files of the task, with the output folder replaced by its own.
@@ -146,7 +149,7 @@ def equal(a, b):
     a, b = plain(a), plain(b)
     if type(a) is float and type(b) is float:
         return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-6)
-    return a == b or prose(a) and prose(b)
+    return type(a) is type(b) and (a == b or prose(a) and prose(b))
 
 def note(where, a, b):
     found.append([where, a, b])
@@ -158,10 +161,10 @@ def values(where, a, b, placed=False):
         compared += 1
     elif isinstance(a, dict) and isinstance(b, dict):
         for key in [*a, *(key for key in b if key not in a)]:
-            values(f"{where}.{key}" if where else str(key), a.get(key, MISSING), b.get(key, MISSING))
+            values(f"{where}.{key}" if where else str(key), a.get(key, MISSING), b.get(key, MISSING), placed)
     elif isinstance(a, list) and isinstance(b, list):
         if a and b and all(isinstance(item, dict) for item in a + b):
-            records(where, a, b)
+            records(where, a, b, placed)
         elif (any(isinstance(item, (dict, list)) for item in a + b) and len(a) == len(b)
               and Counter(map(form, a)) != Counter(map(form, b))):
             for number, pair in enumerate(zip(a, b)):
@@ -180,17 +183,19 @@ def whole(where, a, b, placed=False):
     # Items that have no key: what is only in one of the two.
     global compared
     compared += max(len(a), len(b))
-    left, right = Counter(map(form, a)), Counter(map(form, b))
-    only_a, only_b = list((left - right).elements()), list((right - left).elements())
+    # Python counts True and 1 as one key. Keep JSON booleans distinct from amounts.
+    left, right = ([(type(x), x) for x in map(form, side)] for side in (a, b))
+    counts_a, counts_b = Counter(left), Counter(right)
+    only_a, only_b = ([x for _, x in diff.elements()] for diff in (counts_a - counts_b, counts_b - counts_a))
     if only_a or only_b:
         note(f"{where}: only in", only_a, only_b)
-    elif [form(item) for item in a] != [form(item) for item in b]:
+    elif left != right:
         # Names and records can be a mere set. Numbers, dates and repeated items have a meaning by their place.
-        loose = not placed and len(left) == len(a) and all(
-            isinstance(text, str) and re.search(r"[^\W\d_]", text) for text in left)
+        loose = not placed and len(counts_a) == len(a) and all(
+            kind is str and re.search(r"[^\W\d_]", text) for kind, text in left)
         (orders if loose else found).append([f"{where}: same items, other order", a, b])
 
-def records(where, a, b):
+def records(where, a, b, placed=False):
     for key in a[0]:
         left, right = ({str(plain(row.get(key))): row for row in rows} for rows in (a, b))
         common = left.keys() & right.keys()
@@ -199,20 +204,20 @@ def records(where, a, b):
         for name in [*left, *(name for name in right if name not in left)]:
             place = f"{where}[{key}={name}]"
             if name in common:
-                values(place, left[name], right[name])
+                values(place, left[name], right[name], True)
             else:
                 note(place, left.get(name, MISSING), right.get(name, MISSING))
         if [n for n in left if n in common] != [n for n in right if n in common]:
-            orders.append([f"{where}: same records, other order", list(left), list(right)])
+            (found if placed else orders).append([f"{where}: same records, other order", list(left), list(right)])
         return
-    whole(where, a, b)
+    whole(where, a, b, placed)
 
 def table(where, a, b):
     if (a and b and a[0] == b[0] and len(set(a[0])) == len(a[0]) and len(a) > 1 and len(b) > 1
             and max(map(len, a + b)) == len(a[0])):
         records(where, *([dict(zip(rows[0], row)) for row in rows[1:]] for rows in (a, b)))
     else:
-        whole(where, *([[plain(value) for value in row] for row in rows] for rows in (a, b)))
+        whole(where, *([[plain(value) for value in row] for row in rows] for rows in (a, b)), placed=True)
 
 def book(path, computed=False):
     import openpyxl
@@ -247,7 +252,7 @@ def partners(a, b):
     # Sheets with the same name, then those with the most equal cells, else by their place.
     pairs = {title: title for title in a if title in b}
     left, right = (
-        {title: Counter(plain(value) for row in rows for value in row if value is not None)
+        {title: Counter(plain(value) for row in rows for value in row if plain(value) != "")
          for title, rows in side.items() if title not in pairs} for side in (a, b))
     for one, two in sorted(product(left, right), key=lambda pair: -sum((left[pair[0]] & right[pair[1]]).values())):
         if one not in pairs and two not in pairs.values():
@@ -266,7 +271,8 @@ def sheets(where, a, b):
         if other is None:
             note(f"{place}: sheet", *("there" if title in side else MISSING for side in (a, b)))
             continue
-        if other != title and (other in spec["names"] or path in spec["named"] and title not in spec["names"]):
+        names = spec["names"].get(path, [])
+        if other != title and names and (other in names or title not in names):
             note(f"{where}: name of the sheet", title, other)
         if path in spec["free"]:
             table(place, a[title], b[other])
@@ -351,6 +357,19 @@ def program_of(answer: str) -> str | None:
     """The program in an answer, or None if it has none."""
     blocks = re.findall(r"```(?:python|py)?[ \t]*\n(.*?)(?:```|\Z)", answer, re.S)
     return max(blocks, key=len).strip() or None if blocks else None
+
+
+def sheet_names(task: str, path: str, paths: list[str]) -> list[str]:
+    """Sheet titles explicitly associated with this output, including a title before its path."""
+    if not path.lower().endswith((".xlsx", ".xlsm")):
+        return []
+    start = task.find(path)
+    if start < 0:
+        return _SHEET.findall(task) if len(paths) == 1 else []
+    prefix = task[:start].rsplit("\n", 1)[-1]
+    if "/app/files/" in prefix or any(other in prefix for other in paths):
+        prefix = ""
+    return _SHEET.findall(prefix + part_about(task, path, paths))
 
 
 def any_order(task: str, inputs: str, path: str, paths: list[str]) -> bool:
@@ -492,9 +511,7 @@ class SecondSolution:
         spec = {
             "paths": self.paths, "output": OUTPUT, "second": f"{self.folder}/output", "shown": SHOWN,
             "free": [path for path in self.paths if any_order(task, inputs, path, self.paths)],
-            # What the task or an input calls a sheet, and the outputs whose sheet the task names.
-            "names": [*_QUOTED.findall(task), *_SHEET.findall(inputs)],
-            "named": [path for path in self.paths if _SHEET.search(part_about(task, path, self.paths))],
+            "names": {path: sheet_names(task, path, self.paths) for path in self.paths},
         }
         try:
             result = await _script(

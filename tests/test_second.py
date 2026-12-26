@@ -58,8 +58,7 @@ class Folders(IsolatedAsyncioTestCase):
             "paths": paths, "output": str(self.mine),
             "second": str(self.other), "shown": 25,
             "free": [path for path in paths if task and second.any_order(task, inputs, path, paths)],
-            "names": second._QUOTED.findall(task),
-            "named": [path for path in paths if second._SHEET.search(task)],
+            "names": {path: second.sheet_names(task, path, paths) for path in paths},
         }
         result = await second._script(self.environment(), second._COMPARE_SCRIPT, spec, timeout=60)
         return result["compared"], [tuple(item) for item in result["items"]]
@@ -111,13 +110,28 @@ class CompareTest(Folders):
         task = f"Ghi danh sách mã vào {self.mine}/answer.json."
         self.write("answer.json", ["AA", "BB"], ["BB", "AA"])
         self.assertEqual(await self.compare("answer.json", task=task), (2, []))
-        for rule in ("Liệt kê theo tên.", "Sort by name.", "Giữ thứ tự trong sổ."):
+        for rule in ("Liệt kê theo tên.", "Sort by name.", "Giữ thứ tự trong sổ.", "Keep the original order.",
+                     "Giữ nguyên vị trí các dòng.", "Top-3.", "Earliest first.", "Highest to lowest."):
             self.assertTrue((await self.compare("answer.json", task=task, inputs=rule))[1])
         for right in (["BB", "CC"], ["AA", "AA", "BB"]):
             self.write("answer.json", ["AA", "BB"], right)
             self.assertTrue((await self.compare("answer.json", task=task))[1])
         self.write("answer.json", [2, 1], [1, 2])
         self.assertTrue((await self.compare("answer.json", task=task))[1])
+
+    async def test_only_the_outer_list_is_unordered(self):
+        task = f"Ghi danh sách vào {self.mine}/answer.json."
+        rows = [{"id": "A"}, {"id": "B"}]
+        for left, right in (([rows], [rows[::-1]]),
+                            ([{"id": "A", "tags": ["X", "Y"]}], [{"id": "A", "tags": ["Y", "X"]}]),
+                            ([True, "A"], [1, "A"]), ({"ok": False}, {"ok": 0})):
+            self.write("answer.json", left, right)
+            self.assertTrue((await self.compare("answer.json", task=task))[1])
+
+    async def test_a_header_cannot_move_with_the_rows(self):
+        task = f"Ghi mỗi khách một dòng vào {self.mine}/table.csv."
+        self.write("table.csv", "key,n\na,3\nb,8", "a,3\nkey,n\nb,8")
+        self.assertTrue((await self.compare("table.csv", task=task))[1])
 
     async def test_csv_records_can_move_but_cell_changes_are_reported(self):
         task = f"Ghi mỗi khách một dòng vào {self.mine}/table.csv."
@@ -158,6 +172,11 @@ class CompareTest(Folders):
         self.assertEqual(await self.compare("data.xlsx"), (2, []))
         self.assertEqual(await self.compare("data.xlsx", task="Dùng sheet `Actual`."), (2, []))
         self.assertTrue((await self.compare("data.xlsx", task="Dùng sheet `Forecast`."))[1])
+        path = f"{self.mine}/data.xlsx"
+        self.assertTrue((await self.compare("data.xlsx", task=f"Tạo sheet 'Tổng hợp' trong {path}."))[1])
+        self.assertTrue((await self.compare("data.xlsx", task=f'Ghi {path}, sheet "X", cột "Actual".'))[1])
+        self.assertFalse((await self.compare("data.xlsx", task=f'Ghi "Forecast" vào {path}.',
+                                             inputs='File vào có sheet "Forecast".'))[1])
         book.active["B1"] = 12
         book.save(self.other / "data.xlsx")
         self.assertEqual(await self.compare("data.xlsx"), (2, [("data.xlsx Actual!B1", "10", "12")]))
