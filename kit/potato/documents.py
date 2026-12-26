@@ -9,6 +9,8 @@ from difflib import SequenceMatcher
 from time import monotonic as _monotonic
 from time import time
 
+import cv2
+import numpy as np
 from harbor.environments.base import BaseEnvironment
 from openai import RateLimitError
 
@@ -36,6 +38,7 @@ CHUNK_CHARS = 60_000  # One exec argument is limited to about 128 KB.
 DOUBLE_PAGES = 10  # Up to this many pages are read by a second model too: one more request.
 DOUBLE_PATIENCE = 12  # Seconds to wait for the second reading when the first one is there.
 MAX_DIFFERENCES = 15
+SMALL_SIDE = 1200  # Pixels. Both readers misread small handwritten digits, but not at twice the size.
 ALIKE = "Two models read this file alike. Do not open it again to check the text."
 
 TRANSCRIBE_PROMPT = """Transcribe every page image exactly for a text-only reader. Return plain text only, no commentary.
@@ -77,6 +80,11 @@ READ_DOCUMENTS = {
 USAGE = (
     "docs = json.load(open(result_path)) maps each path to its full text. Transcriptions can "
     "contain small reading errors, so check a doubtful page with read_pdf pages=[n] or view_image."
+)
+GROUPED = (
+    "Some numbers are written in groups with different separators, for example '{}'. A search must allow "
+    r"that: re.findall(r'\d(?:[ .\u2013-]{{0,3}}\d){{7,}}', text) finds the whole number, and re.sub(r'\D', '', "
+    "number) gives its digits. Count what you found against the lines of the text."
 )
 
 # Runs in the task container. Texts stay there; only the manifest is printed.
@@ -474,7 +482,7 @@ print(json.dumps(out))
 
 # Merge local texts with transcriptions, write the result file and cut the inline copies.
 _ASSEMBLE = r"""
-import base64, json, os, sys
+import base64, json, os, re, sys
 
 folder, budget = sys.argv[1], int(sys.argv[2])
 first = sys.argv[3]
@@ -531,7 +539,14 @@ def cut(entry, text, size):
     head = (size - 7) * 2 // 3
     return text[:head] + "\n[...]\n" + text[-(size - 7 - head):]
 
-print(json.dumps({"result_path": result_path, "files": [
+# A number such as 012 345 - 678 901: a simple pattern finds only a part of it.
+grouped = ""
+for text in texts:
+    for found in re.finditer(r"(?<!\d)\d{3,4}(?:(?: | ?[-\u2013] ?)\d{3,4}){2,4}(?!\d)", text):
+        if len(set(re.findall(r"\D+", found[0]))) > 1:
+            grouped = grouped or found[0]
+
+print(json.dumps({"result_path": result_path, "grouped": grouped, "files": [
     {"text": cut(e, t, n), "shortened": n < len(t)}
     for e, t, n in zip(manifest["files"], texts, take)]}))
 """
@@ -589,6 +604,23 @@ def reading_differences(first: str, second: str) -> list[str]:
         one, two = " ".join(words[a:b]) or "nothing", " ".join(others[c:d]) or "nothing"
         found.append(" ".join([*words[max(0, a - 3) : a], f"[{one}] or [{two}]"]))
     return found
+
+
+def picture_url(encoded: str, enlarge: bool) -> str:
+    """The data URL of a picture, at twice its size if it is small."""
+    if enlarge:
+        try:
+            data = np.frombuffer(base64.b64decode(encoded), np.uint8)
+            stored = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+            # Without its alpha channel, a transparent background can become black.
+            if stored is not None and max(stored.shape[:2]) <= SMALL_SIDE and stored.shape[2:] != (4,):
+                picture = cv2.resize(cv2.imdecode(data, cv2.IMREAD_COLOR), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+                done, larger = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                if done:
+                    return f"data:image/jpeg;base64,{base64.b64encode(larger).decode('ascii')}"
+        except (cv2.error, ValueError):
+            pass
+    return f"data:image/{'png' if encoded.startswith('iVBOR') else 'jpeg'};base64,{encoded}"
 
 
 def page_groups(pages: list[dict]) -> list[list[dict]]:
@@ -780,6 +812,7 @@ class DocumentReader:
         self, pages, environment, end, texts, failures, parallel: int = PARALLEL, double: bool = False
     ) -> None:
         limit = asyncio.Semaphore(parallel)
+        enlarge = len(pages) <= DOUBLE_PAGES  # A larger picture costs four times the tokens.
 
         def keep(page: dict, text: str, complete: bool = True) -> None:
             texts.setdefault(str(page["index"]), {})[str(page["page"])] = text
@@ -803,8 +836,7 @@ class DocumentReader:
                 ready = []
                 for page, encoded in zip(group, data):
                     if encoded:
-                        media = "png" if encoded.startswith("iVBOR") else "jpeg"
-                        ready.append({**page, "url": f"data:image/{media};base64,{encoded}"})
+                        ready.append({**page, "url": picture_url(encoded, enlarge)})
                     else:
                         failures[page["label"]] = "image could not be read"
                 if double:
@@ -960,5 +992,5 @@ class DocumentReader:
             "count": len(files),
             "files": files,
             "errors": errors,
-            "usage": USAGE,
+            "usage": f"{USAGE} {GROUPED.format(output['grouped'])}" if output.get("grouped") else USAGE,
         }

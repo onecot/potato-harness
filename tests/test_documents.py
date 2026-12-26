@@ -1,6 +1,7 @@
 """Offline tests for read_documents. Container steps run locally; poppler is faked."""
 
 import asyncio
+import base64
 import json
 import re
 import shlex
@@ -13,7 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import cv2
 import httpx
+import numpy as np
 import test_agent
 from openai import APITimeoutError, RateLimitError
 from potato.agent import DOCUMENTS_PROMPTS, SYSTEM_PROMPT, WEB_PROMPT, Potato
@@ -24,10 +27,12 @@ from potato.documents import (
     FALLBACK_MODEL,
     INLINE_CHARS,
     MAX_DIFFERENCES,
+    SMALL_SIDE,
     TRANSCRIBE_PROMPT,
     DocumentReader,
     page_groups,
     parse_pages,
+    picture_url,
     reading_differences,
 )
 from potato.tools import ToolArgumentsError, document_texts, images_feedback, parse_call, tool_definitions
@@ -167,6 +172,33 @@ class ReadTest(Base):
         )
         self.assertEqual(result["errors"], [])
         self.assertIn("json.load", result["usage"])
+
+    async def test_numbers_in_groups_with_different_separators_are_pointed_out(self):
+        plain = self.write("a.txt", "Mã 0004 2391 0983, ngày 2026-01-01, 1.250.000 đ, 079 557 115 195".encode())
+        self.assertNotIn("written in groups", (await self.read([plain]))["usage"])
+        mixed = self.write("b.txt", "Số định danh | 092 010 - 988 040 | [tick]".encode())
+        usage = (await self.read([plain, mixed]))["usage"]
+        self.assertIn("for example '092 010 - 988 040'", usage)
+        pattern = re.search(r"re\.findall\(r'(.+?)', text\)", usage)[1]
+        self.assertEqual(re.findall(pattern, Path(mixed).read_text(encoding="utf-8")), ["092 010 - 988 040"])
+
+    async def test_small_pictures_are_sent_at_twice_their_size_in_small_sets(self):
+        def size(width: int, channels: int = 3) -> tuple[bytes, tuple[int, int]]:
+            data = cv2.imencode(".png", np.full((60, width, channels), 200, np.uint8))[1].tobytes()
+            url = picture_url(base64.b64encode(data).decode(), True)
+            sent = np.frombuffer(base64.b64decode(url.split(",", 1)[1]), np.uint8)
+            return url[:15], cv2.imdecode(sent, cv2.IMREAD_COLOR).shape[:2]
+
+        self.assertEqual(size(90), ("data:image/jpeg", (120, 180)))
+        self.assertEqual(size(SMALL_SIDE + 10), ("data:image/png;", (60, SMALL_SIDE + 10)))
+        self.assertEqual(size(90, 4), ("data:image/png;", (60, 90)))  # It can be transparent.
+        self.assertEqual(picture_url("iVBORbroken", True), "data:image/png;base64,iVBORbroken")
+        picture = cv2.imencode(".png", np.full((60, 90, 3), 200, np.uint8))[1].tobytes()
+        for count, kind in ((1, "data:image/jpeg"), (DOUBLE_PAGES + 1, "data:image/png;")):
+            paths = [self.write(f"set{count}/{n}.png", picture) for n in range(count)]
+            await self.read(paths)
+            content = self.create.await_args.kwargs["messages"][1]["content"]
+            self.assertEqual({part["image_url"]["url"][:15] for part in content if "image_url" in part}, {kind})
 
     async def test_image_docx_text_and_other_files(self):
         paths = [self.write("a.png", PNG), str(self.files / "b.docx"),
