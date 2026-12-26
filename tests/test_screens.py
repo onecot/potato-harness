@@ -43,6 +43,18 @@ class MovementTest(TestCase):
         self.assertEqual(step, 212)
         self.assertAlmostEqual(hidden, 48, delta=5)
 
+    def test_rows_that_look_alike_do_not_hide_the_right_distance(self):
+        rows = [Item("check", 40, 40 + 36 * i) for i in range(60)] + [Item("link", 100, 37 + 36 * i, f"PC-{4401 + i}") for i in range(60)]
+        browser = FakeBrowser({"start": FakePage(rows, height=2240)}, shows_arrow=True, arrow=(1236, 600))
+        shots = []
+        for browser.offset in (0, 480, 960, 1440, browser.lowest):
+            shots.append(browser.screen())
+        page = screens.join_down(shots, 480, top=PAGE_TOP, bottom=PAGE_BOTTOM, right=1262, pointer=(1236, 600))
+        self.assertTrue(page.complete)
+        self.assertEqual((len(page.picture), page.fixed), (2240, 0))
+        whole = np.vstack([shots[0][PAGE_TOP:PAGE_BOTTOM], shots[-1][PAGE_TOP:PAGE_BOTTOM]])
+        self.assertTrue(np.array_equal(page.picture[-300:, :1200], whole[-300:, :1200]))
+
     def test_unrelated_screens_do_not_match(self):
         self.assertIsNone(screens.moved_by(np.full((600, 400, 3), 255, np.uint8), noise(600, 400), 200))
 
@@ -98,6 +110,15 @@ class BrowserScreenTest(TestCase):
         dark = (image * 0.4).astype(np.uint8)
         dark[90:250, 415:865] = 255
         self.assertEqual(screens.dialog(dark), (415, 90, 450, 160))
+        # A message of the application darkens only the page, and its box begins above the page.
+        message = image.copy()
+        message[PAGE_TOP:] = dark[PAGE_TOP:]
+        self.assertIsNone(screens.dialog(message))
+        message[82:250, 415:865] = 255
+        self.assertEqual(screens.dialog(message), (415, 82, 450, 168))
+        self.assertFalse(screens.asks_for_text(message, (415, 82, 450, 168)))
+        message[PAGE_TOP:, :415] = image[PAGE_TOP:, :415]
+        self.assertIsNone(screens.dialog(message))
         self.browser.pages["start"].document = True
         self.assertEqual(screens.is_document(self.browser.screen()), "pdf")
 

@@ -5,15 +5,31 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from .screens import MARKED, marked
+
 PINK = (120, 0, 210)
 MAX_TARGETS = 160  # Numbered controls of one page. Links are found by their text.
 SELECTED = (132, 105, 74)  # Selected row in Tk's default theme (BGR).
 BUTTON_FACE = 239  # Gray of Chromium's own buttons.
+WIDEST = 900  # Controls are not wider than this.
+# The signs at the right end of Chromium's own date and time fields: how dark each pixel is, from 0 to f.
+DATE_SIGNS = {
+    "date": """
+        00461000016400 15bb766667bb51 5ceeeddddefec5 8effffffffffe8 8c9888888889c8 89311111111398 89200000000298
+        89200000000298 89200000000298 89200000000298 89200000000298 8a3111111113a8 7ba99999999ab6 26777777777751""",
+    "time": """
+        00026bdda62000 015cfdbbdfc510 05dd732137dd40 2cd40143005ec2 7f7001a60018f6 cd3002a71003da eb1002a71002cd
+        eb10019b5102bd bd300027b823db 6f7100014748f6 2ce41000015ec2 05dd731137ed40 015cfdbbdfc410 00026beda62000""",
+}
+_SIGNS = {
+    kind: np.array([[int(digit, 16) for digit in row] for row in text.split()], np.float32)
+    for kind, text in DATE_SIGNS.items()
+}
 
 
 @dataclass(frozen=True)
 class Target:
-    kind: str  # field, select, check, button, link, row or text, any other sign that marks() has found
+    kind: str  # field, date, select, check, button, link, row or text, any other sign that marks() has found
     x: int
     y: int
     w: int
@@ -56,14 +72,15 @@ def _lines(image: np.ndarray, shortest: int) -> np.ndarray:
 
 
 def _side(image: np.ndarray, color: np.ndarray, columns: range, top: int, bottom: int) -> int | None:
-    """The column of a vertical border of this color between two rows."""
+    """The first of these columns that has a vertical border of this color between two rows."""
     inset = min(10, (bottom - top) // 3)
-    for x in columns:
-        if 0 <= x < image.shape[1]:
-            part = image[top + inset : bottom - inset + 1, x].astype(np.int16)
-            if len(part) and np.mean(np.abs(part - color).max(axis=1) <= 14) >= 0.9:
-                return x
-    return None
+    columns = [x for x in columns if 0 <= x < image.shape[1]]
+    if not columns or bottom - inset < top + inset:
+        return None
+    first, last = min(columns), max(columns)
+    part = image[top + inset : bottom - inset + 1, first : last + 1].astype(np.int16)
+    drawn = np.count_nonzero(np.abs(part - color).max(axis=2) <= 14, axis=0) >= 0.9 * len(part)
+    return next((x for x in columns if drawn[x - first]), None)
 
 
 def _ink(area: np.ndarray) -> np.ndarray:
@@ -71,8 +88,71 @@ def _ink(area: np.ndarray) -> np.ndarray:
     return np.abs(gray - np.median(gray)) > 45
 
 
+def date_sign(image: np.ndarray, t: Target) -> str | None:
+    """"date" or "time" if this is one of Chromium's own date and time fields, told by the sign at its right end."""
+    if not (15 <= t.h <= 60 and t.w >= 60):
+        return None
+    inside = cv2.cvtColor(image[t.y + 3 : t.y + t.h - 3, t.x + 3 : t.x + t.w - 3], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    dark = np.abs(inside - np.median(inside))
+    columns = np.flatnonzero((dark > 60).any(axis=0))
+    breaks = np.flatnonzero(np.diff(columns) > 3)
+    if not len(breaks):
+        return None
+    sign = dark[:, columns[breaks[-1] + 1] : columns[-1] + 1]
+    rows = np.flatnonzero((sign > 60).any(axis=1))
+    sign = sign[rows[0] : rows[-1] + 1]
+    h, w = sign.shape
+    if not (8 <= w <= 30 and 0.8 <= h / w <= 1.3):
+        return None
+    sign = cv2.resize(sign, (14, 14), interpolation=cv2.INTER_AREA if min(h, w) >= 14 else cv2.INTER_LINEAR)
+
+    def alike(other: np.ndarray) -> float:
+        a, b = sign - sign.mean(), other - other.mean()
+        return float((a * b).sum() / np.sqrt((a * a).sum() * (b * b).sum() + 1e-6))
+
+    best = max(_SIGNS, key=lambda kind: alike(_SIGNS[kind]))
+    return best if alike(_SIGNS[best]) >= 0.75 else None
+
+
+def date_part(image: np.ndarray, t: Target, arrow: int | None = None) -> tuple[str, bool] | None:
+    """What a date or time field asks for first, and whether a time follows the date.
+
+    The first part has to be empty and marked. Its look tells what belongs there: "month" (mm), "day" (dd),
+    "name" of a month, "week" or "time" (two dashes). None if nothing is marked in this field.
+    arrow: the mouse pointer hides the text from this column of the field on.
+    """
+    area = image[max(0, t.y + 2) : t.y + t.h - 2, max(0, t.x + 2) : t.x + t.w - 2]
+    blue = marked(area)
+    if np.count_nonzero(blue) < 40:
+        return None
+    rows, columns = np.flatnonzero(blue.any(axis=1)), np.flatnonzero(blue.any(axis=0))
+    top, bottom, left, right = rows[0], rows[-1] + 1, columns[0], columns[-1] + 1
+    height, width = bottom - top, right - left
+    white = area[top : top + round(0.8 * height), left : min(right, arrow or right)].min(axis=2) >= 170
+    if np.count_nonzero(white.any(axis=1)) <= max(3, 0.2 * height):  # Dashes.
+        if width > 1.6 * height:
+            return "name", False
+        return ("week" if left > 1.5 * height else "time"), False
+    inside = cv2.cvtColor(area[4:-4, :-4], cv2.COLOR_BGR2GRAY).astype(np.int16)  # Without the frame.
+    drawn = np.flatnonzero((np.abs(inside - np.median(inside)) > 60).any(axis=0))
+    drawn = drawn[drawn >= left]
+    wide = np.flatnonzero(np.diff(drawn) > 10)  # The space before the sign at the right end.
+    length = (drawn[wide[-1]] if len(wide) else drawn[-1]) + 1 - left
+    return ("month", bool(length > 4.2 * width)) if width >= 1.3 * height else ("day", bool(length > 5.7 * width))
+
+
+def uncover(image: np.ndarray, x: int, y: int) -> None:
+    """Draw the background over the mouse pointer, so that the lines of a control below it are whole again."""
+    for left, right, top, bottom in ((5, 6, 12, 13), (1, 14, 1, 21)):  # The text cursor, then the arrow.
+        rows = slice(max(0, y - top), max(0, y + bottom))
+        if left < x < image.shape[1]:
+            image[rows, x - left : x + right] = image[rows, x - left - 1 : x - left]
+
+
 def _control_kind(image: np.ndarray, x: int, y: int, w: int, h: int) -> str:
     """Tell an input from a light button or a drop-down list by where its text is."""
+    if date_sign(image, Target("field", x, y, w, h)):
+        return "date"
     drawn = _ink(image[y + 3 : y + h - 3, x + 3 : x + w - 3])
     columns = np.flatnonzero(drawn.any(axis=0))
     if not len(columns) or h > 60:
@@ -104,12 +184,11 @@ def _outlined(image: np.ndarray) -> list[Target]:
     for index, (_, start, end) in enumerate(lines.tolist()):
         by_ends.setdefault((start // 4, end // 4), []).append(index)
     for index, (top, start, end) in enumerate(lines.tolist()):
-        if end - start > 900:
-            continue
         near = [
             i for a in (-1, 0, 1) for b in (-1, 0, 1)
             for i in by_ends.get((start // 4 + a, end // 4 + b), ()) if i > index
         ]
+        lined = False
         for other in sorted(near):
             bottom, first, last = lines[other].tolist()
             if not 13 <= bottom - top <= 330 or abs(first - start) > 2 or abs(last - end) > 2:
@@ -122,21 +201,28 @@ def _outlined(image: np.ndarray) -> list[Target]:
             if left is None or right is None:
                 continue
             # The border of a table cell goes on past its corner.
-            outside = [
-                image[rows, x].astype(np.int16)
-                for rows in (slice(max(0, top - 6), top - 1), slice(bottom + 3, bottom + 8)) for x in (left, right)
-            ]
-            if any(len(part) and np.abs(part - color).max() <= 14 for part in outside):
+            above, below = (
+                any(
+                    len(part) and np.abs(part - color).max() <= 14
+                    for part in (image[rows, x].astype(np.int16) for x in (left, right))
+                )
+                for rows in (slice(max(0, top - 6), top - 1), slice(bottom + 3, bottom + 8))
+            )
+            if above:
+                break  # So does that of the higher boxes from this line on.
+            if below:
+                lined = True
                 continue
             box = left, top, right - left + 1, bottom - top + 1
             if box[3] > 60 and np.median(image[top + 2 : bottom - 1, left + 2 : right - 1], axis=(0, 1)).min() < 250:
                 break  # A picture, not a large input.
-            found.append(Target(_control_kind(image, *box), *box))
+            # A box with lines from side to side is a column of a table.
+            found.append(Target("column" if lined else _control_kind(image, *box), *box))
             break
-    # Boxes that share a side are the headings of a table.
+    # Boxes that share a side are the headings or columns of a table.
     return [
         t for t in found
-        if not any(
+        if t.w <= WIDEST and t.kind != "column" and not any(
             t is not o and abs(t.y - o.y) <= 1 and abs(t.h - o.h) <= 2
             and (abs(t.x + t.w - o.x) <= 2 or abs(o.x + o.w - t.x) <= 2)
             for o in found
@@ -150,7 +236,7 @@ def _focused(image: np.ndarray) -> list[Target]:
     count, _, stats, _ = cv2.connectedComponentsWithStats(white, connectivity=4)
     found = []
     for x, y, w, h, area in stats[1:count].tolist():
-        if w < 24 or not 12 <= h <= 330 or w > 900 or area < 0.55 * w * h or min(x, y) < 3:
+        if w < 24 or not 12 <= h <= 330 or w > WIDEST or area < 0.55 * w * h or min(x, y) < 3:
             continue
         if x + w + 3 > image.shape[1] or y + h + 3 > image.shape[0]:
             continue
@@ -161,11 +247,22 @@ def _focused(image: np.ndarray) -> list[Target]:
             image[y - 2 : y, across], image[y + h : y + h + 2, across],
             image[down, x - 2 : x], image[down, x + w : x + w + 2],
         ]
+        if h > 60:  # A large input has a thin frame. A box on a page that is darkened has none.
+            around = image[max(0, y - 7) : max(0, y - 5), across], image[y + h + 5 : y + h + 7, across]
+            if all(part.size and np.abs(np.median(part, axis=(0, 1)) - np.median(side, axis=(0, 1))).max() <= 12
+                   for part, side in zip(around, sides)):
+                continue
         colors = [np.median(side.reshape(-1, 3), axis=0) for side in sides]
         if all(255 - c.min() >= 60 for c in colors) and max(np.abs(c - colors[0]).max() for c in colors) <= 40:
             if all(np.mean(255 - side.min(axis=2) >= 50) >= 0.95 for side in sides):
                 found.append(Target(_control_kind(image, x - 2, y - 2, w + 4, h + 4), x - 2, y - 2, w + 4, h + 4))
     return found
+
+
+def _around_link(image: np.ndarray, t: Target) -> bool:
+    """Whether this frame is the one of a selected link: in an input, the text has a margin."""
+    columns = np.flatnonzero((image[t.y : t.y + t.h, t.x : t.x + t.w] == MARKED).all(axis=2).any(axis=0))
+    return len(columns) > 0 and columns[0] <= 2 and t.w - columns[-1] <= 3
 
 
 def _plain(area: np.ndarray, spread: int = 10) -> bool:
@@ -361,12 +458,15 @@ def _filled(image: np.ndarray) -> list[Target]:
     # Light widgets need the borders joined. Solid ones must not merge with a nearby link.
     solid = cv2.inRange(hsv, (0, 100, 70), (179, 255, 255)) | cv2.inRange(hsv, (0, 0, 80), (179, 99, 140))
     solid = cv2.morphologyEx(solid, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-    for contour in cv2.findContours(solid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+    # Also those in a white box on a page that is darkened behind it.
+    for contour in cv2.findContours(solid, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
         x, y, w, h = cv2.boundingRect(contour)
         if not (18 <= h <= 48 and h * 1.3 <= w <= 350) or cv2.contourArea(contour) < w * h * 0.8:
             continue
         core = gray[y + 3 : y + h - 3, x + 3 : x + w - 3].astype(np.int16)
         fill = np.median(core)
+        if np.mean((image[y + 3 : y + h - 3, x + 3 : x + w - 3] == MARKED).all(axis=2)) > 0.3:
+            continue  # Selected text.
         if 0.02 < np.mean(core > fill + 60) < 0.5:  # Light letters on the fill.
             found.append(Target("button", x, y, w, h))
     edges = cv2.morphologyEx(cv2.Canny(gray, 35, 115), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
@@ -522,13 +622,17 @@ def find(image: np.ndarray, desktop: str) -> list[Target]:
         # A Tk box under the pointer has a light edge on a light ground.
         groups = [_checks(image, 9, 14), _rows(image), _ringed(image), _raised(image), _tabs(image), _filled(image)]
     else:
-        boxes = [*_outlined(image), *_focused(image)]
+        outlined, focused = (
+            [t for t in group if t.kind != "field" or not _around_link(image, t)]
+            for group in (_outlined(image), _focused(image))
+        )
+        boxes = [*outlined, *focused]
         # The sign at the right end of an input, such as a calendar, belongs to the input.
         checks = [
             c for c in _checks(image)
             if not any(t.contains(*c.center) and t.w > 3 * c.w and t.h <= 48 and t.x + t.w - c.x < 40 for t in boxes)
         ]
-        groups = [checks, _outlined(image), _focused(image), [t for t in _filled(image) if t.kind == "button"], _links(image)]
+        groups = [checks, outlined, focused, [t for t in _filled(image) if t.kind == "button"], _links(image)]
     result: list[Target] = []
     for group in groups:
         for target in sorted(group, key=lambda t: t.w * t.h):
@@ -621,8 +725,9 @@ def draw(image: np.ndarray, numbered: dict[int, Target]) -> np.ndarray:
                 (x + w // 2 - bw // 2, y - bh - 1), (x + w // 2 - bw // 2, y + h + 1),
                 (x, y + h + 1), (x + w - bw, y + h + 1), (x, y - bh - 1),
             ]
-            if target.kind == "field" and w > 50:
-                options.insert(0, (x + w - bw - 3, y + min(h - bh, max(2, h // 2 - bh // 2)) if h < 60 else y + 3))
+            if target.kind in ("field", "date") and w > 50:
+                sign = 24 if target.kind == "date" else 0
+                options.insert(0, (x + w - bw - 3 - sign, y + min(h - bh, max(2, h // 2 - bh // 2)) if h < 60 else y + 3))
             others = [  # Without the rows of a list and a panel around this one.
                 t for t in numbered.values()
                 if t is not target and t.kind != "row" and not (t.contains(x, y) and t.contains(x + w - 1, y + h - 1))

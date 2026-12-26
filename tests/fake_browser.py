@@ -10,12 +10,14 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 from potato.desktop_io import Result
-from potato.screens import PAGE_BOTTOM, PAGE_TOP
+from potato.screens import MARKED, PAGE_BOTTOM, PAGE_TOP
+from potato.targets import DATE_SIGNS
 
 WIDTH, HEIGHT = 1280, 720
 VIEW = PAGE_BOTTOM - PAGE_TOP
 FONT, SCALE = cv2.FONT_HERSHEY_SIMPLEX, 0.5
 BLUE, PURPLE, YELLOW = (238, 0, 0), (139, 26, 85), (150, 240, 255)
+DATE_PARTS = ("mm", "dd", "yyyy")  # What an empty date field shows.
 
 
 def width_of(text: str) -> int:
@@ -83,13 +85,17 @@ def put_arrow(screen: np.ndarray, x: int, y: int) -> None:
 
 @dataclass
 class Item:
-    kind: str  # text, link, button, field, select, check, option or area, a yellow cell below other items
+    kind: str  # text, link, button, field, date, select, check, option or area, a yellow cell below other items
     x: int
     y: int  # Top of the item on its page.
     text: str = ""
     to: str = ""  # Page that a link or button opens.
     w: int = 0
-    options: tuple[str, ...] = ()  # Of a drop-down list.
+    options: tuple[str, ...] = ()  # Of a drop-down list. "- Name -" is the heading of a group.
+    asks: str = ""  # A button that shows a message of the page: alert, confirm or prompt.
+    parts: list[str] = field(default_factory=lambda: list(DATE_PARTS))  # Of a date field.
+    at: int = 0  # The part with the cursor, and the digits typed there so far.
+    typed: str = ""
     address: bool = False  # A link that is drawn as a button. The browser shows where it leads.
     visited: bool = False  # A link in another color, because it was opened before.
     on: bool = False  # A ticked checkbox or the chosen one of the round options.
@@ -101,7 +107,7 @@ class Item:
             return self.x, self.y, self.w, 40
         if self.kind == "button":
             return self.x, self.y, self.w or width_of(self.text) + 28, 28
-        if self.kind in ("field", "select"):
+        if self.kind in ("field", "date", "select"):
             return self.x, self.y, self.w or 220, 26
         if self.kind in ("check", "option"):  # The text beside it does nothing.
             return self.x, self.y, 13, 13
@@ -112,7 +118,7 @@ class Item:
         """Left end of the base line."""
         if self.kind in ("check", "option"):
             return self.x + 18, self.y + 11
-        inside = {"button": 14, "field": 6, "select": 6}
+        inside = {"button": 14, "field": 6, "date": 6, "select": 6}
         return self.x + inside.get(self.kind, 0), self.y + (18 if self.kind in inside else 14)
 
 
@@ -148,6 +154,10 @@ class FakeBrowser:
     unsaved: bool = False  # The form of the current page has input that was not sent.
     question: Callable | None = None  # "Leave site?" is on the screen. This happens after the answer Leave.
     asked: int = 0
+    message: Item | None = None  # The button whose message is on the screen.
+    entry: str = ""  # In the input line of the message.
+    touched: Item | None = None  # A disabled field that was clicked.
+    selected: Item | None = None  # The one whose text Ctrl+A has selected.
 
     async def run_program(self, kind, ops, environment, timeout_sec) -> Result:
         result = Result()
@@ -206,21 +216,34 @@ class FakeBrowser:
             if 84 <= y < 122 and 674 <= x < 842:
                 self.answer(x >= 763)
             return
+        if self.message:
+            if 150 <= y < 188 and 763 <= x < 842:
+                self.reply(True)
+            return
         y += self.offset if y >= self.current.header else 0
-        self.focus, self.pointed = None, False
+        self.focus, self.pointed, self.touched, self.selected = None, False, None, None
+        if action.get("button") == "right":
+            self.log.append(("right click", self.at_place(x, y)))
+            return
         if self.unfolded:
             item, self.unfolded = self.unfolded, None
             left, top, w, h = item.box
             row = (y - top - h - 2) // 24
             if left <= x < left + w and 0 <= row < len(item.options):
+                if item.options[row].startswith("-"):
+                    self.unfolded = item  # A heading does nothing.
+                    return
                 item.text = item.options[row]
                 self.log.append(("choose", item.text))
             return
         for item in self.current.items:
             left, top, w, h = item.box
             if left <= x < left + w and top <= y < top + h:
-                if item.kind == "field":
-                    self.focus = item
+                if item.kind in ("field", "date"):
+                    self.focus, self.touched = (None, item) if item.disabled else (item, None)
+                    item.at, item.typed = 0, ""
+                elif item.asks:
+                    self.message, self.entry = item, ""
                 elif item.kind == "select":
                     self.unfolded = item
                 elif item.kind in ("check", "option") and not item.disabled:
@@ -240,6 +263,25 @@ class FakeBrowser:
         self.log.append(("double click", action["x"], action["y"] - PAGE_TOP + self.offset))
         self.do_click(action)
 
+    def do_drag(self, action) -> None:
+        self.arrow = action["to_x"], action["to_y"]
+        start, end = (
+            self.at_place(action[x], action[y] - PAGE_TOP + self.offset) for x, y in (("x", "y"), ("to_x", "to_y"))
+        )
+        self.log.append(("drag", start, end))
+        for item in self.current.items:  # It moves below the place where it was dropped.
+            if item.text == start:
+                item.x, item.y = action["to_x"], action["to_y"] - PAGE_TOP + self.offset + 30
+
+    def at_place(self, x: int, y: int) -> str:
+        boxes = [(item.text, *item.box) for item in self.current.items]
+        return next((text for text, left, top, w, h in boxes if left <= x < left + w and top <= y < top + h), "")
+
+    def reply(self, yes: bool) -> None:
+        """Answer the message of the page."""
+        self.log.append((self.message.asks, yes, self.entry) if self.message.asks == "prompt" else (self.message.asks, yes))
+        self.message = None
+
     def visit(self, name: str) -> None:
         """Every link to this page has another color now."""
         for item in (item for page in self.pages.values() for item in page.items):
@@ -258,9 +300,13 @@ class FakeBrowser:
     def do_type(self, action) -> None:
         if self.question:
             return
-        if self.find is not None:
+        if self.message:
+            self.entry = action["text"] if self.message.asks == "prompt" else ""
+        elif self.find is not None:
             self.find, self.match = action["text"], 0
             self.show_match()
+        elif self.focus and self.focus.kind == "date":
+            pass  # Chromium's date fields take keys, but no text at once.
         elif self.focus:
             self.colored = self.colored or self.colors_when_typing
             self.focus.text, self.unsaved = action["text"], True
@@ -271,6 +317,13 @@ class FakeBrowser:
         if self.question:
             if keys in ("Enter", "Escape"):
                 self.answer(keys == "Enter" and self.asked == 1)  # Later, Cancel has the focus.
+        elif self.message:
+            if keys in ("Enter", "Escape"):
+                self.reply(keys == "Enter")
+        elif self.focus and self.focus.kind == "date" and (keys.isdigit() or keys in ("Delete", "Right")):
+            self.press_in_date(self.focus, keys)
+        elif keys == "ctrl+a" and self.touched:
+            self.selected = self.touched
         elif keys == "ctrl+f":
             self.find = ""
         elif keys == "Escape":
@@ -289,12 +342,25 @@ class FakeBrowser:
         else:
             self.log.append(("key", keys))
 
+    @staticmethod
+    def press_in_date(item: Item, key: str) -> None:
+        if key == "Delete":
+            item.parts[item.at], item.typed = DATE_PARTS[item.at], ""
+        elif key == "Right":
+            item.at, item.typed = min(2, item.at + 1), ""
+        else:
+            item.typed += key
+            item.parts[item.at] = item.typed.zfill(len(DATE_PARTS[item.at]))
+            # The cursor goes on when no further digit fits.
+            if item.at < 2 and (len(item.typed) == 2 or 10 * int(item.typed) > (12, 31)[item.at]):
+                item.at, item.typed = item.at + 1, ""
+
     def matches(self) -> list[tuple[int, int, int]]:
         """(x, top, width) of every match on the page."""
         found, wanted = [], (self.find or "").lower()
         for item in self.current.items:
             text = item.text.lower()
-            at = text.find(wanted) if wanted and item.kind not in ("field", "select") else -1
+            at = text.find(wanted) if wanted and item.kind not in ("field", "date", "select") else -1
             while at >= 0:
                 x, base = item.text_at
                 found.append((x + width_of(item.text[:at]), base - 13, width_of(item.text[at : at + len(wanted)])))
@@ -326,7 +392,7 @@ class FakeBrowser:
                 page[y : y + h, x : x + w] = YELLOW
             elif item.kind == "button":
                 cv2.rectangle(page, (x, y), (x + w - 1, y + h - 1), (235, 99, 37), -1)
-            elif item.kind in ("field", "select"):
+            elif item.kind in ("field", "date", "select"):
                 cv2.rectangle(page, (x, y), (x + w - 1, y + h - 1), (118, 118, 118), 1)
             elif item.kind in ("check", "option"):
                 put_check(page, x, y, item.on, item.kind == "option")
@@ -337,6 +403,11 @@ class FakeBrowser:
         for number, (x, top, w) in enumerate(found):
             color = (50, 150, 250) if number == self.match % len(found) else (0, 255, 255)
             cv2.rectangle(page, (x, top), (x + w - 1, top + 16), color, -1)
+        for item in (item for item in self.current.items if item.kind == "date"):
+            self.draw_date(page, item)
+        if self.selected:
+            x, y = self.selected.text_at
+            page[y - 14 : y + 5, x : x + width_of(self.selected.text)] = MARKED
         for item in self.current.items:
             blue = PURPLE if item.visited else BLUE
             color = {"link": blue, "button": (255, 255, 255)}.get(item.kind, (30, 30, 30))
@@ -382,9 +453,33 @@ class FakeBrowser:
             put_line(image, "Changes you made may not be saved.", 437, PAGE_TOP + 53, 267, 10)
             image[PAGE_TOP + 84 : PAGE_TOP + 122, 674:755] = (253, 227, 211)
             image[PAGE_TOP + 84 : PAGE_TOP + 122, 763:842] = (208, 87, 11)
+        if self.message:
+            image[PAGE_TOP:] = (image[PAGE_TOP:] * 0.4).astype(np.uint8)
+            image[82:290, 415:865] = 255
+            put_line(image, "erp.local says", 438, PAGE_TOP + 20, 120, 14)
+            cv2.putText(image, self.message.text + "?", (438, PAGE_TOP + 65), FONT, SCALE, (30, 30, 30), 1, cv2.LINE_AA)
+            if self.message.asks == "prompt":
+                cv2.rectangle(image, (437, PAGE_TOP + 86), (843, PAGE_TOP + 124), (208, 87, 11), 2)
+                cv2.putText(image, self.entry, (447, PAGE_TOP + 110), FONT, SCALE, (30, 30, 30), 1, cv2.LINE_AA)
+            image[PAGE_TOP + 150 : PAGE_TOP + 188, 763:842] = (208, 87, 11)
         if self.shows_arrow:
             put_arrow(image, *self.arrow)
         return image
+
+    def draw_date(self, page: np.ndarray, item: Item) -> None:
+        x, base = item.text_at
+        for number, part in enumerate(item.parts):
+            wide, chosen = width_of(part), item is self.focus and number == item.at
+            if chosen:
+                page[base - 14 : base + 5, x : x + wide] = MARKED
+            cv2.putText(page, part, (x, base), FONT, SCALE, (255, 255, 255) if chosen else (30, 30, 30), 1, cv2.LINE_AA)
+            x += wide
+            if number < 2:
+                cv2.putText(page, "/", (x, base), FONT, SCALE, (30, 30, 30), 1, cv2.LINE_AA)
+                x += width_of("/")
+        left, top, w, _ = item.box
+        sign = np.array([[int(digit, 16) for digit in row] for row in DATE_SIGNS["date"].split()]) / 15
+        page[top + 6 : top + 20, left + w - 22 : left + w - 8] = (255 * (1 - sign))[:, :, None]
 
 
 def still(image: np.ndarray):

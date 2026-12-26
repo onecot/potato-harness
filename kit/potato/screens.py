@@ -14,6 +14,7 @@ import numpy as np
 PAGE_TOP, PAGE_BOTTOM = 87, 691
 TOOLBAR = (60, 60, 60)  # Chromium's PDF viewer.
 DARK = (14, 14, 14)  # Chromium shows a single image on this background.
+MARKED = (209, 103, 51)  # Selected text in Chromium (BGR).
 MAX_FIXED = 120  # Largest bar that stays at the top while a page scrolls.
 TILE = 64  # Width of the pieces of a row that are compared when text has moved.
 MAX_MOVE = 300
@@ -197,24 +198,55 @@ def moved_text(before: np.ndarray, after: np.ndarray, inputs: list[Box]) -> tupl
 
 
 def moved_by(
-    before: np.ndarray, after: np.ndarray, expected: int, *, slack: int | None = None
+    before: np.ndarray, after: np.ndarray, expected: int, *, slack: int | None = None, hide: slice | None = None,
+    least: float = 0,
 ) -> tuple[int, int] | None:
     """How many rows the content moved up, and how many rows at the top a fixed bar hides.
 
     Both images show the same part of the screen. slack limits the search around the expected
-    distance. None if nothing matches.
+    distance. hide: columns with the mouse pointer. least: the smallest share of equal minus
+    different rows. None if nothing matches.
     """
+    if hide is not None:
+        before, after = before.copy(), after.copy()
+        before[:, hide] = after[:, hide] = 0
     old, _ = _signatures(before)
     new, telling = _signatures(after)
     size = len(old)
     low, high = (1, size - 8) if slack is None else (expected - slack, expected + slack)
-    best, score = None, 0
+    best, score, exact = None, 0, None
     for step in range(max(0, low), min(size - 8, high) + 1):
         found, hidden = _match(old[step:], new[: size - step], telling[: size - step])
+        if not found:
+            continue
+        away, share = abs(step - expected), found / np.count_nonzero(telling[hidden : size - step])
         # Prefer the expected distance when several fit equally well.
-        if found > score or (found and found == score and abs(step - expected) < abs(best[0] - expected)):
+        if share >= least and (found > score or found == score and away < abs(best[0] - expected)):
             best, score = (step, hidden), found
-    return best
+        # The rows of a list look so much alike that a wrong distance with more rows in common can
+        # have more equal ones. At the right distance, all of them are equal.
+        if found >= 16 and share >= 0.9 and (exact is None or away < abs(exact[0] - expected)):
+            exact = step, hidden
+    return exact or best
+
+
+def _page_step(
+    before: np.ndarray, after: np.ndarray, box: Box, expected: int, pointer: int, bars: tuple, height: int
+) -> tuple[int, int] | None:
+    """moved_by for two screens of a page, checked against its scrollbar. The changed part is in the box."""
+    x, y, w, h = box
+    old, new = before[y : y + h, x : x + w], after[y : y + h, x : x + w]
+    hide = slice(max(0, pointer - 9 - x), max(0, pointer + 20 - x))
+    told = bars[1].offset(height) - bars[0].offset(height) if all(bars) else 0
+    found = moved_by(old, new, told if told > 0 else expected, hide=hide)
+    if told <= 0:
+        return found
+    slack = 12 + told // 12 + 3 * bars[0].content(height) // height
+    if found is None or abs(found[0] - told) > slack:
+        found = moved_by(old, new, told, slack=slack, hide=hide, least=0.4)
+        if found is None and np.count_nonzero(_signatures(new[: max(0, h - told - 24)])[1]) < 40:
+            return told, 0  # There is almost nothing to compare, as at the end of a PDF page.
+    return found
 
 
 @dataclass(frozen=True)
@@ -347,6 +379,21 @@ def recolored(before: np.ndarray, after: np.ndarray) -> np.ndarray:
     return same
 
 
+def same_words(one: np.ndarray, other: np.ndarray) -> bool:
+    """Whether two buttons of the same size have the same text up to the last letter. "N1" and "N7" do not."""
+    h, w = min(one.shape[0], other.shape[0]), min(one.shape[1], other.shape[1])
+    if min(h, w) < 12:
+        return True
+    middle = one[4 : h - 4, 4 : w - 4]
+    best = 0.0
+    for y in range(3, 6):
+        for x in range(3, 6):  # The text can start a pixel further on.
+            moved = other[y : y + h - 8, x : x + w - 8]
+            parts = [slice(left, left + 7) for left in range(0, w - 8, 7)]
+            best = max(best, min(similar(middle[:, part], moved[:, part]) for part in parts))
+    return best >= 0.6
+
+
 def same_frame(before: np.ndarray, after: np.ndarray, x: int, y: int, w: int, h: int) -> bool:
     """Whether the outline of a control is still there, even if its content has changed."""
     old, new = (image[y : y + h, x : x + w] for image in (before, after))
@@ -368,23 +415,46 @@ def same_text(before: np.ndarray, after: np.ndarray) -> bool:
 
 
 def dialog(screen: np.ndarray) -> Box | None:
-    """A message box of the browser itself. It darkens the whole window, the address bar too."""
-    if np.median(screen[50:76, 300:1000]) > 160:
-        return None
+    """A message box of the browser itself.
+
+    "Leave site?" darkens the whole window, the address bar too. A message of the application, such as
+    "Delete this record?", darkens only the page.
+    """
     # The box is centered at the top. Its margins stay white from top to bottom.
     margins = np.concatenate([screen[: PAGE_BOTTOM, 419:429], screen[: PAGE_BOTTOM, 851:861]], axis=1)
     top, bottom = max(_runs((margins.min(axis=2) >= 250).all(axis=1)), key=lambda r: r[1] - r[0], default=(0, 0))
-    return (415, top, 450, bottom - top) if bottom - top >= 60 else None
+    if bottom - top < 60:
+        return None
+    if np.median(screen[50:76, 300:1000]) > 160:
+        beside = np.concatenate([screen[PAGE_TOP + 2 : bottom, 393:409], screen[PAGE_TOP + 2 : bottom, 871:887]], axis=1)
+        if top >= PAGE_TOP - 1 or np.mean(beside.max(axis=2) <= 112) < 0.94:  # It begins above the page.
+            return None
+    return 415, top, 450, bottom - top
+
+
+def _blue(screen: np.ndarray, box: Box) -> np.ndarray:
+    x, y, w, h = box
+    return cv2.inRange(screen[y : y + h, x : x + w], (150, 60, 0), (230, 110, 40))
 
 
 def blue_button(screen: np.ndarray, box: Box) -> tuple[int, int] | None:
     """Center of the blue button in a message box of the browser: OK or Leave."""
-    x, y, w, h = box
-    count, _, stats, centers = cv2.connectedComponentsWithStats(
-        cv2.inRange(screen[y : y + h, x : x + w], (150, 60, 0), (230, 110, 40)), connectivity=8
-    )
-    found = [(stats[i, cv2.CC_STAT_AREA], *centers[i]) for i in range(1, count) if stats[i, cv2.CC_STAT_AREA] > 800]
-    return (x + round(max(found)[1]), y + round(max(found)[2])) if found else None
+    count, _, stats, centers = cv2.connectedComponentsWithStats(_blue(screen, box), connectivity=8)
+    found = [  # The frame of an input line is blue, too, but it is empty inside.
+        (area, *centers[i]) for i, (_, _, w, h, area) in enumerate(stats[:count].tolist()) if i and area > max(800, 0.4 * w * h)
+    ]
+    return (box[0] + round(max(found)[1]), box[1] + round(max(found)[2])) if found else None
+
+
+def asks_for_text(screen: np.ndarray, box: Box) -> bool:
+    """Whether a message box of the browser has an input line. Its frame is blue, because it has the cursor."""
+    lines = np.count_nonzero(_blue(screen, box), axis=1) > 0.75 * box[2]
+    return len(_runs(lines)) >= 2
+
+
+def marked(area: np.ndarray) -> np.ndarray:
+    """The pixels behind selected text in Chromium."""
+    return cv2.inRange(area, tuple(c - 6 for c in MARKED), tuple(c + 6 for c in MARKED)) > 0
 
 
 def asks_to_leave(screen: np.ndarray, box: Box) -> bool:
@@ -421,6 +491,11 @@ def highlights(screen: np.ndarray) -> tuple[Box | None, list[Box]]:
     others = boxes((0, 245, 245), (12, 255, 255))
     # A match may be split over two lines. The larger part is the better place to click.
     return max(current, key=lambda box: box[2] * box[3], default=None), others
+
+
+def searches(screen: np.ndarray) -> bool:
+    """Whether the browser's search bar is open. It covers the line between the address bar and the page."""
+    return bool(screen[PAGE_TOP - 3 : PAGE_TOP + 2, 840:1180].min() >= 250)
 
 
 def none_outside(screen: np.ndarray, lines: int) -> bool:
@@ -607,11 +682,8 @@ def join_down(
         if box is None:
             break
         x, y, w, h = box
-        step, hidden = moved_by(old[y : y + h, x : x + w], new[y : y + h, x : x + w], expected) or (None, 0)
-        if step is None and _signatures(new[y : y + h - 24, x : x + w])[1].sum() < 40:
-            # An almost empty part, such as the end of a PDF page. The scrollbar is exact enough.
-            bars = browser_scrollbar(before), browser_scrollbar(after)
-            step = bars[1].offset(height) - bars[0].offset(height) if all(bars) else None
+        bars = browser_scrollbar(before), browser_scrollbar(after)
+        step, hidden = _page_step(old, new, box, expected, px, bars, height) or (None, 0)
         if not step or step < 0:
             page.complete = False
             break

@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 from fake_browser import FakeBrowser, FakePage, Item, put_check
 from potato import targets
-from potato.screens import PAGE_BOTTOM, PAGE_TOP
+from potato.screens import PAGE_BOTTOM, PAGE_TOP, same_words
 from potato.targets import Target
 
 
@@ -35,6 +35,55 @@ class BrowserTargetTest(TestCase):
                 cv2.putText(image, "Total", (x + 30, y + 21), 0, 0.5, (40, 40, 40), 1, cv2.LINE_AA)
         self.assertEqual(targets.find(image, "http"), [])
 
+    def test_a_column_beside_a_covered_one_is_not_an_input(self):
+        image = np.full((240, 520, 3), 255, np.uint8)
+        for x in (10, 165):
+            for y in (30, 62, 94):
+                cv2.rectangle(image, (x, y), (x + 155, y + 32), (209, 213, 219))
+        image[50:90, 5:60] = 240  # A menu lies over a part of the first column.
+        self.assertEqual(targets.find(image, "http"), [])
+
+    def test_buttons_in_a_white_box_on_a_darkened_page(self):
+        image = (page(Item("field", 40, 40), Item("link", 40, 400, "Details of PC-4441")) * 0.55).astype(np.uint8)
+        image[120:300, 400:820] = 255
+        cv2.rectangle(image, (420, 250), (519, 279), (235, 99, 37), -1)
+        cv2.putText(image, "Approve", (434, 269), 0, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        found = [(t.kind, t.x, t.y) for t in targets.find(image, "http")]
+        self.assertIn(("button", 420, 250), found)
+        self.assertNotIn("field", [kind for kind, x, _ in found if x > 300])  # The box itself is no input.
+
+    def test_the_frame_of_a_selected_link_is_not_an_input(self):
+        # After the way back, Chromium shows the link that was opened selected and with its focus ring.
+        image = np.full((200, 520, 3), 255, np.uint8)
+        cv2.rectangle(image, (40, 40), (90, 57), (16, 16, 16))
+        image[42:57, 41:90] = targets.MARKED
+        cv2.putText(image, "HD-215", (43, 54), 0, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+        self.assertEqual(targets.find(image, "http"), [])
+        cv2.rectangle(image, (40, 100), (240, 123), (118, 118, 118))  # Selected text in an input.
+        image[104:120, 44:93] = targets.MARKED
+        cv2.putText(image, "HD-215", (46, 117), 0, 0.42, (255, 255, 255), 1, cv2.LINE_AA)
+        self.assertEqual([(t.kind, t.x, t.y) for t in targets.find(image, "http")], [("field", 40, 100)])
+
+    def test_the_mouse_pointer_does_not_hide_an_input(self):
+        image = page(Item("field", 160, 36))
+        image[35:58, 268:272] = 0  # A text cursor over the upper line of the frame.
+        self.assertEqual(targets.find(image, "http"), [])
+        targets.uncover(image, 270, 46)
+        self.assertEqual([(t.kind, t.x, t.y) for t in targets.find(image, "http")], [("field", 160, 36)])
+
+    def test_a_date_field_and_its_empty_part(self):
+        browser = FakeBrowser({"start": FakePage([Item("date", 60, 40), Item("date", 60, 90), Item("field", 60, 140, "11/03/2026")])})
+        image = browser.screen()[PAGE_TOP:PAGE_BOTTOM]
+        found = targets.find(image, "http")
+        self.assertEqual([t.kind for t in found], ["date", "date", "field"])
+        self.assertEqual([targets.date_sign(image, t) for t in found], ["date", "date", None])
+        self.assertIsNone(targets.date_part(image, found[0]))
+        browser.do_click({"x": 66, "y": PAGE_TOP + 62})
+        image = browser.screen()[PAGE_TOP:PAGE_BOTTOM]
+        self.assertEqual([targets.date_part(image, t) for t in found], [("month", False), None, None])
+        browser.do_key({"keys": ["Right"]})  # A field with the day first looks like this.
+        self.assertEqual(targets.date_part(browser.screen()[PAGE_TOP:PAGE_BOTTOM], found[0])[0], "day")
+
     def test_drop_down_list_is_told_from_an_input(self):
         image = np.full((120, 400, 3), 255, np.uint8)
         for y, arrow in ((20, False), (70, True)):
@@ -54,6 +103,14 @@ class BrowserTargetTest(TestCase):
         self.assertEqual(len(rows), 4)
         self.assertEqual([r.h for r in rows], [24] * 4)
         self.assertEqual(targets.options(before, control, "http"), [])
+
+
+class WordsTest(TestCase):
+    def test_buttons_that_differ_in_one_letter(self):
+        image = page(Item("button", 40, 40, "Q1", w=60), Item("button", 140, 40, "Q7", w=60), Item("button", 240, 41, "Q1", w=60))
+        one, seven, again = (image[y : y + 28, x : x + 60] for x, y in ((40, 40), (140, 40), (240, 40)))
+        self.assertFalse(same_words(one, seven))
+        self.assertTrue(same_words(one, again))
 
 
 class CheckTest(TestCase):

@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from fake_browser import FakeBrowser, FakePage, Item
 from harbor.environments.base import ExecResult
-from potato.desktop import Desktop, Reply, desktop_for
+from potato.desktop import Desktop, Reply, _ranges, desktop_for
 
 
 def site() -> FakeBrowser:
@@ -140,7 +140,7 @@ class BrowserTest(IsolatedAsyncioTestCase):
             Item("text", 40, 20, "Orders"), Item("option", 40, 304, "Paid"), Item("option", 140, 304, "Unpaid"),
             Item("check", 40, 344, "Checked twice"), Item("button", 40, 400, "Send", "saved"),
         ]
-        self.browser.pages["start"] = FakePage([*rows, *form, *more])
+        self.browser.pages["start"] = FakePage([*rows, *form, *more], height=max(604, *(item.y + 200 for item in [*form, *more])))
 
     async def test_boxes_are_ticked_by_number_and_by_the_text_beside_them(self):
         self.options()
@@ -161,6 +161,10 @@ class BrowserTest(IsolatedAsyncioTestCase):
         reply = await self.act({"action": "click", "label": "Send"})
         self.assertIn('click 1 (ticked now), click 2 (not ticked now), click "Unpaid" (ticked now)', self.desktop.done())
 
+    async def test_numbers_of_a_long_list_are_short(self):
+        self.assertEqual(_ranges([*range(2, 121, 2)]), "2, 4 ... 120")
+        self.assertEqual(_ranges([1, 2, 3, 7, 9, 14]), "1-3, 7, 9, 14")
+
     async def test_a_box_that_does_not_change_is_reported(self):
         self.options()
         self.browser.pages["start"].items[0].disabled = True
@@ -170,6 +174,12 @@ class BrowserTest(IsolatedAsyncioTestCase):
         reply = await self.act({"action": "fill", "mark": 1, "value": "x"})
         self.assertIn("is a checkbox", reply)
         self.assertEqual(self.browser.log, [])
+
+    async def test_boxes_below_the_visible_part_do_not_disturb_the_search(self):
+        self.options(Item("check", 40, 900, "Last one"), Item("link", 100, 980, "Terms of delivery", "record"))
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "label": "Send"})
+        self.assertIn("a new page", reply.note)
 
     async def test_the_same_text_at_two_options_is_not_guessed(self):
         self.options(Item("option", 340, 304, "Paid"), Item("check", 340, 344, "Send"))
