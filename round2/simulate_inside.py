@@ -76,6 +76,7 @@ async def serve(link: Link, reader, writer) -> None:
         body = await reader.readexactly(int(headers.get("content-length", 0)))
         number, answers = link.ask(http=[method, path], body=base64.b64encode(body).decode())
         gone = asyncio.create_task(reader.read(1))  # Ends when the client drops the request.
+        gone.add_done_callback(lambda task: task.cancelled() or task.exception())  # A reset is an end too.
         begun = False
         while True:
             answer = asyncio.create_task(answers.get())
@@ -108,6 +109,17 @@ async def serve(link: Link, reader, writer) -> None:
         writer.close()
 
 
+def used() -> dict:
+    """Memory at its highest and CPU seconds of the container, with everything written to /tmp and /work."""
+    facts = {}
+    try:
+        facts["memory_mb"] = int(Path("/sys/fs/cgroup/memory.peak").read_text()) >> 20
+        facts["cpu_sec"] = int(Path("/sys/fs/cgroup/cpu.stat").read_text().split()[1]) // 1_000_000
+    except (OSError, ValueError):
+        pass
+    return facts
+
+
 async def main() -> None:
     loop = asyncio.get_running_loop()
     out = os.fdopen(os.dup(1), "wb")
@@ -137,7 +149,7 @@ async def main() -> None:
         environment, context = Environment(link, ExecResult), AgentContext()
         await agent.setup(environment)
         await agent.run(task["instruction"], environment, context)
-        link.send(context=context.model_dump(mode="json"), load_sec=load_sec)
+        link.send(context=context.model_dump(mode="json"), load_sec=load_sec, **used())
     except Exception as exc:  # noqa: BLE001 - the host reports it
         link.send(failed=f"{type(exc).__name__}: {str(exc)[:500]}")
         raise

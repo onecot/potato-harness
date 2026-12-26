@@ -15,7 +15,7 @@
 
 ## Tính năng chính
 
-- **Phiên Python giữ trạng thái & Shell** — `run_python` dùng chung biến/hàm xuyên suốt bài toán qua Unix socket, kết hợp `run_shell` để cài gói và thao tác hệ thống.
+- **Phiên Python giữ trạng thái & Shell** — `run_python` dùng chung biến/hàm xuyên suốt bài toán qua Unix socket, kết hợp `run_shell` để thao tác hệ thống.
 - **Đọc tài liệu & hình ảnh** — `view_image` đọc ảnh trực tiếp từ container, `read_pdf` trích văn bản giữ bố cục (`pdftotext -layout`) và tự render trang khi PDF không có text, `copy_files` sao chép đầu vào có kiểm soát.
 - **Đọc web có cấu trúc** — `web_get` tự dùng phiên có sẵn của đề để trích bảng, liên kết, biểu mẫu và tải tệp đính kèm (hỗ trợ đọc theo lô với `web_batch=true`).
 - **Điều khiển Desktop (X11 & HTTP)** — Hỗ trợ chụp ảnh, click, gõ phím, cuộn, so sánh thay đổi màn hình và đánh số mục click (`desktop_vision=targets`).
@@ -58,16 +58,11 @@ track2 run -p tasks/examples -n 1 \
 
 ### Chạy lô Public-100
 
-Một lô là một lượt chạy liền cả 100 bài với một cấu hình. Không sửa `kit/potato` khi lô chưa xong. Lệnh dưới chạy từ `kit/` với bộ tuỳ chọn đầy đủ của V4.4:
+Một lô là một lượt chạy liền cả 100 bài với một cấu hình. Không sửa `kit/potato` khi lô chưa xong. Lớp `potato.final:FinalPotato` bật sẵn mọi tuỳ chọn đã thử, nên lệnh không cần `--ak`. Đây cũng là lớp nộp ở vòng 2. Chạy từ `kit/`:
 
 ```bash
 track2 batch run --batch-id <tên lô> -n 3 --env-file .env.team \
-  --agent-import-path potato.agent:Potato \
-  --ak model_id=vnptai-hackathon-2026/v-pro --ak desktop_model=vnptai-hackathon-2026/v-pro \
-  --ak thinking=true --ak extended=true --ak max_turns=60 --ak web_python=true \
-  --ak documents=true --ak prefetch=true --ak site_data=true --ak brief=true --ak audit=true \
-  --ak typed_hint=true --ak python_state=true --ak stream=true --ak code_check=true \
-  --ak second_solution=true --ak parallel_brief=true --ak double_read=true
+  --agent-import-path potato.final:FinalPotato
 
 # Chạy tiếp lô bị ngắt, từ cùng thư mục và cùng mã nguồn
 track2 batch resume <tên lô> --env-file .env.team
@@ -78,6 +73,22 @@ track2 submit pack <tên lô> --harness-version <mã commit> --env-file .env.tea
 
 Giữ `-n 3`: mỗi khóa có 200.000 token mỗi phút cho cả ba model. Bốn bài D5 chạy cùng lúc đã chạm trần này và có bài phải chờ tới 159 giây trong hạn 600 giây.
 
+### Đóng gói bài nộp vòng 2
+
+```bash
+python round2/pack.py --report <đường dẫn>/bao_cao_ky_thuat.pdf
+```
+
+Lệnh lấy mã từ commit cuối, dựng image `linux/amd64`, tự kiểm với giới hạn trong hướng dẫn của BTC, so từng tệp giữa image và ZIP, rồi ghi `code.zip`, `image.tar.gz` và mã sha256 vào `kit/round2/`. Lệnh dừng nếu còn thay đổi chưa commit hoặc có tệp chứa key của đội.
+
+Để chạy thử harness bên trong image với giới hạn của vòng 2 (không mạng, chỉ đọc, uid 65534, 5 yêu cầu cùng lúc), chép `round2/simulate.py` và `round2/simulate_inside.py` vào `kit/`, rồi chạy trong Linux hoặc WSL:
+
+```bash
+ROUND2_IMAGE=potato-round2:v1 track2 run -p tasks/examples --agent-import-path simulate:ImageAgent
+```
+
+Số yêu cầu, token và số lần bị từ chối của mỗi bài nằm trong `agent/round2.json`.
+
 ### Theo dõi quota VNPT
 
 Từ thư mục gốc, chạy `python3 scripts/vnpt_quota.py`. Lệnh tự cộng usage của các lượt mới trong `kit/jobs`, lưu theo ID lượt chạy và báo số dư ước tính. Lệnh đọc log cục bộ nên không tốn quota API.
@@ -86,7 +97,7 @@ Từ thư mục gốc, chạy `python3 scripts/vnpt_quota.py`. Lệnh tự cộn
 
 | Tùy chọn | Mặc định | Mô tả |
 |---|---|---|
-| `model_id` | Model đầu tiên trong `.env.team` | Chọn model (VD `vnptai-hackathon-2026/v-swift`, `.../v-pro`) |
+| `model_id` | Model đầu tiên trong `.env.team` | Chọn model, bằng tên đầy đủ hoặc phần cuối (VD `v-swift`, `v-pro`) |
 | `thinking` | `false` | Bật chế độ suy luận (`enable_thinking` / `reasoning_effort`) |
 | `max_turns` | `30` | Số lượt phản hồi tối đa (`1–80`, giới hạn thời gian 570s) |
 | `web` / `web_batch` | `true` / `false` | Bật `web_get` và chế độ đọc nhiều URL theo lô |
@@ -95,7 +106,7 @@ Từ thư mục gốc, chạy `python3 scripts/vnpt_quota.py`. Lệnh tự cộn
 | `delivery_planning` | `true` | Gắn kế hoạch ngắn theo đầu ra ngay trên tool call |
 | `pdf_render` / `file_copy` | `true` / `true` | Render trang PDF không có text và bật `copy_files` |
 
-Các tuỳ chọn dưới đây mặc định tắt. Lô Public-100 bật chúng cùng nhau:
+Các tuỳ chọn dưới đây mặc định tắt ở lớp `Potato`. Lớp `FinalPotato` bật tất cả:
 
 | Tùy chọn | Mô tả |
 |---|---|
@@ -111,6 +122,7 @@ Các tuỳ chọn dưới đây mặc định tắt. Lô Public-100 bật chúng
 | `second_solution` | Bài chỉ có tệp: V Pro viết một lời giải thứ hai bằng code, so từng giá trị trước `finish` |
 | `code_check` | Bắt mã (kiểu `TRONG_DINH_MUC`) không có trong tài liệu, trang hay dữ liệu nào của đề, và cụm từ gõ lệch dấu so với nguồn |
 | `typed_hint` | Nhắc khi code chép tay dữ kiện của đề |
+| `keep_work` | Có lỗi sau khi đã làm việc thì vẫn kết thúc bình thường và giữ phần đã làm; tool hỏng được báo lại cho model |
 
 ## Cấu trúc dự án
 
@@ -119,8 +131,9 @@ Các tuỳ chọn dưới đây mặc định tắt. Lô Public-100 bật chúng
 ├── assets/          # Logo Potato (SVG & PNG)
 ├── docs/            # Tài liệu kiến trúc, công cụ và hướng dẫn chi tiết
 ├── kit/potato/      # Mã nguồn agent harness (agent, tools, context, desktop, web, verify)
+├── round2/          # Bài nộp vòng 2: Dockerfile, đóng gói và chạy thử trong image
 ├── tests/           # Bộ unit test ngoại tuyến
-├── ROADMAP.md       # Lộ trình phát triển và kết quả benchmark V0–V4.4
+├── ROADMAP.md       # Lộ trình phát triển và kết quả benchmark V0–V4.5
 ├── RESEARCH_V2B.md  # Nghiên cứu điều khiển desktop và phản hồi ảnh
 └── V0.md            # Kết quả baseline ban đầu
 ```

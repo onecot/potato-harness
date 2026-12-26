@@ -158,7 +158,7 @@ class ImageAgent(BaseAgent):
             await killing.wait()
             facts = {
                 **model.facts(), "seconds": round(time.monotonic() - started, 1),
-                "load_sec": end.get("load_sec"), "failed": end.get("failed"),
+                **{name: end.get(name) for name in ("load_sec", "memory_mb", "cpu_sec", "failed")},
             }
             (self.logs_dir / "round2.json").write_text(json.dumps(facts, indent=2), encoding="utf-8")
         if end.get("failed"):

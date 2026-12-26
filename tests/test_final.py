@@ -1,11 +1,14 @@
 """The handed-in version: what round 2 starts, without any option and with V Flash listed first."""
 
 import json
-from unittest import IsolatedAsyncioTestCase
+from importlib import import_module
+from pathlib import Path
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import test_agent
+from harbor.agents.base import BaseAgent
 from harbor.environments.base import ExecResult
 from openai import APITimeoutError, NotFoundError
 from potato.agent import MAX_LOST_TURNS, MAX_UNUSABLE, PotatoOptions
@@ -13,6 +16,7 @@ from potato.final import FinalOptions, FinalPotato
 from test_model_calls import Pieces, call, piece
 
 REQUEST = httpx.Request("POST", "https://example.invalid")
+ROUND2 = Path(__file__).parents[1] / "round2"
 MODELS = [f"vnptai-hackathon-2026/{name}" for name in ("v-flash", "v-swift", "v-pro")]
 
 
@@ -24,6 +28,23 @@ def use(name: str, **arguments) -> Pieces:
 
 def no_call() -> Pieces:
     return Pieces([(0, piece(content="Done.")), (0, piece(finish="stop"))])
+
+
+class HandInTest(TestCase):
+    """What the organiser reads from round2/, see section 2 to 5 of the guide."""
+
+    def test_the_named_class_is_an_agent_of_harbor(self):
+        named = json.loads((ROUND2 / "submission.json").read_text(encoding="utf-8"))
+        module, name = named["agent_import_path"].split(":")
+        self.assertIs(getattr(import_module(module), name), FinalPotato)
+        self.assertTrue(issubclass(FinalPotato, BaseAgent))
+
+    def test_the_image_gets_the_package_and_fixed_libraries_only(self):
+        copied = [line for line in (ROUND2 / "Dockerfile").read_text(encoding="utf-8").splitlines() if line.startswith("COPY")]
+        self.assertEqual(copied, ["COPY requirements.txt constraints.txt /tmp/", "COPY potato /harness/potato"])
+        wanted = set((ROUND2 / "requirements.txt").read_text(encoding="utf-8").split())
+        self.assertIn("harbor==0.27.0", wanted)
+        self.assertLessEqual(wanted, set((ROUND2 / "constraints.txt").read_text(encoding="utf-8").split()))
 
 
 class FinalTest(IsolatedAsyncioTestCase):

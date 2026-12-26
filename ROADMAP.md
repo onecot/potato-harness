@@ -556,6 +556,30 @@ Chạy lại riêng 13 bài sai hoặc chưa chắc của lô bằng V4.4: 11 b�
 
 Ba câu dặn thêm cho bản quy tắc đã thử và không giữ, vì mẫu mới không tốt hơn mẫu cũ: nghĩa của loại bản ghi mà đề chỉ nói không làm gì, nguồn của từng chỗ trống trong định dạng kết quả (3/8 so với 3/8 mẫu), và giữ đủ các điều kiện của ngoại lệ (bản cũ đã đúng 8/8 mẫu).
 
+### V4.5 · Sẵn sàng cho vòng 2
+
+Bộ chấm chính thức cho lô V4.3 ở trên 90,7 điểm. Hướng dẫn nộp vòng 2 (v1.0, 12/2026) đặt ra những điều kiện mà V4.4 chưa đáp ứng:
+
+| Điều kiện ở vòng 2 | V4.4 gặp vấn đề gì | Cách sửa ở V4.5 |
+|---|---|---|
+| BTC gọi lớp trong `submission.json`, không có `--ak`. Model đầu danh sách là V Flash | Mọi tuỳ chọn đều tắt và chạy bằng V Flash | `potato.final:FinalPotato` bật sẵn bộ tuỳ chọn đã thử. Model được tìm theo phần cuối của tên trong `VNPTAI_MODELS`, không ghi tên đầy đủ trong mã |
+| Mỗi task có tối đa 5 yêu cầu cùng lúc | Có lúc mở 6 yêu cầu, khi hai model cùng đọc nhiều bản quét | Cả lượt chạy dùng chung 4 chỗ. Yêu cầu đến sau xếp hàng, bản gửi lại chỉ đi khi còn chỗ trống |
+| BTC không chạy lại task vì lỗi gateway | Gateway lỗi quá 12 giây là dừng bài | Chờ rồi hỏi lại, tới khi còn 20 giây |
+| Harness dừng vì lỗi thì được 0 điểm | Lệnh shell treo quá 60 giây, tool gặp lỗi lạ hoặc bốn câu trả lời liền không có lệnh gọi tool đều làm dừng bài | Báo lỗi cho model để đi tiếp. Lỗi không cứu được thì kết thúc bình thường, giữ phần đã làm (`keep_work`) |
+| Môi trường task không có mạng, kể cả PyPI | `openpyxl` được cài bằng `pip` | Hai gói `openpyxl` và `et_xmlfile` đi kèm harness, giải nén thẳng vào môi trường task. Prompt nói rõ không cài thêm được gì |
+
+`round2/pack.py` dựng image, tự kiểm theo hướng dẫn, so từng tệp giữa image và ZIP rồi ghi hai tệp nộp. `round2/simulate.py` chạy harness bên trong image trên đề vòng 1, với đúng giới hạn của vòng 2.
+
+Kết quả kiểm tra ngày 26/12/2026:
+
+- Toàn bộ test ngoại tuyến đạt. Sáu bộ test chính đạt cả khi chạy bên trong image.
+- Bước tự kiểm của BTC báo `OK 3.12.16 harbor 0.27.0`. Tệp `image.tar.gz` nặng 294,5 MB, `code.zip` nặng 0,5 MB, mã trong hai tệp giống hệt nhau.
+- Sáu bài mẫu có chấm, mỗi nhóm D1–D6 một bài, chạy bên trong image: cả sáu đều được 1,0.
+- Sáu bài Public nặng (D2–D5, có hai bài màn hình và một bài thư), cũng chạy trong image: ba bài tệp trùng với đáp án tự tính, ba bài còn lại trùng với bài của lô V4.3 đã kiểm tra tay.
+- Cả 12 lượt chạy trong image mở nhiều nhất 4 yêu cầu cùng lúc, 14 yêu cầu và 125 nghìn token mỗi phút (hạn mức là 5, 30 và 300 nghìn). Nạp harness mất 3–5 giây. Sáu lượt có đo bộ nhớ dùng nhiều nhất 323 MB trong 4 GB.
+
+Chưa chạy: cả 100 bài Public với đúng bản này. Khoản chờ do hết hạn mức trong các lượt trên đến từ việc chạy tới 6 bài cùng lúc trên một key, nên lô vẫn giữ `-n 3`.
+
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 
 | Dấu hiệu | Thay đổi nhỏ nhất cần thử | Căn cứ và cách quyết định |
