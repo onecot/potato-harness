@@ -52,10 +52,14 @@ class Folders(IsolatedAsyncioTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    async def compare(self, *names):
+    async def compare(self, *names, task="", inputs=""):
+        paths = [f"{self.mine}/{name}" for name in names]
         spec = {
-            "paths": [f"{self.mine}/{name}" for name in names], "output": str(self.mine),
+            "paths": paths, "output": str(self.mine),
             "second": str(self.other), "shown": 25,
+            "free": [path for path in paths if task and second.any_order(task, inputs, path, paths)],
+            "names": second._QUOTED.findall(task),
+            "named": [path for path in paths if second._SHEET.search(task)],
         }
         result = await second._script(self.environment(), second._COMPARE_SCRIPT, spec, timeout=60)
         return result["compared"], [tuple(item) for item in result["items"]]
@@ -87,7 +91,7 @@ class CompareTest(Folders):
         self.write("answer.json", {"rows": rows}, {"rows": [rows[2], {"id": "B", "n": 7}, rows[0]]})
         _, items = await self.compare("answer.json")
         self.assertEqual(items[0], ("answer.json.rows[id=B].n", "2", "7"))
-        self.assertIn("other order", items[1][0])
+        self.assertEqual(len(items), 1)  # A value differs. The order would only distract.
         self.write("answer.json", rows, rows[:2])
         self.assertEqual((await self.compare("answer.json"))[1][0][0], "answer.json[id=C]")
 
@@ -96,6 +100,32 @@ class CompareTest(Folders):
         _, items = await self.compare("answer.json")
         self.assertEqual(items[0], ("answer.json.ids: only in", '["01"]', "[1.0]"))
         self.assertEqual([item[0] for item in items[1:]], ["answer.json.x", "answer.json.y"])
+
+    async def test_empty_lists_are_comparable_even_with_different_spacing(self):
+        self.write("answer.json", {"rows": [], "flags": []}, '{"flags":[],"rows":[]}')
+        self.assertEqual(await self.compare("answer.json"), (2, []))
+        self.write("answer.json", {"rows": []}, {"rows": ["X"]})
+        self.assertEqual(len((await self.compare("answer.json"))[1]), 1)
+
+    async def test_unordered_codes_keep_duplicates_and_real_differences(self):
+        task = f"Ghi danh sách mã vào {self.mine}/answer.json."
+        self.write("answer.json", ["AA", "BB"], ["BB", "AA"])
+        self.assertEqual(await self.compare("answer.json", task=task), (2, []))
+        for rule in ("Liệt kê theo tên.", "Sort by name.", "Giữ thứ tự trong sổ."):
+            self.assertTrue((await self.compare("answer.json", task=task, inputs=rule))[1])
+        for right in (["BB", "CC"], ["AA", "AA", "BB"]):
+            self.write("answer.json", ["AA", "BB"], right)
+            self.assertTrue((await self.compare("answer.json", task=task))[1])
+        self.write("answer.json", [2, 1], [1, 2])
+        self.assertTrue((await self.compare("answer.json", task=task))[1])
+
+    async def test_csv_records_can_move_but_cell_changes_are_reported(self):
+        task = f"Ghi mỗi khách một dòng vào {self.mine}/table.csv."
+        self.write("table.csv", "key,n\na,3\nb,8", "key,n\nb,8\na,3")
+        self.assertFalse((await self.compare("table.csv", task=task))[1])
+        self.assertTrue((await self.compare("table.csv", task=task + " Xếp theo mã."))[1])
+        self.write("table.csv", "key,n\na,3\nb,8", "key,n\nb,8\na,4")
+        self.assertEqual((await self.compare("table.csv", task=task))[1], [("table.csv[key=a].n", "3", "4")])
 
     async def test_csv_text_and_folders(self):
         self.write("a.csv", "\ufeffso,tien\n1,1000\n2,50\n", "so,tien\n1,1000.0\n2,60\n")
@@ -115,6 +145,22 @@ class CompareTest(Folders):
     async def test_a_file_that_cannot_be_read_is_named(self):
         self.write("answer.json", "{", "{}")
         self.assertEqual(await self.compare("answer.json"), (0, [("answer.json", "could not be compared", "JSONDecodeError")]))
+
+    @skipUnless(find_spec("openpyxl"), "openpyxl is not installed")
+    async def test_renamed_sheet_still_compares_cells(self):
+        from openpyxl import Workbook
+
+        for folder, title in ((self.mine, "Actual"), (self.other, "Forecast")):
+            book = Workbook()
+            book.active.title = title
+            book.active.append(["Amount", 10])
+            book.save(folder / "data.xlsx")
+        self.assertEqual(await self.compare("data.xlsx"), (2, []))
+        self.assertEqual(await self.compare("data.xlsx", task="Dùng sheet `Actual`."), (2, []))
+        self.assertTrue((await self.compare("data.xlsx", task="Dùng sheet `Forecast`."))[1])
+        book.active["B1"] = 12
+        book.save(self.other / "data.xlsx")
+        self.assertEqual(await self.compare("data.xlsx"), (2, [("data.xlsx Actual!B1", "10", "12")]))
 
     @skipUnless(find_spec("openpyxl"), "openpyxl is not installed")
     async def test_spreadsheets_cell_by_cell(self):
