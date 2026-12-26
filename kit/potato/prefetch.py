@@ -82,7 +82,7 @@ if total <= count_limit:
     for folder in folders:
         for item in folder["files"]:
             lower = item["name"].lower()
-            if lower.endswith((".png", ".jpg", ".jpeg")):
+            if lower.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")):
                 item["pages"] = 1
             elif lower.endswith(".pdf") and shutil.which("pdfinfo") and time.monotonic() < deadline:
                 try:

@@ -12,7 +12,6 @@ from pathlib import Path
 from time import monotonic
 
 import cv2
-import numpy as np
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.models.trajectories import (
     ContentPart,
@@ -25,6 +24,7 @@ from openai.types.chat import ChatCompletion
 from .context import DOCUMENT_LABEL
 from .desktop import Desktop, Reply
 from .documents import MAX_PATHS, READ_DOCUMENTS, DocumentReader
+from .pictures import MAX_FILE_BYTES, MAX_IMAGE_BYTES, as_jpeg, decoded, sendable
 from .python_session import PythonSession
 from .web import (
     WEB_GET,
@@ -37,8 +37,7 @@ from .web import (
     web_submit,
 )
 
-MAX_IMAGE_BYTES = 4 * 1024 * 1024  # Also the total for all images of one call.
-MAX_BATCH_IMAGES = 6
+MAX_BATCH_IMAGES = 6  # Together at most MAX_IMAGE_BYTES.
 ZOOM_SIDE = 1400  # Pixels of the longer side of an enlarged part.
 MAX_ZOOM = 6
 PAGE_SIDE = 2400  # Pixels of the longer side of a PDF page of which a part is enlarged.
@@ -521,7 +520,7 @@ async def view_image(
 
     # Read one byte past the limit so an oversized image is never sent partially.
     quoted = shlex.quote(path)
-    command = f"test -f {quoted} && head -c {MAX_IMAGE_BYTES + 1} -- {quoted} | base64 -w 0"
+    command = f"test -f {quoted} && head -c {MAX_FILE_BYTES + 1} -- {quoted} | base64 -w 0"
     result = await environment.exec(command, timeout_sec=timeout_sec)
     if result.return_code != 0 or not result.stdout:
         return "Cannot read the image. Check the file path and permissions."
@@ -529,13 +528,9 @@ async def view_image(
         data = base64.b64decode(result.stdout.strip(), validate=True)
     except (ValueError, binascii.Error):
         return "Image transfer failed. Try saving the image as a new PNG."
-    if len(data) > MAX_IMAGE_BYTES:
-        return "Image exceeds 4 MiB. Crop or resize it with run_shell and try again."
-    if data.startswith(b"\x89PNG\r\n\x1a\n") and data.endswith(b"IEND\xaeB`\x82"):
-        return data
-    if data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"):
-        return data
-    return "Expected a complete PNG or JPEG. Convert the file with run_shell first."
+    if len(data) > MAX_FILE_BYTES:
+        return "This picture is larger than 40 MiB and cannot be shown."
+    return sendable(data) or "This file is not a picture that can be shown (PNG, JPEG, WebP, BMP, GIF, TIFF)."
 
 
 async def pdf_page(path: str, page: int, environment: BaseEnvironment, timeout_sec: int) -> bytes | str:
@@ -555,7 +550,7 @@ async def pdf_page(path: str, page: int, environment: BaseEnvironment, timeout_s
 
 def enlarged(image: bytes, box: list[float]) -> bytes | str:
     """A part of a picture, larger. The box holds fractions of its size, or pixels."""
-    picture = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_COLOR)
+    picture = decoded(image)
     if picture is None:
         return "Cannot decode the image."
     height, width = picture.shape[:2]
@@ -568,7 +563,7 @@ def enlarged(image: bytes, box: list[float]) -> bytes | str:
     factor = min(MAX_ZOOM, ZOOM_SIDE / max(part.shape[:2]))
     if factor > 1:
         part = cv2.resize(part, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
-    return cv2.imencode(".jpg", part, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()
+    return as_jpeg(part)
 
 
 async def view_regions(

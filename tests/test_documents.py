@@ -43,7 +43,7 @@ from test_tools import executable, run_local
 
 REQUEST = httpx.Request("POST", "https://example.invalid")
 JPEG = b"\xff\xd8\xff\xd9"
-PNG = b"\x89PNG\r\n\x1a\nbodyIEND\xaeB`\x82"
+PNG = cv2.imencode(".png", np.full((4, 4, 3), 255, np.uint8))[1].tobytes()
 
 
 def labels_of(kwargs) -> list[str]:
@@ -186,16 +186,15 @@ class ReadTest(Base):
         self.assertEqual(re.findall(pattern, Path(mixed).read_text(encoding="utf-8")), ["092 010 - 988 040"])
 
     async def test_small_pictures_are_sent_at_twice_their_size_in_small_sets(self):
-        def size(width: int, channels: int = 3) -> tuple[bytes, tuple[int, int]]:
-            data = cv2.imencode(".png", np.full((60, width, channels), 200, np.uint8))[1].tobytes()
+        def size(width: int) -> tuple[bytes, tuple[int, int]]:
+            data = cv2.imencode(".png", np.full((60, width, 3), 200, np.uint8))[1].tobytes()
             url = picture_url(base64.b64encode(data).decode(), True)
             sent = np.frombuffer(base64.b64decode(url.split(",", 1)[1]), np.uint8)
             return url[:15], cv2.imdecode(sent, cv2.IMREAD_COLOR).shape[:2]
 
         self.assertEqual(size(90), ("data:image/jpeg", (120, 180)))
         self.assertEqual(size(SMALL_SIDE + 10), ("data:image/png;", (60, SMALL_SIDE + 10)))
-        self.assertEqual(size(90, 4), ("data:image/png;", (60, 90)))  # It can be transparent.
-        self.assertEqual(picture_url("iVBORbroken", True), "data:image/png;base64,iVBORbroken")
+        self.assertIsNone(picture_url(base64.b64encode(b"no picture").decode(), True))
         picture = cv2.imencode(".png", np.full((60, 90, 3), 200, np.uint8))[1].tobytes()
         for count, kind in ((1, "data:image/jpeg"), (DOUBLE_PAGES + 1, "data:image/png;")):
             paths = [self.write(f"set{count}/{n}.png", picture) for n in range(count)]
@@ -276,7 +275,7 @@ class ReadTest(Base):
         second = await self.read([path], reader)
         self.assertEqual(self.create.await_count, 1)
         self.assertEqual(first["files"], second["files"])
-        self.write("a.png", b"\x89PNG\r\n\x1a\nchangedIEND\xaeB`\x82")
+        self.write("a.png", cv2.imencode(".png", np.zeros((4, 5, 3), np.uint8))[1].tobytes())
         await self.read([path], reader)
         self.assertEqual(self.create.await_count, 2)
 

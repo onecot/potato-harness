@@ -11,11 +11,11 @@ from time import monotonic as _monotonic
 from time import time
 
 import cv2
-import numpy as np
 from harbor.environments.base import BaseEnvironment
 from openai import APITimeoutError, RateLimitError
 
 from .model_calls import MAX_WAITS, create, outage_delay
+from .pictures import PNG_START, as_jpeg, decoded, sendable
 from .vision import VISION_MODEL, rate_limit_delay
 
 FALLBACK_MODEL = "v-swift"
@@ -94,14 +94,17 @@ GROUPED = (
 
 # Runs in the task container. Texts stay there; only the manifest is printed.
 _PROCESS = r"""
-import codecs, datetime, json, os, re, shutil, subprocess, sys, tempfile, time, zipfile
+import codecs, datetime, html, itertools, json, os, re, shutil, subprocess, sys, tempfile, time, unicodedata, zipfile
 import xml.etree.ElementTree as ET
 
 paths = json.loads(sys.argv[1])
 deadline = time.monotonic() + int(sys.argv[2])
 MAX_FILES = int(sys.argv[3])
 LIMIT = 4 * 1024 * 1024
+PICTURE_LIMIT = 40 * 1024 * 1024
 TEXT_LIMIT = 2 * 1024 * 1024
+UNPACK_FILES, UNPACK_SIZE = 20, 40 * 1024 * 1024
+FEW_CHARS = 200  # A page with a picture and less text than this can be a scan or a signed page.
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 folder = tempfile.mkdtemp(prefix="potato-docs-", dir="/tmp")
 files, omitted, seen = [], 0, set()
@@ -146,9 +149,67 @@ def save(entry, index, text):
         f.write(text)
 
 def image_kind(data):
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "png"
-    return "jpg" if data.startswith(b"\xff\xd8\xff") else None
+    for start, kind in ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"GIF87a", "gif"),
+                        (b"GIF89a", "gif"), (b"II*\x00", "tif"), (b"MM\x00*", "tif")):
+        if data.startswith(start):
+            return kind
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return "bmp" if data[:2] == b"BM" and data[6:10] == bytes(4) else None
+
+def add_note(entry, note):
+    entry["note"] = " ".join(filter(None, [entry.get("note"), note]))
+
+def render(entry, source, prefix, *pages):
+    # Pages of a PDF as pictures for the reader. Returns what went wrong, or None.
+    failure = None
+    try:
+        result = subprocess.run(
+            ["pdftoppm", *pages, "-scale-to", "1200", "-gray", "-jpeg", "-jpegopt", "quality=80",
+             source, os.path.join(folder, prefix)],
+            capture_output=True, timeout=limit(60),
+        )
+        if result.returncode:
+            failure = result.stderr.decode("utf-8", "replace").strip()[:200] or "pdftoppm failed."
+    except subprocess.TimeoutExpired:
+        failure = "pdftoppm timed out."
+    for name in os.listdir(folder):
+        found = re.fullmatch(prefix + r"-(\d+)\.jpg", name)
+        if not found:
+            continue
+        image = os.path.join(folder, name)
+        with open(image, "rb") as f:
+            data = f.read(LIMIT + 1)
+        if len(data) <= LIMIT and data.endswith(b"\xff\xd9"):
+            entry["images"].append({"page": int(found.group(1)), "path": image, "size": len(data)})
+    entry["images"].sort(key=lambda item: item["page"])
+    return failure
+
+def pages_with_pictures(entry, index, source, pages):
+    # A PDF with text can still have scanned or signed pages, whose text layer says little or nothing.
+    listed = subprocess.run(["pdfimages", "-list", source], capture_output=True, text=True, timeout=limit(10))
+    listed = listed.stdout.splitlines()[2:]  # After the two lines of its heading.
+    if not listed:
+        return
+    info = subprocess.run(["pdfinfo", source], capture_output=True, text=True, timeout=limit(5))
+    size = re.search(r"Page size:\s+([\d.]+) x ([\d.]+)", info.stdout)
+    area = float(size[1]) * float(size[2]) / 72 ** 2 if size else 1e9  # Square inches.
+    shown, unread = [], []
+    for line in listed:
+        part = line.split()
+        number, wide, high = int(part[0]), int(part[3]), int(part[4])
+        if part[2] != "image" or wide < 100 or high < 40 or not 1 <= number <= len(pages):
+            continue
+        whole = wide / float(part[-4]) * high / float(part[-3]) > 0.7 * area
+        few = len("".join(pages[number - 1].split())) < FEW_CHARS
+        (unread if whole or few else shown).append(number)
+    unread = sorted(set(unread))
+    for number in unread[:20]:
+        render(entry, source, "page-%d-%d" % (index, number), "-f", str(number), "-l", str(number))
+    shown = sorted(set(shown + unread) - {item["page"] for item in entry["images"]})
+    if shown:
+        add_note(entry, "Page %s also has a picture, such as a stamp, signature or photo, which this text does "
+                 "not show. If it matters, look at it with read_pdf and pages." % ", ".join(map(str, shown[:20])))
 
 def read_pdf(entry, index, source):
     entry["kind"] = "pdf"
@@ -168,6 +229,10 @@ def read_pdf(entry, index, source):
         entry["pages"] = len(pages)
         save(entry, index, "\n".join(
             "--- page %d ---\n%s" % (n, page.rstrip()) for n, page in enumerate(pages, 1)))
+        try:
+            pages_with_pictures(entry, index, source, pages)
+        except (OSError, ValueError, IndexError, ArithmeticError, subprocess.SubprocessError):
+            pass  # The text is there.
         return
     entry["kind"] = "scan"
     total = 0
@@ -175,28 +240,7 @@ def read_pdf(entry, index, source):
         info = subprocess.run(["pdfinfo", source], capture_output=True, timeout=limit(5))
         found = re.search(rb"^Pages:\s+(\d+)", info.stdout, re.M)
         total = int(found.group(1)) if found else 0
-    prefix = "scan-%d" % index
-    failure = None
-    try:
-        result = subprocess.run(
-            ["pdftoppm", "-scale-to", "1200", "-gray", "-jpeg", "-jpegopt", "quality=80",
-             source, os.path.join(folder, prefix)],
-            capture_output=True, timeout=limit(60),
-        )
-        if result.returncode:
-            failure = result.stderr.decode("utf-8", "replace").strip()[:200] or "pdftoppm failed."
-    except subprocess.TimeoutExpired:
-        failure = "pdftoppm timed out."
-    for name in os.listdir(folder):
-        found = re.fullmatch(prefix + r"-(\d+)\.jpg", name)
-        if not found:
-            continue
-        image = os.path.join(folder, name)
-        with open(image, "rb") as f:
-            data = f.read(LIMIT + 1)
-        if len(data) <= LIMIT and data.endswith(b"\xff\xd9"):
-            entry["images"].append({"page": int(found.group(1)), "path": image, "size": len(data)})
-    entry["images"].sort(key=lambda item: item["page"])
+    failure = render(entry, source, "scan-%d" % index)
     entry["pages"] = max([total] + [item["page"] for item in entry["images"]])
     if len(entry["images"]) < entry["pages"] or not entry["images"]:
         entry["error"] = "Some pages could not be rendered. " + (failure or "")
@@ -208,20 +252,56 @@ def inner(node, tag):
         else:
             yield from inner(child, tag)
 
+FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"  # A second copy.
+CHANGES = {W + "ins": "inserted", W + "moveTo": "inserted", W + "del": "deleted", W + "moveFrom": "deleted"}
+WINGDINGS = {"FE": "[tick]", "FC": "[tick]", "FD": "[cross]", "FB": "[cross]", "A8": "[empty box]", "6F": "[empty box]"}
+MARKS = ("Marks in this text: [struck: ...] is crossed out, [inserted: ...] and [deleted: ...] are tracked "
+         "changes that are not accepted yet, [comment: ...] and [footnote: ...] stand where the document has them.")
+notes = {}  # (kind, id) -> the text of a comment or note of this document.
+
+def switched_on(node, *names):
+    found = [item for name in names for item in node.findall(W + "rPr/" + W + name)]
+    return any(item.get(W + "val", "1") not in ("0", "false", "none") for item in found)
+
+def pieces(node, mark=""):
+    # (mark, text) for each part of a paragraph.
+    for child in node:
+        if child.tag == FALLBACK:
+            continue
+        if child.tag != W + "r":
+            if child.tag == W + "p":  # Of a text box.
+                yield "", " "
+            yield from pieces(child, CHANGES.get(child.tag, mark))
+            continue
+        here = mark or ("struck" if switched_on(child, "strike", "dstrike") else "")
+        for item in child:
+            kind = item.tag[len(W):] if item.tag.startswith(W) else ""
+            if kind in ("t", "delText"):
+                yield here, item.text or ""
+            elif kind == "tab":
+                yield here, "\t"
+            elif kind in ("br", "cr"):
+                yield here, "\n"
+            elif kind == "sym":
+                yield here, WINGDINGS.get(item.get(W + "char", "")[-2:].upper(), "")
+            elif kind.endswith("Reference"):
+                note = notes.get((kind[:-9], item.get(W + "id")))
+                if note:
+                    yield "", "[%s: %s]" % (kind[:-9], note)
+            elif kind != "rPr":
+                yield from pieces(item, here)
+
 def paragraph(node):
-    parts = []
-    for run in node.iter(W + "r"):
-        for item in run:
-            if item.tag == W + "t":
-                parts.append(item.text or "")
-            elif item.tag == W + "tab":
-                parts.append("\t")
-            elif item.tag in (W + "br", W + "cr"):
-                parts.append("\n")
-    return "".join(parts)
+    text = ""
+    for mark, group in itertools.groupby(pieces(node), lambda piece: piece[0]):
+        part = "".join(item for _, item in group)
+        text += "[%s: %s]" % (mark, part) if mark and part.strip() else part
+    return text
 
 def blocks(node):
     for child in node:
+        if child.tag == FALLBACK:
+            continue
         if child.tag == W + "p":
             yield paragraph(child)
         elif child.tag == W + "tbl":
@@ -241,6 +321,15 @@ def read_docx(entry, index, source):
                 raise ValueError("Document part is too large.")
             return ET.fromstring(archive.read(name))
 
+        notes.clear()
+        found = {}
+        for kind in ("comment", "footnote", "endnote"):
+            if "word/%ss.xml" % kind in names:
+                for item in part("word/%ss.xml" % kind).iter(W + kind):
+                    said = " ".join(t for t in blocks(item) if t.strip())
+                    if said:
+                        found[kind, item.get(W + "id")] = ": ".join(filter(None, [item.get(W + "author"), said]))
+        notes.update(found)
         lines = list(blocks(part("word/document.xml")))
         for label in ("header", "footer"):
             for name in sorted(n for n in names if re.fullmatch(r"word/%s\d*\.xml" % label, n)):
@@ -259,6 +348,8 @@ def read_docx(entry, index, source):
                     f.write(data)
                 entry["images"].append({"page": page, "path": image, "size": len(data)})
     text = "\n".join(lines).strip()
+    if re.search(r"\[(struck|inserted|deleted|comment|footnote|endnote): ", text):
+        add_note(entry, MARKS)
     entry["pages"] = 1 + len(entry["images"])
     save(entry, index, "--- page 1 ---\n" + text if entry["images"] else text)
 
@@ -308,6 +399,20 @@ def rich_text(node):
         for child in node if child.tag in (S + "t", S + "r")
         for t in ([child] if child.tag == S + "t" else child.iter(S + "t")))
 
+def ranges(numbers, name=str):
+    # 5, 8-10 for rows; C, E-G for columns.
+    groups = []
+    for number in sorted(set(numbers)):
+        if groups and number == groups[-1][1] + 1:
+            groups[-1][1] = number
+        else:
+            groups.append([number, number])
+    text = ", ".join(name(a) if a == b else "%s-%s" % (name(a), name(b)) for a, b in groups[:20])
+    return text + (" ..." if len(groups) > 20 else "")
+
+def is_on(node, name):
+    return node is not None and node.get(name) in ("1", "true")
+
 def workbook_text(archive):
     names = set(archive.namelist())
 
@@ -324,17 +429,35 @@ def workbook_text(archive):
     shared = []
     if "xl/sharedStrings.xml" in names:
         shared = [rich_text(item) for item in part("xl/sharedStrings.xml")]
+    def cell_comments(sheet_part):
+        head, tail = os.path.split(sheet_part)
+        links = "%s/_rels/%s.rels" % (head, tail)
+        for link in part(links) if links in names else []:
+            if link.get("Type", "").endswith("/comments"):
+                target = os.path.normpath(os.path.join("/" + head, link.get("Target"))).lstrip("/")
+                for item in part(target).iter(S + "comment"):
+                    body = item.find(S + "text")
+                    said = rich_text(body).strip() if body is not None else ""
+                    if said:
+                        yield "comment on %s: %s" % (item.get("ref"), said.replace("\r", "").replace("\n", "\\n"))
+
     dates = []  # Per cell style: is it a date format?
+    crossed = []  # Per cell style: is the text crossed out?
     if "xl/styles.xml" in names:
         styles = part("xl/styles.xml")
         custom = {}
         for item in styles.iter(S + "numFmt"):
             code = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.|[_*].', "", item.get("formatCode", ""))
             custom[int(item.get("numFmtId"))] = bool(re.search("[ymdhs]", code, re.I))
+        lines = []
+        for font in styles.iterfind(S + "fonts/" + S + "font"):
+            line = font.find(S + "strike")
+            lines.append(line is not None and line.get("val", "1") in ("1", "true"))
         formats = styles.find(S + "cellXfs")
         for item in formats if formats is not None else []:
-            number = int(item.get("numFmtId", 0))
+            number, font = int(item.get("numFmtId", 0)), int(item.get("fontId", 0))
             dates.append(custom.get(number, number in DATE_FORMATS))
+            crossed.append(font < len(lines) and lines[font])
     out, count = [], 0
     for sheet in book.iter(S + "sheet"):
         count += 1
@@ -351,6 +474,13 @@ def workbook_text(archive):
         merged = [m.get("ref") for m in root.iter(S + "mergeCell")]
         if merged:
             out.append("merged: " + ", ".join(merged[:20]) + (" ..." if len(merged) > 20 else ""))
+        hidden = [int(r.get("r", 0)) for r in root.iter(S + "row") if is_on(r, "hidden")]
+        if hidden:
+            out.append("hidden rows: " + ranges(hidden))
+        hidden = [n for c in root.iter(S + "col") if is_on(c, "hidden")
+                  for n in range(int(c.get("min")), min(int(c.get("max")), MAX_COLUMNS) + 1)]
+        if hidden:
+            out.append("hidden columns: " + ranges(hidden, column_letters))
         masters, rows, cut_columns, number, lines, note = {}, 0, False, 0, [], ""
         for row in root.iter(S + "row"):
             number = int(row.get("r", number + 1))
@@ -386,6 +516,9 @@ def workbook_text(archive):
                     value = "=%s -> %s" % (text or "?", "" if value is None else value)
                 if value is None or value == "":
                     continue
+                style = int(cell.get("s", 0))
+                if style < len(crossed) and crossed[style]:
+                    value = "[struck: %s]" % value
                 if column > MAX_COLUMNS:
                     cut_columns = True
                     continue
@@ -398,17 +531,21 @@ def workbook_text(archive):
                 rows += 1
                 lines.append((number, cells))
         # In a small table each value carries its column name, so that a line can be judged by itself.
-        names = dict(lines[0][1]) if lines else {}
-        if (len(names) < 2 or len(lines) > SMALL_TABLE or any(re.search(r"\d{4}|^=|^#|^[\d\W]*$|^(TRUE|FALSE)$", n) for n in names.values())
-                or any(letters not in names for _, cells in lines for letters, _ in cells)):
-            names = {}
+        titles = dict(lines[0][1]) if lines else {}
+        if (len(titles) < 2 or len(lines) > SMALL_TABLE or any(re.search(r"\d{4}|^=|^#|^[\d\W]*$|^(TRUE|FALSE)$", n) for n in titles.values())
+                or any(letters not in titles for _, cells in lines for letters, _ in cells)):
+            titles = {}
         for i, (number, cells) in enumerate(lines):
             out.append("%d: %s" % (number, " | ".join(
-                "%s (%s)=%s" % (names[c][:40], c, v) if names and i else "%s=%s" % (c, v) for c, v in cells)))
+                "%s (%s)=%s" % (titles[c][:40], c, v) if titles and i else "%s=%s" % (c, v) for c, v in cells)))
         if note:
             out.append(note)
         if cut_columns:
             out.append("[columns after %s left out]" % column_letters(MAX_COLUMNS))
+        try:
+            out += itertools.islice(cell_comments(target), 200)
+        except Exception:
+            out.append("[comments of this sheet could not be read]")
     return "\n".join(out), count
 
 def read_xlsx(entry, index, source):
@@ -424,6 +561,104 @@ def read_xlsx(entry, index, source):
         "The name of a value is at the top of its column, not in its line.")
     save(entry, index, text)
 
+def plain_text(page):
+    # The text of an HTML mail, with table cells apart.
+    page = re.sub(r"(?is)<(style|script|head)\b.*?</\1>|<!--.*?-->", "", page)
+    page = re.sub(r"\s+", " ", page)
+    page = re.sub(r"(?i)</t[dh]>\s*(?=<t[dh])", " | ", page)
+    page = re.sub(r"(?i)<br[^>]*>|</(p|div|tr|table|li|h\d)>", "\n", page)
+    return "\n".join(filter(None, map(str.strip, html.unescape(re.sub(r"<[^>]+>", "", page)).split("\n"))))
+
+def keep(index, name, data):
+    # A file from inside another one is read like the other files.
+    place = os.path.join(folder, "inside-%d" % index)
+    path = os.path.normpath(os.path.join(place, name.replace("\\", "/").lstrip("/")))
+    if not path.startswith(place + "/"):
+        path = os.path.join(place, os.path.basename(path) or "file")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+    add(path)
+    return path
+
+def read_mail(entry, index, source):
+    import email, email.policy
+    with open(source, "rb") as f:
+        message = email.message_from_binary_file(f, policy=email.policy.default)
+    if not message["From"] and not message["Subject"]:
+        return False
+    lines = ["%s: %s" % (name, message[name]) for name in ("From", "To", "Cc", "Date", "Subject") if message[name]]
+    body = message.get_body(("plain", "html"))
+    if body is not None:
+        text = body.get_content()
+        lines += ["", (plain_text(text) if body.get_content_subtype() == "html" else text).strip()]
+    for number, item in enumerate(message.iter_attachments(), 1):
+        name = item.get_filename() or "attachment-%d" % number
+        data = item.get_payload(decode=True)
+        if data is None:  # A forwarded mail.
+            name, data = name if name.lower().endswith(".eml") else name + ".eml", item.get_content().as_bytes()
+        lines.append("[attachment %s, saved as %s]" % (name, keep(index, name, data)))
+    entry["kind"], entry["pages"] = "mail", 1
+    save(entry, index, "\n".join(lines))
+    return True
+
+def read_archive(entry, index, source):
+    with zipfile.ZipFile(source) as archive:
+        items = [item for item in archive.infolist()
+                 if not item.is_dir() and not os.path.basename(item.filename).startswith(".")]
+        lines = ["%s (%d B)" % (item.filename, item.file_size) for item in items[:100]]
+        if len(items) > 100:
+            lines.append("... %d files in total" % len(items))
+        small = len(items) <= UNPACK_FILES and sum(item.file_size for item in items) <= UNPACK_SIZE
+        if small and not any(item.flag_bits & 1 for item in items):
+            for item in items:
+                keep(index, item.filename, archive.read(item))
+            add_note(entry, "Its files are read below, from a copy in %s/inside-%d." % (folder, index))
+        else:
+            add_note(entry, "Its files are not read yet: unpack them first (Python's zipfile).")
+    entry["kind"], entry["pages"] = "archive", 1
+    save(entry, index, "\n".join(lines))
+
+def read_slides(entry, index, archive, names):
+    A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    slides = []
+    for name in sorted(names, key=lambda n: int(re.search(r"\d+", n)[0])):
+        lines = ["".join(t.text or "" for t in p.iter(A + "t")) for p in ET.fromstring(archive.read(name)).iter(A + "p")]
+        slides.append("--- page %d ---\n%s" % (len(slides) + 1, "\n".join(filter(None, lines))))
+    entry["kind"], entry["pages"] = "slides", len(slides)
+    save(entry, index, "\n".join(slides))
+
+def read_database(entry, index, source):
+    import sqlite3
+    base = sqlite3.connect("file:%s?mode=ro" % source.replace("%", "%25").replace("?", "%3f").replace("#", "%23"), uri=True)
+    lines = []
+    for name, made in base.execute(
+            "select name, sql from sqlite_master where type in ('table', 'view') and name not like 'sqlite_%'").fetchall():
+        table = '"%s"' % name.replace('"', '""')
+        count = base.execute("select count(*) from " + table).fetchone()[0]
+        lines.append("%s -- %d rows, for example:" % (" ".join((made or name).split()), count))
+        lines += ["  " + repr(row)[:300] for row in base.execute("select * from %s limit 3" % table)]
+    base.close()
+    entry["kind"], entry["pages"] = "sqlite", 1
+    add_note(entry, "A SQLite database. Query it with Python's sqlite3; only the first rows are shown here.")
+    save(entry, index, "\n".join(lines))
+
+def read_text(entry, head):
+    data, whole = head[:TEXT_LIMIT], len(head) <= TEXT_LIMIT
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text, name = codecs.getincrementaldecoder("utf-16")().decode(data, whole), "'utf-16'"
+    elif b"\x00" in head:
+        raise ValueError("binary")
+    else:
+        try:
+            return codecs.getincrementaldecoder("utf-8-sig")().decode(data, whole)
+        except ValueError:
+            text, name = data.decode("utf-8", "replace"), "'utf-8', errors='replace'"
+        if 4 * text.count("\ufffd") >= sum(c > "\x7f" for c in text):  # Not just a few broken letters.
+            text, name = data.decode("cp1258"), "'cp1258'"
+    add_note(entry, "This file is not clean UTF-8. It was read with open(path, encoding=%s)." % name)
+    return unicodedata.normalize("NFC", text)
+
 def read_file(entry, index):
     source = entry["path"]
     info = os.stat(source)
@@ -431,17 +666,22 @@ def read_file(entry, index):
     with open(source, "rb") as f:
         head = f.read(TEXT_LIMIT + 1)
     name = source.lower()
-    is_docx = is_xlsx = False
+    is_docx = is_xlsx = is_zip = False
     if head.startswith(b"PK") and zipfile.is_zipfile(source):
         with zipfile.ZipFile(source) as archive:
-            is_docx = "word/document.xml" in archive.namelist()
-            is_xlsx = "xl/workbook.xml" in archive.namelist()
+            names = archive.namelist()
+            is_docx = "word/document.xml" in names
+            is_xlsx = "xl/workbook.xml" in names
+            slides = [n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]
+            if slides:
+                return read_slides(entry, index, archive, slides)
+            is_zip = name.endswith(".zip")
     if head.startswith(b"%PDF"):
         return read_pdf(entry, index, source)
     if image_kind(head):
         entry["kind"], entry["pages"] = "image", 1
-        if info.st_size > LIMIT:
-            raise ValueError("Image exceeds 4 MiB. Resize it and use view_image.")
+        if info.st_size > PICTURE_LIMIT:
+            raise ValueError("The picture is larger than 40 MiB.")
         entry["images"] = [{"page": 1, "path": source, "size": info.st_size}]
         return
     if is_xlsx or name.endswith((".xlsx", ".xlsm")):
@@ -453,17 +693,20 @@ def read_file(entry, index):
     if name.endswith(".docx"):
         return read_docx(entry, index, source)
     try:
-        if b"\x00" in head:
-            raise ValueError("binary")
-        decoder = codecs.getincrementaldecoder("utf-8-sig")()
-        text = decoder.decode(head[:TEXT_LIMIT], len(head) <= TEXT_LIMIT)
-    except ValueError:
+        if is_zip:
+            return read_archive(entry, index, source)
+        if head.startswith(b"SQLite format 3\x00"):
+            return read_database(entry, index, source)
+        if name.endswith(".eml") and read_mail(entry, index, source):
+            return
+        text = read_text(entry, head)
+    except Exception:
         entry["note"] = "Not a readable document. Open it in run_python."
         return
     entry["kind"], entry["pages"] = "text", 1
     save(entry, index, text)
     if len(head) > TEXT_LIMIT:
-        entry["note"] = "Only the first 2 MiB were read."
+        add_note(entry, "Only the first 2 MiB were read.")
 
 for index, entry in enumerate(files, 1):
     if "error" in entry:
@@ -489,7 +732,7 @@ out = []
 for path in sys.argv[1:]:
     try:
         with open(path, "rb") as f:
-            out.append(base64.b64encode(f.read(4 * 1024 * 1024 + 1)).decode("ascii"))
+            out.append(base64.b64encode(f.read(40 * 1024 * 1024 + 1)).decode("ascii"))
     except OSError:
         out.append(None)
 print(json.dumps(out))
@@ -513,7 +756,14 @@ for index, entry in enumerate(manifest["files"], 1):
     if entry.get("text_file"):
         with open(entry["text_file"], encoding="utf-8") as f:
             parts.append(f.read())
-    if entry["kind"] == "image":
+    if entry["kind"] == "pdf" and done:
+
+        def seen(found):
+            read = done.get(found[2])
+            return found[1] + ("\n[the picture of this page shows]\n%s" % read if read else "")
+
+        parts = [re.sub(r"(?ms)^(--- page (\d+) ---\n.*?)(?=\n--- page \d+ ---\n|\Z)", seen, parts[0])]
+    elif entry["kind"] == "image":
         parts += [done[n] for n in done]
     elif entry["kind"] in ("scan", "docx"):
         known = {item["page"] for item in entry["images"]}
@@ -621,21 +871,15 @@ def reading_differences(first: str, second: str) -> list[str]:
     return found
 
 
-def picture_url(encoded: str, enlarge: bool) -> str:
-    """The data URL of a picture, at twice its size if it is small."""
-    if enlarge:
-        try:
-            data = np.frombuffer(base64.b64decode(encoded), np.uint8)
-            stored = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
-            # Without its alpha channel, a transparent background can become black.
-            if stored is not None and max(stored.shape[:2]) <= SMALL_SIDE and stored.shape[2:] != (4,):
-                picture = cv2.resize(cv2.imdecode(data, cv2.IMREAD_COLOR), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-                done, larger = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 92])
-                if done:
-                    return f"data:image/jpeg;base64,{base64.b64encode(larger).decode('ascii')}"
-        except (cv2.error, ValueError):
-            pass
-    return f"data:image/{'png' if encoded.startswith('iVBOR') else 'jpeg'};base64,{encoded}"
+def picture_url(encoded: str, enlarge: bool) -> str | None:
+    """The data URL of a picture, at twice its size if it is small. None if it is not readable."""
+    data = sendable(base64.b64decode(encoded))
+    if data is None:
+        return None
+    if enlarge and (picture := decoded(data)) is not None and max(picture.shape[:2]) <= SMALL_SIDE:
+        data = as_jpeg(cv2.resize(picture, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC))
+    kind = "png" if data.startswith(PNG_START) else "jpeg"
+    return f"data:image/{kind};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def page_groups(pages: list[dict]) -> list[list[dict]]:
@@ -851,8 +1095,8 @@ class DocumentReader:
                     return
                 ready = []
                 for page, encoded in zip(group, data):
-                    if encoded:
-                        ready.append({**page, "url": picture_url(encoded, enlarge)})
+                    if encoded and (url := picture_url(encoded, enlarge)):
+                        ready.append({**page, "url": url})
                     else:
                         failures[page["label"]] = "image could not be read"
                 if double:
