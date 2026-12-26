@@ -552,6 +552,10 @@ Lô `v43-20261226-c` (V4.3, commit `b50c0cc`, 4 bài song song, từ 04:07 tới
 
 **Phép thử đã làm.** Lời giải thứ hai bắt đúng cả 8 ô sai của `d2.cong-theo-thang.s0100` và không báo nhầm ở sáu bài D2 đã đúng. V Flash làm người giải thứ hai thì báo nhầm nên không dùng. Với phiếu viết tay, V Flash và V Swift sai ở những chỗ khác nhau, nên chỗ lệch chỉ ra đúng nơi cần xem lại.
 
+Chạy lại riêng 13 bài sai hoặc chưa chắc của lô bằng V4.4: 11 bài đúng, `d3.ra-soat-du-lieu-ca-nhan.s0100` còn sai 1 trong 46 tệp, `d5.don-hang-b2b.s0100` chưa chắc vì đề đọc được theo hai cách. 13 bài mà V4.3 đã làm đúng vẫn đúng ở lượt mới nhất. Chưa chạy đủ 100 bài bằng V4.4.
+
+Ba câu dặn thêm cho bản quy tắc đã thử và không giữ, vì mẫu mới không tốt hơn mẫu cũ: nghĩa của loại bản ghi mà đề chỉ nói không làm gì, nguồn của từng chỗ trống trong định dạng kết quả (3/8 so với 3/8 mẫu), và giữ đủ các điều kiện của ngoại lệ (bản cũ đã đúng 8/8 mẫu).
+
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 
 | Dấu hiệu | Thay đổi nhỏ nhất cần thử | Căn cứ và cách quyết định |
