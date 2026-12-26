@@ -16,6 +16,8 @@ SECOND_MAX_TOKENS = 12288
 THINKING = {"reasoning_effort": "low"}
 SECOND_CALLS = 3  # The program, then corrections after an error or after reading its log.
 CALL_TIMEOUT = 130  # 25 to 70 seconds are usual.
+# For all calls together, 85 seconds are usual. Longer ones once took 260 seconds and the worker's requests had to wait.
+SOLVE_SECONDS = 200
 MIN_CALL = 30
 RUN_SECONDS = 45
 COMPARE_SECONDS = 60
@@ -346,9 +348,13 @@ class SecondSolution:
     async def _solve(self) -> None:
         if self.more is not None and not await self._add_more():
             return
+        started = self.clock()
+        end = min(self.deadline - RESERVE, started + SOLVE_SECONDS)
         for number in range(1, SECOND_CALLS + 1):
-            left = self.deadline - RESERVE - self.clock()
-            if left < MIN_CALL:
+            last, started = self.clock() - started, self.clock()
+            left = end - started
+            # With a result at hand, only look at it again if a round like the last one still fits.
+            if left < MIN_CALL or self.folder and left < last:
                 return
             answer = await self._ask(left)
             program = program_of(answer)

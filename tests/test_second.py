@@ -237,6 +237,24 @@ class SolutionTest(Folders):
                 self.assertIn("Documents:\nRule 1\n\nMore documents; the full texts are in /tmp/r.json", request)
                 self.assertIn("[/app/x/a.pdf | scan | pages: 1]\nRow 1: 7", request)
 
+    async def test_a_long_solution_is_not_corrected_again(self):
+        (self.mine / "answer.json").write_text('{"total": 7}')
+        for seconds, works, calls in ((60, True, 3), (90, True, 2), (120, True, 1), (120, False, 2), (180, False, 1)):
+            now = [1000.0]
+
+            async def slow(**_):
+                now[0] += seconds
+                return answer(self.path(program(7) if works else program(7, "raise ValueError('bad row')")))
+
+            client = AsyncMock()
+            client.chat.completions.create.side_effect = slow
+            solution = SecondSolution(
+                client, self.environment(), "Sum it up.", "Files: data.csv", [f"{self.mine}/answer.json"],
+                now[0] + 1000, clock=lambda: now[0],
+            )
+            self.assertEqual(await solution.check({}), "" if works else None)
+            self.assertEqual(client.chat.completions.create.await_count, calls, (seconds, works))
+
     async def test_no_result(self):
         cut = answer(program(1))
         cut.choices[0].finish_reason = "length"
