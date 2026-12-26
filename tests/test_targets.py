@@ -14,6 +14,51 @@ def page(*items: Item) -> np.ndarray:
     return FakeBrowser({"start": FakePage(list(items))}).screen()[PAGE_TOP:PAGE_BOTTOM]
 
 
+def window(height: int, width: int) -> np.ndarray:
+    return np.full((height, width, 3), targets.WINDOW, np.uint8)
+
+
+def write(image: np.ndarray, x: int, y: int, text: str, color=(0, 0, 0)) -> None:
+    cv2.putText(image, text, (x, y), 0, 0.4, color, 1)
+
+
+def box(image: np.ndarray, x: int, y: int, w: int, h: int, fill=255, edges=(130, 255)) -> None:
+    """A sunken box of Tk's default theme. With the edges the other way round it is a raised one."""
+    image[y : y + h, x : x + w] = fill
+    image[y, x : x + w] = image[y : y + h, x] = edges[0]
+    image[y + h - 1, x + 1 : x + w] = image[y + 1 : y + h, x + w - 1] = edges[1]
+
+
+def drop_down(image: np.ndarray, x: int, y: int, w: int, text: str) -> None:
+    box(image, x, y, w, 21, targets.WINDOW)
+    write(image, x + 4, y + 14, text)
+    for i in range(4):
+        image[y + 9 + i, x + w - 11 + i : x + w - 4 - i] = 0
+
+
+def spin_box(image: np.ndarray, x: int, y: int, w: int, text: str) -> None:
+    box(image, x, y, w, 23, edges=(153, 230))
+    write(image, x + 4, y + 15, text)
+    for top, up in (y + 3, True), (y + 12, False):
+        box(image, x + w - 14, top, 12, 8, targets.WINDOW, (217, 130))
+        for i in range(4):
+            image[top + (4 - i if up else 1 + i), x + w - 12 + i : x + w - 5 - i] = 0
+
+
+def heading_list(image: np.ndarray, x: int, y: int, w: int, h: int, *rows: str, selected: bool = False) -> None:
+    """A list with headings. The selected first row also gives the list the frame of the focus."""
+    image[y : y + h, x : x + w] = targets.SELECTED if selected else 153
+    image[y + 1 : y + h - 1, x + 1 : x + w - 1] = 255
+    for start, text in (x + 1, "Code"), (x + w // 2, "Name"):
+        box(image, start, y + 1, w // 2 - 1, 19, targets.WINDOW, (255, 130))
+        write(image, start + 40, y + 14, text)
+    for i, text in enumerate(rows):
+        color = (0, 0, 0)
+        if selected and i == 0:
+            image[y + 20 : y + 40, x : x + w], color = targets.SELECTED, (255, 255, 255)
+        write(image, x + 8, y + 34 + 20 * i, text, color)
+
+
 class BrowserTargetTest(TestCase):
     def test_controls_in_reading_order(self):
         found = targets.find(
@@ -191,8 +236,87 @@ class TkTargetTest(TestCase):
         self.assertFalse(targets.is_input(image, Target("field", 40, 50, 120, 22)))
         self.assertFalse(targets.is_input(image, Target("field", 200, 100, 161, 22)))
 
+    def test_the_inputs_of_a_form(self):
+        image = window(420, 640)
+        for i, label in enumerate(["Name", "Kind", "Months", "Until", "Notes"]):
+            write(image, 20, 36 + 40 * i, label)
+        box(image, 200, 20, 300, 23)
+        write(image, 203, 36, "May tinh Lenovo")
+        drop_down(image, 200, 60, 250, "May tinh")
+        spin_box(image, 200, 100, 74, "36")
+        box(image, 200, 140, 130, 23, targets.WINDOW)  # It takes no text now.
+        box(image, 200, 180, 400, 74)
+        found = targets.find(image, "x11")
+        self.assertEqual([t.kind for t in found], ["field", "select", "field", "field", "field"])
+        for target, (x, y) in zip(found, [(350, 31), (325, 70), (237, 111), (265, 151), (400, 217)]):
+            self.assertLessEqual(abs(target.center[0] - x) + abs(target.center[1] - y), 4, target)
+
+    def test_an_input_with_the_focus_and_selected_text(self):
+        for text_selected in (False, True):
+            image = window(200, 400)
+            drop_down(image, 40, 40, 200, "")
+            box(image, 40, 100, 200, 23)
+            for y, h in (40, 21), (100, 23):
+                image[y : y + h, 40], image[y : y + h, 239] = targets.SELECTED, targets.SELECTED
+                image[y, 40:240] = image[y + h - 1, 40:240] = targets.SELECTED
+            if text_selected:
+                image[43:58, 43:100] = image[104:119, 43:140] = targets.SELECTED
+            for y, text in (54, "May tinh"), (115, "30.050.000"):
+                write(image, 45, y, text, (255, 255, 255) if text_selected else (0, 0, 0))
+            found = targets.find(image, "x11")
+            self.assertEqual([(t.kind, t.w >= 196) for t in found], [("select", True), ("field", True)])
+
+    def test_the_only_row_of_a_list(self):
+        for selected in (False, True):
+            image = window(300, 500)
+            heading_list(image, 20, 20, 440, 240, "TS-047   Man hinh LG 27", selected=selected)
+            rows = [t for t in targets.find(image, "x11") if t.kind == "row"]
+            self.assertEqual(len(rows), 1)
+            self.assertLessEqual(abs(rows[0].center[1] - 50), 2)
+        image = window(300, 500)
+        heading_list(image, 20, 20, 440, 240)
+        self.assertNotIn("row", [t.kind for t in targets.find(image, "x11")])
+
+    def test_a_table_in_a_picture_has_no_row(self):
+        image = window(300, 500)
+        image[20:260, 20:460] = 255  # A scanned report. Its headings are not those of a list.
+        image[60:80, 40:440] = 235
+        write(image, 50, 74, "Code       Name")
+        write(image, 50, 98, "TS-047     Man hinh")
+        self.assertNotIn("row", [t.kind for t in targets.find(image, "x11")])
+
+    def test_a_tab_below_the_pages_is_no_drop_down_list(self):
+        image = window(300, 500)
+        for x, text in (20, "Draft"), (90, "Done"):
+            box(image, x, 250, 66, 24, 195)
+            write(image, x + 12, 266, text)
+        self.assertNotIn("select", [t.kind for t in targets.find(image, "x11")])
+
 
 class DrawTest(TestCase):
+    def test_the_number_of_a_drop_down_list_hides_neither_its_arrow_nor_its_text(self):
+        image = window(80, 330)
+        write(image, 0, 34, "Kind of the asset, dept")  # No room around the list.
+        drop_down(image, 180, 20, 140, "May")
+        image[10:19, 175:325] = image[42:52, 175:325] = image[10:52, 322:327] = 60
+        found = targets.find(image, "x11")
+        self.assertEqual([t.kind for t in found], ["select"])
+        drawn = targets.draw(image, {12: found[0]})
+        for part in (slice(27, 36), slice(306, 318)), (slice(24, 38), slice(182, 215)):
+            self.assertTrue(np.array_equal(drawn[part], image[part]))
+
+    def test_a_number_covers_lines_rather_than_text(self):
+        image = np.full((90, 200, 3), 255, np.uint8)
+        image[30:60, 60:140] = 200
+        for x, y in (70, 24), (70, 74), (28, 49), (146, 49):
+            write(image, x, y, "Text")
+        image[60:62] = 90  # A line right below, and text around it on the other sides.
+        image[64:80, 70:140] = 255
+        drawn = targets.draw(image, {3: Target("button", 60, 30, 80, 30)})
+        self.assertTrue(np.array_equal(drawn[10:28], image[10:28]))
+        self.assertTrue(np.array_equal(drawn[35:52, 145:180], image[35:52, 145:180]))
+        self.assertTrue((drawn[63:75] == targets.PINK).all(axis=2).any())
+
     def test_numbers_do_not_cover_text_or_other_controls(self):
         image = page(Item("text", 40, 40, "Reason"), Item("field", 160, 36), Item("button", 60, 120, "Save"))
         found = targets.find(image, "http")

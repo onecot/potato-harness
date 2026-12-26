@@ -10,6 +10,7 @@ from .screens import MARKED, marked
 PINK = (120, 0, 210)
 MAX_TARGETS = 160  # Numbered controls of one page. Links are found by their text.
 SELECTED = (132, 105, 74)  # Selected row in Tk's default theme (BGR).
+WINDOW = 217  # Gray of a Tk window.
 BUTTON_FACE = 239  # Gray of Chromium's own buttons.
 WIDEST = 900  # Controls are not wider than this.
 # The signs at the right end of Chromium's own date and time fields: how dark each pixel is, from 0 to f.
@@ -401,7 +402,12 @@ def _raised(image: np.ndarray) -> list[Target]:
                     continue  # A column heading.
                 if kind == "select" and fill.min() >= 250:
                     continue  # An input, found by its white area.
-                found.append(Target(kind, start, top, end - start, bottom - top + 1))
+                box = start, top, end - start, bottom - top + 1
+                if kind == "select" and _arrows(image, *box) != 1:
+                    if fill.max() < 210:
+                        continue  # A tab.
+                    kind = "field"  # It takes no text now.
+                found.append(Target(kind, *box))
                 break
     return found
 
@@ -420,6 +426,67 @@ def _tabs(image: np.ndarray) -> list[Target]:
     return found
 
 
+def _arrows(image: np.ndarray, x: int, y: int, w: int, h: int) -> int:
+    """How many black arrows are at the right end: 1 in a drop-down list, 2 in an input with a number to turn up and down."""
+    black = image[y + 2 : y + h - 2, max(0, x + w - 18) : x + w - 2].max(axis=2) <= 40
+    count, _, stats, _ = cv2.connectedComponentsWithStats(black.astype(np.uint8), connectivity=8)
+    return sum(5 <= width <= 11 and 3 <= height <= 7 for _, _, width, height, _ in stats[1:count].tolist())
+
+
+def _boxes(image: np.ndarray) -> list[Target]:
+    """White inputs of a Tk window, for one or several lines of text."""
+    white = cv2.inRange(image, (253, 253, 253), (255, 255, 255))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(white, connectivity=4)
+    dark = image.min(axis=2)
+    found = []
+    for x, y, w, h, _ in stats[1:count].tolist():
+        if not 24 <= w <= WIDEST or not 12 <= h <= 200 or h > 48 and w < 60:
+            continue
+        if min(x, y) < 8 or x + w + 8 > image.shape[1] or y + h + 8 > image.shape[0]:
+            continue
+        box = white[y : y + h, x : x + w] > 0
+        if min(box[0].mean(), box[-1].mean(), box[:, 0].mean()) < 0.9:
+            continue
+        # Small buttons with arrows can be inside the white area or right behind it.
+        inside, behind = (_arrows(image, x, y - 2, end, h + 4) if h <= 48 else 0 for end in (w, w + 20))
+        if box[:, -1].mean() < 0.9 and not inside:
+            continue
+        # An input lies on the gray of the window. A box inside a document lies on white.
+        grounds = dark[y - 8 : y - 4, x : x + w], dark[y + h + 4 : y + h + 8, x : x + w], dark[y : y + h, x - 8 : x - 4]
+        if any(np.median(ground) >= 250 for ground in grounds):
+            continue
+        if h > 48 and np.mean(box[1:15]) < 0.5:
+            continue  # A list with headings.
+        kind = "select" if 1 in (inside, behind) else "field"
+        found.append(Target(kind, x - 2, y - 2, w + 4 + 16 * (behind > inside), h + 4))
+    return found
+
+
+def _lone_row(image: np.ndarray) -> list[Target]:
+    """The row of a list with headings that has only one. It is too little for _rows()."""
+    paper = cv2.inRange(image, (253, 253, 253), (255, 255, 255))
+    paper |= cv2.inRange(image, tuple(c - 6 for c in SELECTED), tuple(c + 6 for c in SELECTED))
+    solid = cv2.morphologyEx(paper, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))  # Without the light edges of controls.
+    count, _, stats, _ = cv2.connectedComponentsWithStats(solid, connectivity=4)
+    found = []
+    for x, y, w, h, _ in stats[1:count].tolist():
+        if w < 100 or h < 24 or min(solid[y + 1 : y + h - 1, x + 2].mean(), solid[y + h - 2, x + 2 : x + w - 2].mean()) < 230:
+            continue
+        # The frame around a list with the focus takes in its headings.
+        gray = np.mean(solid[y : y + 45, x + 4 : x + w - 4] == 0, axis=1) > 0.5
+        frame = int(np.argmax(gray))
+        height = int(np.argmin(np.append(gray[frame:], False)))
+        top = y + frame + height if gray.any() and frame <= 4 and 12 <= height <= 34 else y
+        heads = image[max(0, top - 16) : top - 2, x + 4 : x + w - 4].astype(np.int16)
+        if len(heads) < 10 or np.mean(np.abs(heads - WINDOW).max(axis=2) <= 2) < 0.6:
+            continue
+        drawn = (image[top : y + h - 3, x + 3 : x + w - 3].min(axis=2) < 160).any(axis=1)
+        lines = _runs(np.pad(drawn, (0, 1))[None], 4)
+        if len(lines) == 1 and lines[0][1] <= 12 and lines[0][2] - lines[0][1] <= 24:
+            found.append(Target("row", x, max(top, top + int(lines[0][1] + lines[0][2]) // 2 - 10), w, 20))
+    return found
+
+
 def _ringed(image: np.ndarray) -> list[Target]:
     """The Tk input or drop-down list with the focus: a thin frame in the color of a selected row."""
     ring = cv2.inRange(image, tuple(c - 4 for c in SELECTED), tuple(c + 4 for c in SELECTED))
@@ -431,8 +498,11 @@ def _ringed(image: np.ndarray) -> list[Target]:
         box = ring[y : y + h, x : x + w] > 0
         if min(box[0].mean(), box[-1].mean(), box[:, 0].mean(), box[:, -1].mean()) < 0.95 or box.mean() > 0.8:
             continue
-        arrow = image[y + 4 : y + h - 4, x + w - 13 : x + w - 4]  # Black on a light button.
-        found.append(Target("select" if arrow.max(axis=2).min() <= 40 else "field", x, y, w, h))
+        arrow = _arrows(image, x, y, w, h) == 1
+        inner = np.concatenate([box[3, 3:-3], box[-4, 3:-3], box[3:-3, 3], box[3:-3, -4]])
+        if not arrow and inner.mean() > 0.5:
+            continue  # Selected text.
+        found.append(Target("select" if arrow else "field", x, y, w, h))
     return found
 
 
@@ -620,7 +690,10 @@ def find(image: np.ndarray, desktop: str) -> list[Target]:
     """Controls in reading order. desktop is "http" for the browser and "x11" for Tk programs."""
     if desktop == "x11":
         # A Tk box under the pointer has a light edge on a light ground.
-        groups = [_checks(image, 9, 14), _rows(image), _ringed(image), _raised(image), _tabs(image), _filled(image)]
+        groups = [
+            _checks(image, 9, 14), _rows(image), _lone_row(image), _ringed(image), _raised(image), _tabs(image),
+            _boxes(image), _filled(image),
+        ]
     else:
         outlined, focused = (
             [t for t in group if t.kind != "field" or not _around_link(image, t)]
@@ -687,6 +760,14 @@ def _drawn(image: np.ndarray, x: int, y: int, w: int, h: int) -> float:
     return float(_ink(patch).mean()) if min(x, y) >= 0 and patch.shape[:2] == (h, w) else 1.0
 
 
+def _only_lines(image: np.ndarray, x: int, y: int, w: int, h: int) -> bool:
+    """Whether a number here would hide nothing but straight lines, such as the border of a table or a tab."""
+    if x < 0 or y < 0 or x + w > image.shape[1] or y + h > image.shape[0]:
+        return False
+    ink = _ink(image[y : y + h, x : x + w])
+    return not ink[ink.mean(axis=1) < 0.9][:, ink.mean(axis=0) < 0.9].any()
+
+
 def _row_column(image: np.ndarray, rows: list[Target], width: int) -> int | None:
     """An x position with free space in every row of a list, the rightmost one."""
     x, w = rows[0].x, rows[0].w
@@ -740,7 +821,10 @@ def draw(image: np.ndarray, numbered: dict[int, Target]) -> np.ndarray:
             place = next((p for p in options if _blank(picture, *p, bw, bh)), None)
             if place is None and target.kind in ("check", "text") and options:
                 place = min(options, key=lambda p: _drawn(picture, *p, bw, bh))
-            place = place or (x + w - min(bw, 14), middle)  # Over the arrow of a drop-down list.
+            if place is None and target.kind == "select" and w > 70 and _blank(picture, x + w - bw - 20, middle, bw, bh):
+                place = x + w - bw - 20, middle  # Beside the arrow.
+            place = place or next((p for p in options if _only_lines(picture, *p, bw, bh)), None)
+            place = place or (x + w - min(bw, 14), middle)
             cv2.rectangle(picture, (x - 1, y - 1), (x + w, y + h), PINK, 1)
         left = min(max(0, place[0]), picture.shape[1] - bw)
         top = min(max(0, place[1]), picture.shape[0] - bh)
