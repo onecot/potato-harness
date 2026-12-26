@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 import re
 import shlex
@@ -11,9 +12,11 @@ from time import monotonic as _monotonic
 from time import time
 
 import cv2
+import numpy as np
 from harbor.environments.base import BaseEnvironment
 from openai import APITimeoutError, RateLimitError
 
+from . import screens
 from .model_calls import MAX_WAITS, create, outage_delay
 from .pictures import PNG_START, as_jpeg, decoded, sendable
 from .vision import VISION_MODEL, rate_limit_delay
@@ -40,6 +43,7 @@ DOUBLE_PAGES = 10  # Up to this many pages are read by a second model too: one m
 DOUBLE_PATIENCE = 12  # Seconds to wait for the second reading when the first one is there.
 MAX_DIFFERENCES = 15
 SMALL_SIDE = 1200  # Pixels. Both readers misread small handwritten digits, but not at twice the size.
+SCREEN_SLICE_HEIGHT = 720  # Tall screen tables/documents are sliced at blank rows for sharper digit reading.
 ALIKE = "Two models read this file alike. Do not open it again to check the text."
 
 TRANSCRIBE_PROMPT = """Transcribe every page image exactly for a text-only reader. Return plain text only, no commentary.
@@ -953,6 +957,37 @@ async def _run_json(environment: BaseEnvironment, command: str, timeout: float):
         return None
 
 
+def slice_tall_png(image: bytes, max_height: int = SCREEN_SLICE_HEIGHT) -> list[bytes]:
+    """Slice a tall screen PNG along text-free horizontal rows so dense tables stay sharp."""
+    if not image.startswith(PNG_START):
+        return [image]
+    img = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_COLOR)
+    if img is None or img.shape[0] <= max_height:
+        return [image]
+    h, w = img.shape[:2]
+    inner = img[:, 16:-16] if w > 64 else img
+    gray = cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY).astype(np.int16)
+    ink = np.abs(gray - np.median(gray, axis=1, keepdims=True)) > 40
+    # Ignore long continuous vertical borders/scrollbars when searching for text-free cut rows.
+    v_line = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_OPEN, np.ones((max(60, h // 4), 1), np.uint8)) > 0
+    ink[v_line] = False
+    row_ink = np.convolve(ink.sum(axis=1), np.ones(5, dtype=np.int32), mode="same")
+    parts, start = [], 0
+    while start < h:
+        end = start + max_height
+        if h - end < max_height // 4:
+            end = h
+        if end < h:
+            lo = start + max_height // 2
+            window = row_ink[lo:end]
+            best = int(window.min())
+            cands = np.flatnonzero(window <= max(2, best))
+            end = lo + int(cands[-1])
+        parts.append(screens.encode(img[start:end]))
+        start = end
+    return parts
+
+
 class DocumentReader:
     """One per trial. Keeps transcriptions so a repeated read costs no model calls."""
 
@@ -968,6 +1003,7 @@ class DocumentReader:
         self.reopened: set[tuple] = set()
         self.ahead: asyncio.Task | None = None  # The read of ahead_paths beside the first calls.
         self.ahead_paths: list[str] = []
+        self._screen_limit = asyncio.Semaphore(PARALLEL)
         # With web_python: download(urls, environment) -> [{url, path}] or [{url, error}].
         self.download = None
 
@@ -1085,17 +1121,29 @@ class DocumentReader:
     async def read_pictures(self, urls: list[str], limit: float = PICTURE_LIMIT) -> str:
         """The text of a document that is only on the screen, in one or several pictures. "" if unreadable."""
         pages = [
-            {"label": f"file 1 page {n}", "source": "screen document", "page": n, "url": url, "key": ("screen", url)}
+            {
+                "label": f"file 1 page {n}",
+                "source": "screen document",
+                "page": n,
+                "url": url,
+                "size": len(url),
+                "key": ("screen", hashlib.sha256(url.encode("utf-8")).hexdigest()),
+            }
             for n, url in enumerate(urls, 1)
         ]
-        end = min(self.clock() + limit, self.deadline - TIME_RESERVE)
 
         def keep(page: dict, text: str, complete: bool = True) -> None:
             if complete:
                 self.cache[page["key"]] = text
 
         new = [page for page in pages if page["key"] not in self.cache]
-        await self._transcribe(new, VISION_MODEL, 0, end, keep, {})
+        if new:
+            async with self._screen_limit:
+                end = min(self.clock() + limit, self.deadline - TIME_RESERVE)
+                for group in page_groups(new):
+                    if end - self.clock() < 1:
+                        break
+                    await self._transcribe(group, VISION_MODEL, 0, end, keep, {})
         texts = [self.cache.get(page["key"], "") for page in pages]
         return "\n".join(texts).strip() if all(texts) else ""
 

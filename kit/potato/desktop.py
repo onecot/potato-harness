@@ -336,6 +336,100 @@ class Desktop:
     def accepts(self, name: str) -> bool:
         return name in self.tools or name in ACTIONS
 
+    def is_mutating_call(self, call) -> bool:
+        """Whether a desktop call submits a planned report or mutates application state."""
+        name = call.function_name
+        if name == "save_report":
+            return True
+        if name != "act" or self.kind != "http":
+            return False
+        raw = call.arguments.get("steps")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                return False
+        if isinstance(raw, dict):
+            steps = [raw]
+        elif isinstance(raw, list):
+            steps = [s for s in raw if isinstance(s, dict)]
+        else:
+            return False
+        if not steps:
+            return False
+        normalized = []
+        for s in steps:
+            item = dict(s)
+            if "action" not in item:
+                item["action"] = next((IMPLIED[k] for k in IMPLIED if k in item), None)
+            if item.get("action") == "key" and isinstance(item.get("key"), str):
+                item["key"] = KEY_ALIASES.get(item["key"].strip().lower(), item["key"])
+            for num_key in ("mark", "option"):
+                val = item.get(num_key)
+                if isinstance(val, str) and val.strip().isascii() and val.strip().isdigit():
+                    item[num_key] = int(val.strip())
+            normalized.append(item)
+        if any(s.get("action") == "drag" for s in normalized):
+            return True
+        prior_edits = len(self.entered)
+        edits = prior_edits
+        has_date = False
+        has_choose = False
+        has_check = False
+        edited_fields: list[Target | None] = []
+        edited_keys: set[object] = set()
+        submits = False
+        submit_targets: list[Target] = []
+        submit_labels: list[str] = []
+        for step in normalized:
+            action = step.get("action")
+            mark = step.get("mark")
+            target = None
+            if isinstance(mark, int):
+                page_t = self.page.targets.get(mark) if self.page else None
+                target = page_t or (self.numbers[mark][1] if mark in self.numbers else None)
+            if action == "fill":
+                edits += 1
+                edited_keys.add(("mark", mark) if isinstance(mark, int) else ("label", step.get("label")))
+                if target is not None and target.kind == "date":
+                    has_date = True
+                else:
+                    edited_fields.append(target if (target is not None and target.kind == "field") else None)
+            elif action == "choose" and "option" in step:
+                edits += 1
+                has_choose = True
+            elif action == "click":
+                if target is not None and target.kind == "check":
+                    edits += 1
+                    has_check = True
+                elif target is not None and target.kind == "button":
+                    submits = True
+                    submit_targets.append(target)
+                elif isinstance(step.get("label"), str) and edits > 0:
+                    submits = True
+                    submit_labels.append(step["label"])
+            elif action == "key" and step.get("key") in ("Enter", "Ctrl+S"):
+                submits = True
+        if not submits or edits == 0:
+            return False
+        if has_date or has_choose or has_check:
+            return True
+        # Allow single-field or repeated search/filter queries (fill, click, fill, click on the same search box).
+        if not prior_edits and len(edited_keys) == 1:
+            if submit_labels and all(
+                re.search(r"\b(lọc|tìm|áp dụng|filter|search|apply|find|tra cứu|reset|xóa lọc)\b", lbl, re.I)
+                for lbl in submit_labels
+            ):
+                return False
+            known_fields = [f for f in edited_fields if f is not None]
+            if (
+                known_fields
+                and submit_targets
+                and all(abs(known_fields[0].center[1] - btn.center[1]) <= 12 for btn in submit_targets)
+            ):
+                return False
+        return True
+
     def tidy(self, name: str, args: dict) -> tuple[str, dict]:
         """The usual form of a call with a single step.
 

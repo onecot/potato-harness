@@ -34,8 +34,18 @@ from potato.documents import (
     parse_pages,
     picture_url,
     reading_differences,
+    slice_tall_png,
 )
-from potato.tools import ToolArgumentsError, document_texts, images_feedback, parse_call, tool_definitions
+from potato.tools import (
+    DOCUMENT_TEXT,
+    PAGE_TEXT,
+    ToolArgumentsError,
+    browser_texts,
+    document_texts,
+    images_feedback,
+    parse_call,
+    tool_definitions,
+)
 from potato.verify import MAX_RULE_CHARS, remember_rules
 from potato.vision import VISION_MODEL
 from test_agent import facts_reply, reply, tool
@@ -513,6 +523,43 @@ class ScreenDocumentTest(Base):
         )
         self.assertTrue(feedback[7]["text"].endswith("2 parts"))
         self.assertEqual([p["type"] for p in feedback], [p.type.replace("image", "image_url") for p in observation.content])
+
+    async def test_browser_texts_reads_full_pages_and_documents_and_skips_chrome(self):
+        pictures = [
+            ("Step 1: Current page, part 1/2 from top to bottom", b"p1"),
+            ("Step 1: Current page, part 2/2 from top to bottom", b"p2"),
+            ("Step 1: Browser tabs (2 open, tab 1 active; numbered 1-2 left to right)", b"tab"),
+            ("Step 2: Document that this step opened", b"doc"),
+            ("Current page with numbered links", b"links"),
+            ("The screen now", b"now"),
+        ]
+        reader = AsyncMock()
+        reader.read_pictures.side_effect = lambda urls: f"read {len(urls)}"
+        texts = await browser_texts(pictures, reader)
+        self.assertEqual(sorted(texts), [2, 4])
+        self.assertEqual(texts[2], PAGE_TEXT + "read 2")
+        self.assertEqual(texts[4], DOCUMENT_TEXT + "read 1")
+        # X11 stitched panels also match document_texts.
+        x11_pics = [("Current window", b"w"), ("The whole document of this panel, hidden parts included", b"panel")]
+        x11_texts = await document_texts(x11_pics, reader)
+        self.assertEqual(x11_texts, {2: DOCUMENT_TEXT + "read 1"})
+
+    def test_slice_tall_png_cuts_between_rows_without_slicing_text(self):
+        img = np.full((1300, 400, 3), 255, np.uint8)
+        for y in range(20, 1280, 32):
+            cv2.putText(img, f"ROW-{y:04d} 6960942360", (24, y + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (20, 20, 20), 1)
+        ok, raw = cv2.imencode(".png", img)
+        self.assertTrue(ok)
+        bands = slice_tall_png(raw.tobytes(), max_height=720)
+        self.assertEqual(len(bands), 2)
+        heights = [cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_COLOR).shape[0] for b in bands]
+        self.assertEqual(sum(heights), 1300)
+        self.assertTrue(all(h <= 720 for h in heights))
+        # Boundary between band 0 and band 1 must be blank (no cut through text).
+        cut_y = heights[0]
+        self.assertTrue((img[cut_y - 1 : cut_y + 2, 24:350] > 200).all())
+        # Short images and non-PNG bytes pass through unchanged.
+        self.assertEqual(slice_tall_png(b"not-a-png"), [b"not-a-png"])
 
 
 @unittest.skipUnless(shutil.which("pdftoppm") and shutil.which("pdftotext"), "poppler missing")

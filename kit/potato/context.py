@@ -26,6 +26,10 @@ PICTURE_TOKENS = 10_000
 DOCUMENT_TOKENS = 5_000  # The part for documents such as the rules, which are opened early.
 DOCUMENT_LABEL = "Document that"
 DOCUMENT_LABELS = (DOCUMENT_LABEL, "The whole document of this panel")
+DOCUMENT_TEXT_MARKER = "The text of this document, read by another model."
+PAGE_TEXT_MARKER = "The text of this page, read by another model."
+LIST_TEXT_MARKER = "The rows of the list in this window, read by another model."
+SCREEN_TEXT_MARKERS = (DOCUMENT_TEXT_MARKER, PAGE_TEXT_MARKER, LIST_TEXT_MARKER)
 MAX_NOTES = 12_000  # Characters of all desktop notes together.
 # The smallest form of a request, after the server refused the larger ones.
 BARE_TASK_CHARS = 40_000
@@ -72,12 +76,25 @@ def kept_pictures(history: list[dict]) -> set[tuple[int, int]]:
     return set(kept)
 
 
-def without_old_pictures(message: dict, index: int, kept: set[tuple[int, int]]) -> dict:
-    parts = [
-        part if part["type"] != "image_url" or (index, j) in kept
-        else {"type": "text", "text": "[older picture removed; use your notes]"}
-        for j, part in enumerate(message["content"])
-    ]
+def _compact_screen_text(text: str) -> str:
+    if len(text) <= OLD_TEXT_LIMIT:
+        return text
+    if text.startswith((PAGE_TEXT_MARKER, LIST_TEXT_MARKER)):
+        return text[:300] + "\n[older page transcription shortened; use your notes]\n" + text[-150:]
+    return text
+
+
+def without_old_pictures(
+    message: dict, index: int, kept: set[tuple[int, int]], *, compact_page_text: bool = False
+) -> dict:
+    parts = []
+    for j, part in enumerate(message["content"]):
+        if part["type"] == "image_url" and (index, j) not in kept:
+            parts.append({"type": "text", "text": "[older picture removed; use your notes]"})
+        elif compact_page_text and part["type"] == "text":
+            parts.append({**part, "text": _compact_screen_text(part.get("text", ""))})
+        else:
+            parts.append(part)
     return {**message, "content": parts}
 
 
@@ -107,7 +124,13 @@ def joined_notes(plans: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _text_size(message: dict) -> int:
-    size = len(message["content"]) if isinstance(message.get("content"), str) else 0
+    content = message.get("content")
+    if isinstance(content, str):
+        size = len(content)
+    elif isinstance(content, list):
+        size = sum(len(part.get("text", "")) for part in content if part.get("type") == "text")
+    else:
+        size = 0
     return size + sum(
         len(call["function"]["arguments"]) for call in message.get("tool_calls") or []
     )
@@ -320,10 +343,10 @@ def request_messages(
     seen_image = False
     images_sent = 0
     pictures = kept_pictures(history) if desktop else None
-    if desktop and isinstance(history[1]["content"], list):
-        messages[1] = without_old_pictures(history[1], 1, pictures)
     image_start = len(history) - 2 * RECENT_PAIRS
     recent_start = extended_start(history) if extended else image_start
+    if desktop and isinstance(history[1]["content"], list):
+        messages[1] = without_old_pictures(history[1], 1, pictures, compact_page_text=1 < recent_start)
     for i in range(len(history) - 1, 1, -1):
         message = history[i]
         if planning and message["role"] == "assistant":
@@ -351,7 +374,9 @@ def request_messages(
         if isinstance(content, list):
             count = sum(part.get("type") == "image_url" for part in content)
             if pictures is not None:
-                messages[i] = without_old_pictures(message, i, pictures)
+                messages[i] = without_old_pictures(
+                    message, i, pictures, compact_page_text=i < recent_start
+                )
             elif seen_image and (i < image_start or images_sent + count > MAX_REQUEST_IMAGES):
                 messages[i] = {**message, "content": omitted_images(content, history[i - 1])}
             else:

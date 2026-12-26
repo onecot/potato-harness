@@ -5,6 +5,12 @@ import re
 import shlex
 from time import monotonic as _monotonic
 
+from .context import (
+    DOCUMENT_TEXT_MARKER,
+    LIST_TEXT_MARKER,
+    PAGE_TEXT_MARKER,
+    SCREEN_TEXT_MARKERS,
+)
 from .model_calls import create_patiently, thoughts
 
 AUDIT_MODEL = "v-pro"
@@ -23,6 +29,7 @@ ANSWER_MIN_TIMEOUT = 15
 AUDIT_MIN_TURNS = 4
 CODE_CHARS = 3500
 RESULT_CHARS = 3000
+SCREEN_RESULT_CHARS = 16_000  # Keep full transcribed browser/X11 tables (e.g. 50-row lists) intact for audit.
 LOG_CHARS = 60_000
 AUDIT_RULE_CHARS = 30_000
 OUTPUT_FILE_CHARS = 5000
@@ -31,7 +38,7 @@ MAX_ITEMS = 8
 
 AUDIT_PROMPT = """You check finished office work done by someone else. Use only the case file. Do not trust its conclusions, its code comments or its own checks.
 
-Part 1, facts. The worker often types dates, times, IDs, names, amounts and limits into code or forms by hand and gets some wrong. Compare every typed fact with the source text in the documents or the log, field by field (whose, which date, which time, which record). Report each one that differs from its source, or that has no source in the case file. Texts of scans, photos and handwriting were read by a program and have wrong accents, letters and digits; the worker looked at the picture itself. If only such a letter, accent or digit differs and the worker's version is a real word or fits the sums and the numbering, the worker is right: do not report it.
+Part 1, facts. The worker often types dates, times, IDs, names, amounts and limits into code or forms by hand and gets some wrong. Compare every typed fact with the source text in the documents or the log, field by field (whose, which date, which time, which record). Report each one that differs from its source, or that has no source in the case file. Texts of scans, photos and handwriting were read by a program and can have wrong accents or blurry letters; the worker looked at the picture itself. For blurry handwriting or Vietnamese accents on words, if the worker's version is a real word or fits the sums and the numbering, do not report it. Do NOT ignore mismatches in printed IDs, tax codes, account numbers, dates, amounts, or structured codes: compare every digit strictly against the source text, and report transposed or differing digits as wrong. Never second-guess visual signatures or stamps unless the worker's own notes contradict the rule.
 
 Part 2, rules. For every number, list and decision in the answer, write down the rule yourself from the task and the documents, before you look at how the worker did it. For every kind of source record that can matter (orders, refunds, receipts, busy slots, letters and so on), say when ANY such record counts for this item, from the record's own fields and its parent record. Do not start from the worker's selection: when a clause moves or carries over a record from another period, order, page or person, that record counts here too. Then compare with the code or the decision. Report every clause that is not carried out, or that is used for an item it does not cover. The code adds up right, so never add up columns yourself: check for single records, above all those next to a limit, that the code puts them into the right group. If the case file has WORKING RULES, the worker got them before the start: check them against the documents, then check that the code carries out every line.
 
@@ -48,10 +55,16 @@ PLAN_REQUEST = (
     "print the rule and the source facts behind each decision. It is checked once before the "
     "first change. Then send this again."
 )
+DESKTOP_PLAN_REQUEST = (
+    "Not sent. First decide every item of the task and call save_report with the complete planned "
+    "result (verify long IDs, codes and calculations in calculate first). It is reviewed once "
+    "before the first change. Then send this change again."
+)
 _FINDINGS = (
     "{state} An independent review of your decisions found the points below. The reviewer can be "
-    "wrong. For each point read the rule and the source records again in code, decide, correct "
-    "the answer file if needed, then {action}. This review is shown once.\n{items}"
+    "wrong. For each point read the rule and the source records again (verify exact codes and "
+    "calculations in code), decide, correct the answer or report if needed, then {action}. "
+    "This review is shown once.\n{items}"
 )
 
 # Executed in the task container in isolated mode; reads the declared outputs only.
@@ -127,7 +140,8 @@ def _result_text(content) -> str:
             for key in ("usage", "hint", "rule_review"):
                 result.pop(key, None)
             content = json.dumps(result, ensure_ascii=False)
-    return _ends(content, RESULT_CHARS)
+    limit = SCREEN_RESULT_CHARS if any(m in content for m in SCREEN_TEXT_MARKERS) else RESULT_CHARS
+    return _ends(content, limit)
 
 
 def _only_reads_rules(call, documents: dict[str, str]) -> bool:
@@ -137,10 +151,28 @@ def _only_reads_rules(call, documents: dict[str, str]) -> bool:
     return all(path in documents for path in paths)
 
 
+def _initial_screen_text(message) -> str:
+    if isinstance(message, str):
+        return "" if message.startswith(DOCUMENT_TEXT_MARKER) else message
+    parts = []
+    for part in message or []:
+        text = getattr(part, "text", None)
+        if text is None and isinstance(part, dict):
+            text = part.get("text")
+        if text and not text.startswith(DOCUMENT_TEXT_MARKER):
+            parts.append(text)
+    return "\n".join(parts)
+
+
 def _work_log(steps, documents: dict[str, str]) -> str:
     entries, number = [], 0
     for step in steps:
         if not step.tool_calls or not step.observation:
+            # Include initial screen page/list transcriptions captured before turn 1.
+            if step.source == "user" and (step.extra or {}).get("harness_context"):
+                raw = _initial_screen_text(step.message)
+                if any(m in raw for m in (PAGE_TEXT_MARKER, LIST_TEXT_MARKER)):
+                    entries.append(f"[0] initial_screen\n-> {_ends(raw, SCREEN_RESULT_CHARS)}")
             continue
         number += 1
         call = step.tool_calls[0]
@@ -335,11 +367,12 @@ class Auditor:
 class AuditGate:
     """Holds the first state change, or finish, until the decisions were reviewed once."""
 
-    def __init__(self, instruction: str, environment, auditor: Auditor, paths: list[str]):
+    def __init__(self, instruction: str, environment, auditor: Auditor, paths: list[str], *, desktop=None):
         self.instruction = instruction
         self.environment = environment
         self.auditor = auditor
         self.paths = paths
+        self.desktop = desktop
         self.brief = ""  # The working rules the worker got, if any.
         self.second = None  # A SecondSolution. Its comparison replaces the review of a finished task.
         self.plan_requested = False
@@ -356,16 +389,38 @@ class AuditGate:
             self.done = True
             extra["audit"] = {"status": "skipped"}
             return None
-        outputs = await read_outputs(self.environment, self.paths, int(min(5, left)))
         finishing = call.function_name == "finish"
+        saving_report = call.function_name == "save_report"
+        if saving_report:
+            report = call.arguments.get("report")
+            if not isinstance(report, dict):
+                return None  # Let Desktop._save_report report invalid arguments directly.
+            try:
+                payload = json.dumps(report, ensure_ascii=False, allow_nan=False)
+            except ValueError:
+                return None
+            if len(payload.encode("utf-8")) > 65536:
+                return None
+            outputs: list[dict] | None = [{"path": "/app/output/answer.json", "size": len(payload), "text": payload}]
+        elif self.desktop is not None and self.desktop.report_status is not None:
+            saved = self.desktop.report_status
+            outputs = [{"path": "/app/output/answer.json", "size": len(saved), "text": saved}] if saved else []
+        else:
+            outputs = await read_outputs(self.environment, self.paths, int(min(5, left)))
+        if finishing and self.desktop is not None:
+            done_log = self.desktop.done()
+            if done_log:
+                outputs = [*(outputs or []), {"path": "completed_ui_actions", "size": len(done_log), "text": done_log}]
         if finishing and self.second:
             feedback = await self.second.check(extra)
             if feedback is not None:
                 self.done = True
                 return feedback or None
-        if not finishing and self.paths and outputs == [] and not self.plan_requested:
+        if not finishing and not saving_report and self.paths and outputs == [] and not self.plan_requested:
             self.plan_requested = True
             extra["audit"] = {"status": "plan_requested"}
+            if self.desktop is not None and "save_report" in self.desktop.tools:
+                return DESKTOP_PLAN_REQUEST
             return PLAN_REQUEST.format(path=", ".join(self.paths))
         self.done = True
         try:
@@ -382,14 +437,24 @@ class AuditGate:
         }
         if not findings:
             return None
+        state = "Not finished yet." if finishing else "Not saved yet." if saving_report else "Not sent yet."
+        action = (
+            "call finish again"
+            if finishing
+            else "call save_report with the corrected report"
+            if saving_report
+            else "send the change again"
+        )
         return _FINDINGS.format(
-            state="Not finished yet." if finishing else "Not sent yet.",
-            action="call finish again" if finishing else "send the change again",
+            state=state,
+            action=action,
             items="\n".join(f"- {json.dumps(item, ensure_ascii=False)}" for item in findings),
         )
 
 
-def is_state_change(call, *, web_post: bool) -> bool:
+def is_state_change(call, *, web_post: bool, desktop=None) -> bool:
+    if desktop is not None:
+        return desktop.is_mutating_call(call)
     if call.function_name == "web_submit":
         return call.arguments.get("method", "POST") == "POST"
     return (

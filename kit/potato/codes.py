@@ -212,6 +212,10 @@ class KnownCodes:
             self.typed |= find_codes(text)
         if isinstance(feedback, str):
             self.add(feedback)
+        elif isinstance(feedback, list):
+            for part in feedback:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    self.add(part.get("text", ""))
 
     def hint(self, call) -> str:
         """A note about codes and phrases in a call that differ slightly from a known one."""
