@@ -8,7 +8,7 @@ from time import monotonic as _monotonic
 
 from .model_calls import create, rate_limit_delay
 
-VISION_MODEL = "vnptai-hackathon-2026/v-flash"
+VISION_MODEL = "v-flash"
 VISION_MAX_TOKENS = 512
 VISION_TIMEOUT = 45
 VISION_FACTS_LIMIT = 1200

@@ -6,7 +6,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 import httpx
-from openai import APITimeoutError, RateLimitError
+from openai import APIConnectionError, APIError, APITimeoutError, BadRequestError, InternalServerError, RateLimitError
 from openai.types.chat import ChatCompletionChunk
 from potato import model_calls
 
@@ -69,7 +69,7 @@ class HedgeTest(FakeGateway, IsolatedAsyncioTestCase):
 
     async def test_all_copies_share_the_time_limit(self):
         with patch.dict(model_calls.HEDGE_AFTER, {"v-flash": 0.01}):
-            with self.assertRaises(TimeoutError):
+            with self.assertRaises(APITimeoutError):
                 await self.ask(self.client(*[(60, "x")] * 3), timeout=0.1)
         self.assertEqual((len(self.sent), len(self.cancelled)), (3, 3))
 
@@ -103,6 +103,94 @@ class PatienceTest(FakeGateway, IsolatedAsyncioTestCase):
         client = self.client((0, self.busy()), (0, "a"))
         self.assertEqual(await self.ask(client, timeout=20, spare=30), ("a", 1))
         self.assertEqual([request["timeout"] for request in self.sent], [20, 20])
+
+    async def test_a_gateway_that_is_down_is_asked_twice_more(self):
+        response = httpx.Response(503, request=httpx.Request("POST", "https://example.invalid"))
+        down = (0, InternalServerError("down", response=response, body=None))
+        with patch.object(model_calls, "outage_delay", return_value=0):
+            self.assertEqual(await self.ask(self.client(down, down, (0, "a")), timeout=60), ("a", 1))
+            self.sent.clear()
+            with self.assertRaises(InternalServerError):
+                await self.ask(self.client(down, down, down, (0, "a")), timeout=60)
+
+    def test_an_outage_is_waited_for_longer_each_time(self):
+        request = httpx.Request("POST", "https://example.invalid")
+        lost = APIConnectionError(request=request)
+        self.assertEqual([model_calls.outage_delay(lost, n) for n in (1, 2, 5, 9)], [4, 8, 20, 20])
+        # The gateway reports an error in the middle of a streamed answer without a status.
+        self.assertEqual(model_calls.outage_delay(APIError("upstream", request=request, body=None), 1), 4)
+        wrong = BadRequestError("too long", response=httpx.Response(400, request=request), body=None)
+        self.assertIsNone(model_calls.outage_delay(wrong, 1))
+
+
+class GatewayTest(FakeGateway, IsolatedAsyncioTestCase):
+    """What all requests of one run share."""
+
+    def setUp(self):
+        super().setUp()
+        self.open = self.most = 0
+
+    def gateway(self, *seconds, last=0.0):
+        """seconds: how long each request takes, in the order of sending; last for all others."""
+
+        async def create(**request):
+            number = len(self.sent)
+            self.sent.append(request)
+            self.open += 1
+            self.most = max(self.most, self.open)
+            try:
+                await asyncio.sleep(seconds[number] if number < len(seconds) else last)
+            finally:
+                self.open -= 1
+            return "a"
+
+        api = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        return model_calls.Gateway(api, "x/v-flash")
+
+    def ask(self, gateway, timeout=5, **more):
+        return model_calls.create(gateway, **{"model": "v-swift", "timeout": timeout, **more})
+
+    async def assert_all_places_free(self, gateway):
+        for _ in range(model_calls.MAX_OPEN):
+            self.assertFalse(gateway.places.locked())
+            await gateway.places.acquire()
+        self.assertTrue(gateway.places.locked())
+
+    async def test_the_limit_on_open_requests_is_never_passed(self):
+        gateway = self.gateway(last=0.02)
+        answers = await asyncio.gather(*[self.ask(gateway) for _ in range(9)])
+        self.assertEqual(answers, [("a", 1)] * 9)
+        self.assertEqual(self.most, model_calls.MAX_OPEN)
+        await self.assert_all_places_free(gateway)
+
+    async def test_the_wait_for_a_place_has_its_own_limit(self):
+        gateway = self.gateway(*[0.3] * 4)
+        first = [asyncio.ensure_future(self.ask(gateway)) for _ in range(4)]
+        await asyncio.sleep(0.01)
+        with self.assertRaises(APITimeoutError):
+            await self.ask(gateway, timeout=0.1)
+        self.assertEqual(await self.ask(gateway, timeout=0.1, limit=2), ("a", 1))
+        await asyncio.gather(*first)
+        self.assertEqual(len(self.sent), 5)
+        await self.assert_all_places_free(gateway)
+
+    async def test_a_copy_needs_a_free_place(self):
+        gateway = self.gateway(*[0.3] * 4)
+        answers = await asyncio.gather(*[self.ask(gateway, model="v-flash") for _ in range(4)])
+        self.assertEqual(answers, [("a", 1)] * 4)
+        self.sent.clear()
+        gateway = self.gateway(60, last=0)
+        self.assertEqual(await self.ask(gateway, model="v-flash"), ("a", 2))
+        await self.assert_all_places_free(gateway)
+
+    async def test_names_come_from_the_list_of_the_contest(self):
+        gateway = self.gateway()
+        with patch.dict("os.environ", VNPTAI_MODELS="c/v-flash, c/v-swift"):
+            await self.ask(gateway)
+            await self.ask(gateway, model="d/v-pro")
+        with patch.dict("os.environ", VNPTAI_MODELS=""):
+            await self.ask(gateway)
+        self.assertEqual([request["model"] for request in self.sent], ["c/v-swift", "d/v-pro", "x/v-swift"])
 
 
 def piece(finish=None, usage=None, **delta) -> ChatCompletionChunk:
@@ -151,7 +239,7 @@ class StreamTest(IsolatedAsyncioTestCase):
 
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         return await model_calls.create(
-            client, model="x/v-flash", timeout=5, stream=True, max_tokens=7, **more
+            client, **{"model": "x/v-flash", "timeout": 5, "stream": True, "max_tokens": 7, **more}
         )
 
     async def test_the_pieces_become_one_normal_answer(self):
@@ -206,6 +294,12 @@ class StreamTest(IsolatedAsyncioTestCase):
         answer, copies = await self.ask(silent, Pieces([(0, piece(content="b")), (0, piece(finish="stop"))]))
         self.assertEqual((answer.choices[0].message.content, copies), ("b", 2))
         self.assertTrue(silent.closed)
+
+    async def test_an_answer_that_flows_too_long_is_a_timeout_of_the_request_only(self):
+        endless = Pieces([(0.05, piece(content="a")) for _ in range(200)])
+        with self.assertRaises(APITimeoutError):  # A plain TimeoutError would end the run.
+            await self.ask(endless, timeout=0.1)
+        self.assertTrue(endless.closed)
 
     async def test_an_answer_that_breaks_off_is_an_error(self):
         with self.assertRaises(APITimeoutError):

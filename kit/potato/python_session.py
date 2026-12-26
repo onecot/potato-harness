@@ -178,7 +178,10 @@ class PythonSession:
         command = shlex.join(
             ["python3", "-c", _CLIENT, self.path, worker, code, str(timeout_sec - 2), *setup]
         )
-        result = await self.environment.exec(command, timeout_sec=timeout_sec)
+        try:
+            result = await self.environment.exec(command, timeout_sec=timeout_sec)
+        except (RuntimeError, TimeoutError):
+            result = ExecResult(return_code=1)  # Hangs, or the environment failed.
         if result.return_code == 0 and result.stdout:
             with suppress(ValueError):
                 match json.loads(result.stdout):

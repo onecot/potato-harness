@@ -18,7 +18,7 @@ import cv2
 import httpx
 import numpy as np
 import test_agent
-from openai import APITimeoutError, RateLimitError
+from openai import APITimeoutError, InternalServerError, RateLimitError
 from potato.agent import DOCUMENTS_PROMPTS, SYSTEM_PROMPT, WEB_PROMPT, Potato
 from potato.context import RECENT_PAIRS, request_messages
 from potato.documents import (
@@ -378,6 +378,21 @@ class RequestTest(Base):
         result = await self.read([self.write("a.png", PNG)], self.reader(limited))
         sleep.assert_awaited_once_with(7)
         self.assertEqual(result["errors"], [])
+
+    @patch("potato.documents.asyncio.sleep", new_callable=AsyncMock)
+    async def test_a_short_outage_loses_no_page(self, sleep):
+        response = httpx.Response(503, request=REQUEST)
+        errors = [InternalServerError("down", response=response, body=None) for _ in range(2)]
+
+        def failing(**kwargs):
+            if errors:
+                raise errors.pop()
+            return transcribe(**kwargs)
+
+        result = await self.read([self.write("a.png", PNG)], self.reader(failing))
+        self.assertEqual([call.args for call in sleep.await_args_list], [(4,), (8,)])
+        self.assertEqual(result["errors"], [])
+        self.assertEqual({call.kwargs["model"] for call in self.create.await_args_list}, {VISION_MODEL})
 
 
 class DoubleReadTest(Base):

@@ -51,7 +51,7 @@ RUN_SHELL = {
     "function": {
         "name": "run_shell",
         "description": (
-            "Run a fresh shell in the task container for commands and package installation. "
+            "Run a fresh shell in the task container for commands. Packages cannot be installed. "
             "Use run_python for Python code that needs to keep state."
         ),
         "parameters": {
@@ -1191,7 +1191,14 @@ async def execute_tool(
                 {"error": "Do not dump session files. Read the cookie inside your request script."}
             )
             return feedback, ObservationResult(source_call_id=call.tool_call_id, content=feedback)
-        result = await environment.exec(command, timeout_sec=timeout_sec)
+        try:
+            result = await environment.exec(command, timeout_sec=timeout_sec)
+        except (RuntimeError, TimeoutError):
+            result = ExecResult(
+                return_code=124,
+                stderr=f"No result within {timeout_sec} seconds. The command may still be running, or a part "
+                "of it is done. Check the state before you go on. Never wait for input.",
+            )
         document = command.lstrip().startswith("pdftotext ") and result.return_code == 0
         feedback = execution_feedback(result, document=document, limit=output_limit)
     elif call.function_name == "web_get" and web_origins and desktop is None:

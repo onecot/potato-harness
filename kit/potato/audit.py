@@ -7,8 +7,8 @@ from time import monotonic as _monotonic
 
 from .model_calls import create_patiently, thoughts
 
-AUDIT_MODEL = "vnptai-hackathon-2026/v-pro"
-FALLBACK_MODEL = "vnptai-hackathon-2026/v-flash"
+AUDIT_MODEL = "v-pro"
+FALLBACK_MODEL = "v-flash"
 AUDIT_MAX_TOKENS = 16384
 AUDIT_TIMEOUT = 150
 AUDIT_MIN_TIMEOUT = 100  # V Pro usually answers within this time.
@@ -211,7 +211,7 @@ class Auditor:
     def __init__(self, client, deadline: float, *, worker: str = "", clock=_monotonic):
         self.client = client
         self.deadline = deadline
-        self.flash_only = worker == AUDIT_MODEL
+        self.flash_only = worker.rsplit("/", 1)[-1] == AUDIT_MODEL
         self.clock = clock
         self.model: str | None = None
         self.records: list[dict] = []

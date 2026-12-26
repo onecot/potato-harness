@@ -13,12 +13,12 @@ from time import time
 import cv2
 import numpy as np
 from harbor.environments.base import BaseEnvironment
-from openai import RateLimitError
+from openai import APITimeoutError, RateLimitError
 
-from .model_calls import create
+from .model_calls import MAX_WAITS, create, outage_delay
 from .vision import VISION_MODEL, rate_limit_delay
 
-FALLBACK_MODEL = "vnptai-hackathon-2026/v-swift"
+FALLBACK_MODEL = "v-swift"
 MAX_PATHS = 60
 MAX_FILES = 80
 INLINE_CHARS = 30_000
@@ -917,7 +917,7 @@ class DocumentReader:
         for page in group:
             content.append({"type": "text", "text": f"Label: {page['label']}"})
             content.append({"type": "image_url", "image_url": {"url": page["url"]}})
-        waits = 0
+        waits, failures = 0, 0
         while True:
             left = end - self.clock()
             if left < 1:
@@ -933,6 +933,7 @@ class DocumentReader:
                     max_tokens=MAX_TOKENS,
                     stream=False,
                     timeout=min(REQUEST_TIMEOUT, max(1, int(left))),
+                    limit=left,
                 )
                 return response, None
             except RateLimitError as exc:
@@ -942,7 +943,11 @@ class DocumentReader:
                     return None, "rate limited"
                 await asyncio.sleep(delay)
             except Exception as exc:  # noqa: BLE001 - one failed request must not fail the call
-                return None, type(exc).__name__
+                failures += 1
+                delay = None if isinstance(exc, APITimeoutError) else outage_delay(exc, failures)
+                if delay is None or failures > MAX_WAITS or delay + 2 >= end - self.clock():
+                    return None, type(exc).__name__
+                await asyncio.sleep(delay)
 
     async def _assemble(
         self, manifest, texts, pending, failures, environment, end, inline_chars, first, aliases

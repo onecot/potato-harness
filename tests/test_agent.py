@@ -15,10 +15,11 @@ from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories import Trajectory
 from harbor.utils.trajectory_utils import compute_model_usage
-from openai import APIConnectionError, APITimeoutError, InternalServerError, RateLimitError
+from openai import APIConnectionError, APITimeoutError, InternalServerError, NotFoundError, RateLimitError
 from openai.types.chat import ChatCompletion
 from potato.agent import (
     DELIVERY_PLAN_PROMPT,
+    MAX_FAILURES,
     NUMBER_PROMPT,
     SYSTEM_PROMPT,
     WEB_BATCH_PROMPT,
@@ -789,7 +790,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
             )
         )
         trace = self.read_trace()
-        self.assertEqual(trace.agent.version, "4.4")
+        self.assertEqual(trace.agent.version, "4.5")
         self.assertFalse(trace.agent.extra["planning"])
         self.assertFalse(trace.agent.extra["delivery_planning"])
 
@@ -838,7 +839,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         with patch("potato.tools.read_pdf", return_value={"stdout": "rules"}) as pdf:
             await self.agent.run("Read rules and check output", self.env, self.context)
         pdf.assert_awaited_once_with(
-            "/rules.pdf", self.env, ANY, offset=5, page=None, render_enabled=True
+            "/rules.pdf", ANY, ANY, offset=5, page=None, render_enabled=True
         )
         self.env.exec.assert_awaited_once()
         self.assertEqual(self.env.exec.await_args.args, ("ls",))
@@ -882,6 +883,17 @@ class PotatoTest(IsolatedAsyncioTestCase):
                 self.assertEqual(trace.agent.model_name, model)
                 self.assertTrue(trace.agent.extra["thinking"])
                 self.assertEqual(trace.steps[2].extra["turns_left"], 40)
+
+    def test_short_model_names_are_looked_up_in_the_list_of_the_contest(self):
+        options = Potato.parse_options({"model_id": "v-pro", "desktop_model": "v-swift"})
+        for listed, files, screen in (
+            ("a/v-flash, a/v-swift, a/v-pro", "a/v-pro", "a/v-swift"),
+            ("a/v-flash,a/v-pro", "a/v-pro", "b/v-flash"),  # Not listed: the model of the connection.
+            ("", "b/v-pro", "b/v-swift"),  # No list: named like the model of the connection.
+        ):
+            with self.subTest(listed=listed), patch.dict("os.environ", VNPTAI_MODELS=listed):
+                self.assertEqual(options.select_model("b/v-flash"), files)
+                self.assertEqual(options.select_model("b/v-flash", desktop=True), screen)
 
     @patch.dict("os.environ", VNPTAI_MODELS="team/v-swift")
     async def test_disallowed_model_fails_before_gateway_call(self):
@@ -1280,8 +1292,8 @@ class PotatoTest(IsolatedAsyncioTestCase):
         await self.agent.run("Use http://gui.local:8000/ with /app/.gui_token", self.env, self.context)
         self.assertEqual(browser.log, [("open", "record"), ("open", "saved")])
         self.assertEqual(self.create.await_count, 5)
-        self.assertEqual([c.args[0] for c in sleep.await_args_list], [1, 3])
-        self.assertEqual(self.read_trace().steps[-1].extra["retry_wait_sec"], 4)
+        self.assertEqual([c.args[0] for c in sleep.await_args_list], [1, 1])
+        self.assertEqual(self.read_trace().steps[-1].extra["retry_wait_sec"], 2)
 
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
     async def test_length_truncated_response_recovers_once_without_thinking(self, sleep):
@@ -1369,18 +1381,30 @@ class PotatoTest(IsolatedAsyncioTestCase):
             await self.agent.run("Inspect", self.env, self.context)
         self.assertEqual(self.create.await_count, 4)
 
-    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
-    async def test_browser_extra_retry_is_bounded(self, sleep):
+    def waits_until_time_is_up(self) -> list[float]:
+        """A clock that only moves while the agent waits."""
+        now, waits = [0.0], []
+
+        async def sleep(seconds):
+            waits.append(seconds)
+            now[0] += seconds
+
+        self.enterContext(patch("potato.agent.monotonic", lambda: now[0]))
+        self.enterContext(patch("potato.agent.asyncio.sleep", sleep))
+        return waits
+
+    async def test_a_gateway_that_never_answers_is_asked_until_the_time_is_up(self):
+        waits = self.waits_until_time_is_up()
         self.use_desktop(vouchers().run_program)
         self.create.side_effect = APITimeoutError(httpx.Request("POST", "https://example.invalid"))
         with self.assertRaises(APITimeoutError):
             await self.agent.run("Use http://gui.local:8000/ with /app/.gui_token", self.env, self.context)
-        self.assertEqual(self.create.await_count, 3)
+        self.assertEqual(waits, [1] * MAX_FAILURES)  # A real timeout takes a minute or more.
         self.env.exec.assert_not_awaited()
 
     @patch("potato.agent.time", return_value=1_700_000_010.0)
-    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
-    async def test_throttling_is_bounded(self, sleep, _now):
+    async def test_throttling_is_waited_out(self, _now):
+        waits = self.waits_until_time_is_up()
         self.create.side_effect = RateLimitError(
             "slow down",
             response=httpx.Response(429, request=httpx.Request("POST", "https://example.invalid")),
@@ -1389,8 +1413,8 @@ class PotatoTest(IsolatedAsyncioTestCase):
         with self.assertRaises(RateLimitError):
             await self.agent.run("Inspect", self.env, self.context)
         # 1_700_000_010 % 60 == 30 -> waits 60 - 30 + 2 = 32s into next minute.
-        self.assertEqual([c.args[0] for c in sleep.await_args_list], [32] * 5)
-        self.assertEqual(self.create.await_count, 6)
+        self.assertEqual(waits, [32] * 17)  # 544 of 570 seconds.
+        self.assertEqual(self.create.await_count, 18)
         self.env.exec.assert_not_awaited()
 
     async def test_vpro_uses_120s_request_timeout(self):
@@ -1454,7 +1478,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         trace = self.read_trace()
         self.assertEqual(self.create.await_count, 1)
         self.assertEqual(trace.extra["stop_reason"], "turn_limit")
-        self.assertEqual(trace.agent.version, "4.4")
+        self.assertEqual(trace.agent.version, "4.5")
         check = trace.steps[-1].extra["post_write_verify"]
         self.assertEqual(check["status"], "changed")
         self.assertEqual(check["changed_paths"], [path])
@@ -1488,7 +1512,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
         request = self.create.await_args.kwargs
         self.assertIn("copy_files", [t["function"]["name"] for t in request["tools"]])
         trace = self.read_trace()
-        self.assertEqual(trace.agent.version, "4.4")
+        self.assertEqual(trace.agent.version, "4.5")
         self.assertEqual(trace.steps[-1].extra["post_write_verify"]["status"], "changed")
         self.assertEqual(
             trace.steps[-1].extra["post_write_verify"]["changed_paths"], ["/app/output/copied"]
@@ -1653,7 +1677,7 @@ class PotatoTest(IsolatedAsyncioTestCase):
     async def test_python_cleanup_does_not_hide_gateway_errors(self, sleep):
         self.create.side_effect = [
             reply(tool('{"code":"x = 1"}', "run_python")),
-            *[APIConnectionError(request=httpx.Request("POST", "https://example.invalid"))] * 3,
+            *[APIConnectionError(request=httpx.Request("POST", "https://example.invalid"))] * (MAX_FAILURES + 1),
         ]
         self.env.exec.side_effect = [
             ExecResult(return_code=0, stdout=json.dumps([0, "", "", ["x"]])),
@@ -1769,17 +1793,41 @@ class PotatoTest(IsolatedAsyncioTestCase):
         self.assertIn("read_pdf", messages[3]["content"])
         self.assertIn("cookie", messages[5]["content"])
 
-    @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
-    async def test_gateway_error_preserves_type(self, sleep):
+    async def test_an_outage_is_waited_out_and_preserves_the_error_type(self):
+        waits = self.waits_until_time_is_up()
         self.create.side_effect = APIConnectionError(
             request=httpx.Request("POST", "https://example.invalid")
         )
         with self.assertRaises(APIConnectionError):
             await self.agent.run("Inspect the workspace", self.env, self.context)
-        self.assertEqual([c.args[0] for c in sleep.await_args_list], [4, 8])
-        self.assertEqual(self.create.await_count, 3)
+        self.assertEqual(waits, [4, 8, 12, 16] + [20] * 25)  # 540 of 570 seconds.
         self.env.exec.assert_not_awaited()
-        self.assertEqual(self.read_trace().extra["error_type"], "APIConnectionError")
+        trace = self.read_trace()
+        self.assertEqual(trace.extra["error_type"], "APIConnectionError")
+        self.assertRegex(trace.extra["error_place"], r"^APIConnectionError at \w+\.py:\d+$")
+
+    async def test_an_error_that_cannot_pass_is_not_repeated(self):
+        request = httpx.Request("POST", "https://example.invalid")
+        self.create.side_effect = NotFoundError("no model", response=httpx.Response(404, request=request), body=None)
+        with self.assertRaises(NotFoundError):
+            await self.agent.run("Inspect", self.env, self.context)
+        self.create.assert_awaited_once()
+
+    async def test_a_command_that_hangs_does_not_end_the_run(self):
+        self.create.side_effect = [
+            reply(tool('{"command":"tail -f /var/log/x"}')),
+            reply(tool('{"code":"print(1)"}', "run_python")),
+            reply(tool("{}", "finish", "done")),
+        ]
+        # Harbor raises this after its own time limit.
+        self.env.exec.side_effect = RuntimeError("Command timed out after 60 seconds")
+        await self.agent.run("Inspect", self.env, self.context)
+        trace = self.read_trace()
+        shell, python = (json.loads(step.observation.results[0].content) for step in trace.steps[2:4])
+        self.assertEqual(shell["return_code"], 124)
+        self.assertIn("may still be running", shell["stderr"])
+        self.assertIn("Next call starts empty", python["stderr"])
+        self.assertEqual(trace.extra["stop_reason"], "finish")
 
     @patch("potato.agent.asyncio.sleep", new_callable=AsyncMock)
     async def test_a_short_gateway_failure_does_not_end_the_trial(self, sleep):

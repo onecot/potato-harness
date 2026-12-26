@@ -9,7 +9,7 @@ from time import monotonic as _monotonic
 from .helpers import HELPERS_SETUP
 from .model_calls import THINK_TOKENS, create_patiently, thoughts
 
-SECOND_MODEL = "vnptai-hackathon-2026/v-pro"
+SECOND_MODEL = "v-pro"
 SECOND_MAX_TOKENS = 12288
 # With more thinking the models work out all values in their head, for minutes, before any code.
 THINKING = {"reasoning_effort": "low"}

@@ -9,7 +9,7 @@ import httpx
 import test_agent
 from harbor.environments.base import ExecResult
 from openai import APITimeoutError, BadRequestError
-from potato.agent import Potato, turns_within_time
+from potato.agent import MAX_FAILURES, Potato, turns_within_time
 from potato.web import html_parsing_hint
 from potato.verify import MAX_RULE_CHARS, remember_rules
 from potato.context import EXTENDED_HISTORY_CHARS, RECENT_PAIRS, request_messages
@@ -104,7 +104,7 @@ class ExtendedAgentTest(IsolatedAsyncioTestCase):
     async def test_extended_timeout_after_work_keeps_the_trial(self, sleep):
         error = APITimeoutError(REQUEST)
         self.env.exec.return_value = ExecResult(return_code=0, stdout="ok")
-        self.create.side_effect = [reply(tool('{"command":"ls"}')), error, error]
+        self.create.side_effect = [reply(tool('{"command":"ls"}')), *[error] * (MAX_FAILURES + 1)]
         trace = await self.run_extended()
         self.assertEqual(trace.extra, {"stop_reason": "timeout", "error_type": "APITimeoutError"})
 

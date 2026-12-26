@@ -1,11 +1,12 @@
-"""One model request that survives a gateway hang."""
+"""Requests to the models: their names, how many are open at once, and one that survives a gateway hang."""
 
 import asyncio
+import os
 from collections.abc import Callable
 from time import time
 
 import httpx
-from openai import APITimeoutError, RateLimitError
+from openai import APIError, APIStatusError, APITimeoutError, InternalServerError, RateLimitError
 from openai.types.chat import ChatCompletion
 
 # Now and then the gateway never answers a request, mostly one with images, while the same request
@@ -15,6 +16,10 @@ HEDGE_AFTER = {"v-flash": 15, "v-swift": 30, "v-pro": 50}
 # A streamed answer shows when it begins, so a hang is noticed sooner and a long answer is not sent twice.
 SILENCE = {"v-flash": 13, "v-swift": 15, "v-pro": 22}
 MAX_COPIES = 3
+# The gateway of round 2 refuses more than 5 open requests of one task. A copy that was dropped may
+# still count for a moment, so one place stays free.
+MAX_OPEN = 4
+MAX_WAITS = 2  # Of one request that helps the worker, after an error that can pass.
 # V Pro thinks longer than this in 1 of 40 calls. It then works through the data by hand, and more
 # than half of these calls end at the length limit after 100 seconds, without an answer.
 THINK_TOKENS = 5000
@@ -26,6 +31,30 @@ THOUGHTS = """Your last answer ended before it gave a result. This is what you t
 {text}
 </thinking>
 Do not go through it again. Give the answer that it leads to now, in the form that was asked for. Leave open arithmetic and long lists to code, not to more thinking."""
+
+
+def listed_models() -> list[str]:
+    """The full names that the contest passes in VNPTAI_MODELS."""
+    return [name.strip() for name in os.environ.get("VNPTAI_MODELS", "").split(",") if name.strip()]
+
+
+def model_name(name: str, like: str = "") -> str:
+    """The full name of a model for its last part, such as v-pro. Without a listed one it follows like."""
+    if "/" in name:
+        return name
+    for full in listed_models():
+        if full.rsplit("/", 1)[-1] == name:
+            return full
+    return f"{like.rsplit('/', 1)[0]}/{name}" if "/" in like else name
+
+
+class Gateway:
+    """The client of one run, with what all its requests share."""
+
+    def __init__(self, client, model: str):
+        self.chat = client.chat
+        self.model = model  # The full name of the worker's model.
+        self.places = asyncio.Semaphore(MAX_OPEN)
 
 
 def estimated_tokens(text: str) -> float:
@@ -54,34 +83,62 @@ def rate_limit_delay(exc, now: float) -> int:
     return 60 - int(now) % 60 + 2
 
 
-async def create_patiently(client, *, timeout: float, spare: float = 0, **request):
-    """Like create, for a single important request: after an HTTP 429 it waits once for the next minute.
+def outage_delay(exc: Exception, failures: int) -> int | None:
+    """Seconds to wait for a gateway that is down, or None if the same request would fail again.
 
-    This wait can take up to spare seconds more than timeout.
+    VNPT API v1.2 §3.7: 503 is temporary, 500 can be an error of the model. An error without a
+    status came in the middle of a streamed answer.
+    """
+    passing = isinstance(exc, APIError) and not isinstance(exc, APIStatusError)
+    return min(4 * failures, 20) if passing or isinstance(exc, InternalServerError) else None
+
+
+async def create_patiently(client, *, timeout: float, spare: float = 0, **request):
+    """Like create, for a single important request: it waits for the next minute after an HTTP 429,
+    and for a gateway that is down.
+
+    These waits can take up to spare seconds more than timeout.
     """
     loop = asyncio.get_running_loop()
     end = loop.time() + timeout + spare
-    try:
-        return await create(client, timeout=timeout, **request)
-    except RateLimitError as exc:
-        delay = rate_limit_delay(exc, time())
-        if end - loop.time() - delay < WORTH_WAITING:
+    waits = 0
+    while True:
+        left = end - loop.time()
+        try:
+            return await create(client, timeout=min(timeout, left), limit=left, **request)
+        except APITimeoutError:
             raise
-        await asyncio.sleep(delay)
-        return await create(client, timeout=min(timeout, end - loop.time()), **request)
+        except APIError as exc:
+            waits += 1
+            limited = isinstance(exc, RateLimitError)
+            delay = rate_limit_delay(exc, time()) if limited else outage_delay(exc, waits)
+            if delay is None or waits > (1 if limited else MAX_WAITS):
+                raise
+            if end - loop.time() - delay < WORTH_WAITING:
+                raise
+            await asyncio.sleep(delay)
 
 
 async def create(
-    client, *, model: str, timeout: float, hedge: bool = True, stream: bool = False,
+    client, *, model: str, timeout: float, limit: float = 0, hedge: bool = True, stream: bool = False,
     think_tokens: int | None = None, **request
 ):
     """(response, copies sent). timeout covers all copies. Raises the first error if all fail.
 
+    The wait for a place comes before that. Both together take at most limit seconds.
     A streamed answer is stopped, with the finish reason "length", after think_tokens of thinking.
     """
     after = (SILENCE if stream else HEDGE_AFTER).get(model.rsplit("/", 1)[-1], 60)
     loop = asyncio.get_running_loop()
-    end = loop.time() + timeout
+    latest = loop.time() + max(timeout, limit)
+    places = None
+    if isinstance(client, Gateway):
+        model, places = model_name(model, client.model), client.places
+        try:
+            await asyncio.wait_for(places.acquire(), latest - loop.time())
+        except TimeoutError:
+            raise _no_answer() from None
+    end = min(latest, loop.time() + timeout)
     tasks: list[asyncio.Task] = []
     heard = loop.time()  # When a copy was sent or a piece of an answer arrived.
 
@@ -97,6 +154,8 @@ async def create(
         else:
             call = client.chat.completions.create(model=model, timeout=left, **request)
         tasks.append(asyncio.ensure_future(call))
+        if places:
+            tasks[-1].add_done_callback(lambda _: places.release())
         return tasks[-1]
 
     pending = {send()}
@@ -105,9 +164,10 @@ async def create(
         while pending:
             now = loop.time()
             again = hedge and len(tasks) < MAX_COPIES and end - now > after
+            full = places is not None and places.locked()  # Then look again a little later.
             done, pending = await asyncio.wait(
                 pending,
-                timeout=max(0.01, heard + after - now) if again else max(1, end - now + 2),
+                timeout=max(1 if full else 0.01, heard + after - now) if again else max(1, end - now + 2),
                 return_when=asyncio.FIRST_COMPLETED,
             )
             for task in done:
@@ -117,14 +177,21 @@ async def create(
             if done:
                 continue  # A failed copy. Another one may still answer.
             if not again:
-                raise error or TimeoutError("No answer from the model in time")
-            if loop.time() - heard >= after - 0.01:
+                raise error or _no_answer()
+            if loop.time() - heard >= after - 0.01 and not (places and places.locked()):
+                if places:
+                    await places.acquire()  # Free, so this does not wait.
                 pending.add(send())
         raise error
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _no_answer() -> APITimeoutError:
+    """The error of the client library for a request that got no complete answer in time."""
+    return APITimeoutError(httpx.Request("POST", "https://gateway/chat/completions"))
 
 
 async def _streamed(
@@ -166,7 +233,7 @@ async def _streamed(
                 finish = "length"
                 break
     if finish is None:  # The connection ended in the middle of the answer.
-        raise APITimeoutError(httpx.Request("POST", "https://gateway/chat/completions"))
+        raise _no_answer()
     message = {"role": "assistant", "content": "".join(text["content"]) or None}
     if text["reasoning_content"]:
         message["reasoning_content"] = "".join(text["reasoning_content"])

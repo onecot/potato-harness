@@ -5,7 +5,7 @@ import re
 from .model_calls import create_patiently
 from .verify import rule_documents
 
-BRIEF_MODEL = "vnptai-hackathon-2026/v-pro"
+BRIEF_MODEL = "v-pro"
 BRIEF_MAX_TOKENS = 12288
 BRIEF_TIMEOUT = 90  # 20 to 50 seconds are usual.
 BRIEF_INPUT_CHARS = 60_000

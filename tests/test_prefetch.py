@@ -4,6 +4,9 @@ import asyncio
 import json
 import shlex
 import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 import zipfile
 from pathlib import Path
@@ -15,7 +18,15 @@ from harbor.environments.base import ExecResult
 from potato.agent import SYSTEM_PROMPT, Potato
 from potato.context import RECENT_PAIRS, request_messages
 from potato.documents import INLINE_CHARS
-from potato.prefetch import document_text, documents_to_read, file_list, read_inputs
+from potato.prefetch import (
+    _UNPACK,
+    WHEEL_FOLDER,
+    WHEELS,
+    document_text,
+    documents_to_read,
+    file_list,
+    read_inputs,
+)
 from test_agent import facts_reply, reply, tool
 from test_documents import PNG, Base
 from test_tools import run_local
@@ -196,9 +207,9 @@ class PrefetchTest(PrefetchBase):
         text = file_list(many)
         self.assertEqual(text.count(".pdf ("), 150)
         self.assertIn("200 files in total", text)
-        self.assertNotIn("Not installed", text)
+        self.assertNotIn("Not in Python here", text)
         text = file_list({**many, "folders": [], "missing": ["PIL", "docx"]})
-        self.assertEqual(text, "Files:\nNot installed in Python: PIL, docx")
+        self.assertEqual(text, "Files:\nNot in Python here, and nothing can be installed: PIL, docx")
 
     def test_rule_documents_come_first(self):
         def item(path, kind):
@@ -217,25 +228,37 @@ class PrefetchTest(PrefetchBase):
         self.assertNotIn("shortened", result["files"][1])
         self.assertTrue(result["files"][0]["shortened"])
 
-    async def test_openpyxl_is_checked_for_workbooks(self):
+    async def test_openpyxl_comes_with_the_harness_when_a_workbook_needs_it(self):
         workbook(self.app / "files" / "a.xlsx", [("S", "visible", "", "")])
         real = self.env.exec.side_effect
         commands = []
 
         async def execute(command, timeout_sec):
-            commands.append((command, timeout_sec))
-            if "pip install" in command:
-                return ExecResult(return_code=0)
-            return await real(command, timeout_sec)
+            commands.append(command)
+            if "import openpyxl" in command:
+                return ExecResult(return_code=0 if "zipfile" in command else 1)
+            return ExecResult(return_code=0) if "mkdir" in command else await real(command, timeout_sec)
 
         self.env.exec.side_effect = execute
         text, _ = await read_inputs("Do it.", self.env, None, ())
         self.assertIn("openpyxl: available", text)
-        self.assertIn(45, [t for c, t in commands if "pip install" in c])
         self.assertNotIn("Documents:", text)
         self.assertNotIn("full texts", text)
+        self.assertFalse([c for c in commands if "pip " in c])  # There is no network in round 2.
+        sent = [call.args for call in self.env.upload_file.await_args_list]
+        self.assertEqual([source.name.split("-")[0] for source, _ in sent], ["et_xmlfile", "openpyxl"])
+        self.assertEqual([f"{WHEEL_FOLDER}/{source.name}" for source, _ in sent], [target for _, target in sent])
         output, _ = await read_inputs("Write `/app/output/r.xlsm`.", self.env, None, ())
         self.assertIn("openpyxl: available", output)
+
+    def test_the_wheels_unpack_to_a_working_openpyxl(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = _UNPACK.replace("site.getsitepackages()[0]", repr(folder))
+            check = f"import sys; sys.path[:0] = [{folder!r}]; import openpyxl; print(openpyxl.__file__, openpyxl.Workbook().active.title)"
+            subprocess.run([sys.executable, "-I", "-c", script, str(WHEELS)], check=True)
+            shown = subprocess.run([sys.executable, "-I", "-c", check], check=True, capture_output=True, text=True)
+        self.assertTrue(shown.stdout.startswith(folder))
+        self.assertIn("Sheet", shown.stdout)
 
     async def test_each_failing_or_slow_part_becomes_one_line(self):
         origins = (("http", "site.local", 80),)

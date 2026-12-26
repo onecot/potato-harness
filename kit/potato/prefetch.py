@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import shlex
+from pathlib import Path
 from time import monotonic
 
 from harbor.environments.base import BaseEnvironment
@@ -47,6 +48,14 @@ SITE_MAP = "Site pages (each with one sample record):"
 READ_ALL = "Read all records you need with web_pages(urls) in run_python."
 HEADER = "Inputs read by the harness before your first call. Do not read them again"
 WORKBOOKS = (".xlsx", ".xlsm")
+WHEELS = Path(__file__).with_name("wheels")  # openpyxl and the one package it needs.
+WHEEL_FOLDER = "/tmp/potato-wheels"
+# Both packages are plain Python, so unpacking is all that pip would do. pip itself may be missing or refuse.
+_UNPACK = r"""
+import glob, os, site, sys, zipfile
+for wheel in glob.glob(os.path.join(sys.argv[1], "*.whl")):
+    zipfile.ZipFile(wheel).extractall(site.getsitepackages()[0])
+"""
 
 # Lists the input files without opening them, except to count PDF pages.
 _LIST = r"""
@@ -131,7 +140,7 @@ def file_list(listing: dict) -> str:
     if listing["session"]:
         lines.append(f"{APP_ROOT}/.session (session cookie: use it in requests, never print it)")
     if listing.get("missing"):
-        lines.append(f"Not installed in Python: {', '.join(listing['missing'])}")
+        lines.append(f"Not in Python here, and nothing can be installed: {', '.join(listing['missing'])}")
     return "\n".join(lines)
 
 
@@ -346,8 +355,17 @@ async def _entry_page(
 
 
 async def _openpyxl(environment) -> str:
-    command = 'python3 -c "import openpyxl" || pip install -q openpyxl'
-    result = await environment.exec(command, timeout_sec=45)
+    """In round 2 the container has no network, so the package comes with the harness."""
+    check = 'python3 -c "import openpyxl"'
+    result = await environment.exec(check, timeout_sec=20)
+    if result.return_code:
+        await environment.exec(f"mkdir -p {WHEEL_FOLDER}", timeout_sec=10)
+        for wheel in sorted(WHEELS.glob("*.whl")):
+            await environment.upload_file(wheel, f"{WHEEL_FOLDER}/{wheel.name}")
+        unpack = shlex.join(["python3", "-I", "-c", _UNPACK, WHEEL_FOLDER])
+        result = await environment.exec(
+            f"{unpack} && {check}; code=$?; rm -rf {WHEEL_FOLDER}; exit $code", timeout_sec=30
+        )
     return f"openpyxl: {'not available' if result.return_code else 'available'}"
 
 
