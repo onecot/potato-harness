@@ -535,8 +535,9 @@ Lô `v43-20261226-c` (V4.3, commit `b50c0cc`, 4 bài song song, từ 04:07 tới
 | Chữ viết tay bị đọc sai | `double_read`: hai model đọc cùng bộ ảnh, nêu chỗ lệch để phóng to. Ảnh có cạnh dài tối đa 1.200 pixel được phóng to gấp đôi trước khi đọc, nếu cả lượt đọc có tối đa 10 ảnh |
 | Đoán số thứ tự của mục trong danh sách thả xuống rồi bấm nút luôn, nên đơn bị từ chối sai mã và không sửa được | Khi mục được chọn chưa từng hiện trong ảnh, các bước bấm sau đó dừng lại, kèm ảnh các mục để kiểm tra |
 | Mẫu tìm số bỏ sót số viết theo nhóm, như `092 010 - 988 040` | Kết quả đọc tài liệu nêu ví dụ có trong tệp và mẫu tìm được cả số |
-| Đếm mã số thuế trong bảng CSV hoặc Excel thành số điện thoại, vì tên cột chỉ có ở dòng tiêu đề | Kết quả đọc tài liệu nhắc xét mỗi giá trị cùng tên cột của nó |
-| Thư mục được đọc bằng hai lượt liền nhau thì lượt đầu bị rút gọn ngay, model phải in lại nội dung tới 10 lượt | Các lượt đọc tài liệu liền nhau được giữ nguyên như một lượt, tới 32.000 ký tự |
+| Đếm mã số thuế trong bảng CSV hoặc Excel thành số điện thoại, vì tên cột chỉ có ở dòng tiêu đề | Kết quả đọc tài liệu nhắc xét mỗi giá trị cùng tên cột của nó. Bảng Excel tối đa 12 dòng ghi kèm tên cột vào từng ô, như `MST (B)=0800796931` |
+| Thư mục được đọc bằng hai lượt thì lượt đầu bị rút gọn ngay, model phải in lại nội dung tới 10 lượt | Tài liệu vừa đọc được giữ nguyên trong bốn lượt gọi tool tiếp theo, tới 32.000 ký tự, tính riêng với phần lịch sử còn lại |
+| Gửi thư xong, biểu mẫu trả về trống nên model tưởng thư bị mất và gửi thêm một thư | Nêu rõ biểu mẫu trống là dành cho bản ghi tiếp theo. Lần gửi thứ hai chỉ khác phần nội dung dài thì bị giữ lại, trừ khi ghi `repeat=True` |
 | Model đọc danh sách trong cửa sổ phần mềm từ ảnh chụp | Chép danh sách của cửa sổ thành chữ |
 | Lượt rà soát mất vì bị cắt, HTTP 429 hoặc JSON sai dạng | Hỏi lại một lần, chờ hạn mức bằng thời gian còn dư, nhận cả mảng JSON trần |
 | Bài web nhiều tệp hết giờ: in nội dung 24 tệp từng nhóm năm tệp, mở lại ảnh đã chép, đọc lại cùng một danh sách năm lần | Hiện đủ nội dung tệp tới 32.000 ký tự, ghi rõ khi hai model đọc giống nhau, chặn `web_get` trùng khi trang chưa đổi, soạn quy tắc song song với các lượt đầu |

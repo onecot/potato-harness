@@ -762,6 +762,15 @@ class FormHandler(BaseHTTPRequestHandler):
                 '<input name="qty"><input type="hidden" name="v" value="1"><button>Thêm</button></form>'
                 f'<form method="post" action="{order}/cancel"><button>Hủy</button></form>',
             )
+        elif self.path == "/letter":  # The same form again; text that is too short is given back.
+            text = fields["text"][0]
+            kept = text if len(text) < 5 else ""
+            self.reply(
+                200,
+                f'<title>Hộp thư</title><p>{"Quá ngắn" if kept else "Đã gửi"}</p><form method="post" action="/letter">'
+                f'<input name="to" value="{fields["to"][0] if kept else ""}"><input type="hidden" name="box" value="1">'
+                f'<textarea name="text">{kept}</textarea><button>Gửi</button></form>',
+            )
         else:
             self.reply(200, "<title>Phiếu 7</title><p>Đã lưu</p>")
 
@@ -820,6 +829,24 @@ class WebPostTest(TestCase):
             self.post("/approve", {"id": 7})  # Its confirmation form is reported by needs_confirmation.
         self.assertEqual(out.getvalue().count("web_post:"), 1)
         self.assertIn(f"'Đơn DH-1', also has this form: POST {self.base}/order/DH-1/items with sku, qty", out.getvalue())
+
+    def test_a_second_letter_that_differs_only_in_its_text_is_not_sent(self):
+        letter = {"box": 1, "to": "an@x.vn", "text": "Số tài liệu hợp lệ: 4\nHết hạn: Không"}
+        first = self.post("/letter", letter)
+        self.assertIn("with to, text empty: this is the form for the next record", first["next_step"])
+        second = self.post("/letter", {**letter, "text": "Số tài liệu hợp lệ: 4\nHết hạn: CCNL"})
+        self.assertIn("Not sent", second["error"])
+        self.assertIn("same box, to; only text differs", second["error"])
+        self.assertIn("Đã gửi", second["earlier"]["text"])
+        self.assertEqual(len(self.sent()), 1)
+        # Another receiver, another short value and a wanted second letter go through.
+        self.assertNotIn("error", self.post("/letter", {**letter, "to": "binh@x.vn"}))
+        self.assertNotIn("error", self.post("/letter", {**letter, "text": "ngắn gọn"}))
+        self.assertNotIn("error", self.post("/letter", {**letter, "text": "Dòng 1\nDòng 2"}, repeat=True))
+        # A refused request does not count.
+        for text in ("Dòng 1\nDòng 2", "Dòng 1\nDòng 3"):
+            self.assertEqual(self.post("/bad", {"id": 1, "text": text})["http_status"], 400)
+        self.assertEqual(self.sent(), ["/letter"] * 4 + ["/bad"] * 2)
 
     def test_unknown_outcome_waits_and_client_error_may_be_sent_again(self):
         for attempt in range(2):
@@ -939,6 +966,10 @@ class WebSubmitTest(TestCase):
         self.assertNotIn("topsecret123", saved + json.dumps(result))
         done = self.submit("/confirm", {"id": "7", "note": "Đồng ý"})
         self.assertFalse(done["needs_confirmation"])
+
+    def test_a_form_that_comes_back_filled_in_is_not_called_empty(self):
+        self.assertIn("next record", self.submit("/letter", {"to": "an@x.vn", "text": "đủ dài", "box": 1})["next_step"])
+        self.assertNotIn("next_step", self.submit("/letter", {"to": "an@x.vn", "text": "ngắn"[:3], "box": 1}))
 
     def test_redirects_and_ordinary_pages(self):
         result = self.submit("/redirect", {"id": "7"})

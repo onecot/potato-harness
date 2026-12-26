@@ -29,7 +29,7 @@ def history(pairs, stdout, code="print(1)"):
 
 
 class ExtendedContextTest(TestCase):
-    def test_documents_read_in_several_calls_in_a_row_stay_whole_for_the_next_call(self):
+    def test_documents_stay_whole_for_some_calls_after_they_were_read(self):
         def turn(name: str, size: int) -> list[dict]:
             result = {"source": name, "result_path": "/tmp/r.json", "files": [{"path": "/a", "kind": "text", "pages": 1, "text": "x" * size}]}
             call = {"id": "1", "type": "function", "function": {"name": name, "arguments": "{}"}}
@@ -45,8 +45,12 @@ class ExtendedContextTest(TestCase):
 
         read = turn("read_documents", 13_000)
         self.assertEqual(whole(read, read), [True, True])
-        self.assertEqual(whole(read, read, read), [False, True, True])
-        self.assertEqual(whole(read, read, turn("other", 100)), [False, True, False])
+        self.assertEqual(whole(read, read, read, read), [False, True, True, True])
+        self.assertEqual(whole(read, read, turn("other", 100)), [True, True, False])
+        work = [turn("other", 4500)] * 3
+        self.assertEqual(whole(read, read, *work)[:2], [True, True])
+        self.assertEqual(whole(read, read, *work, turn("other", 100))[:2], [False, True])
+        self.assertFalse(whole(read, turn("other", 19_000), turn("other", 6000))[0])
 
     def test_small_results_stay_complete_beyond_the_fixed_window(self):
         messages = history(RECENT_PAIRS * 3, "x" * 900)

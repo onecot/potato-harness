@@ -79,6 +79,33 @@ class XlsxTest(Base):
             self.assertIn(line, item["text"])
         self.assertEqual(self.create.await_count, 0)
 
+    async def test_values_of_a_small_table_carry_their_column_name(self):
+        def rows(*lines):
+            return "".join(
+                f'<row r="{n}">' + "".join(
+                    f'<c r="{letter}{n}" t="inlineStr"><is><t>{value}</t></is></c>'
+                    for letter, value in zip("ABC", line, strict=False)
+                ) + "</row>"
+                for n, line in enumerate(lines, 1)
+            )
+
+        head = ("Mã KH", "Tên", "MST")
+        path = self.files / "small.xlsx"
+        workbook(path, [
+            ("Small", "visible", rows(head, ("K1", "An", "0800796931"), ("K2", "Bình")), ""),
+            ("Large", "visible", rows(head, *[(f"K{n}", "An", "1") for n in range(12)]), ""),
+            ("Titled", "visible", rows(("Bảng kê",), head, ("K1", "An", "2")), ""),
+            ("No head", "visible", rows(("K1", "An", "0800796931"), ("K2", "Bình", "0800796932")), ""),
+        ])
+        text = (await self.read([str(path)]))["files"][0]["text"]
+        small, large, titled, no_head = text.split("[Sheet ")[1:]
+        self.assertIn("1: A=Mã KH | B=Tên | C=MST", small)
+        self.assertIn("2: Mã KH (A)=K1 | Tên (B)=An | MST (C)=0800796931", small)
+        self.assertIn("3: Mã KH (A)=K2 | Tên (B)=Bình", small)
+        for other in (large, titled, no_head):
+            self.assertNotIn("(A)=", other)
+        self.assertIn("2: A=K0 | B=An | C=1", large)
+
     async def test_caps_and_long_text_keeps_head_and_tail(self):
         rows = "".join(
             f'<row r="{n}"><c r="A{n}"><v>{n}</v></c><c r="CW{n}"><v>9</v></c></row>'

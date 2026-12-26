@@ -264,7 +264,7 @@ def read_docx(entry, index, source):
 
 S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
-MAX_ROWS, MAX_COLUMNS = 5000, 100
+MAX_ROWS, MAX_COLUMNS, SMALL_TABLE = 5000, 100, 12
 DATE_FORMATS = set(range(14, 23)) | set(range(27, 37)) | set(range(45, 48)) | set(range(50, 59))
 
 def column_number(letters):
@@ -351,7 +351,7 @@ def workbook_text(archive):
         merged = [m.get("ref") for m in root.iter(S + "mergeCell")]
         if merged:
             out.append("merged: " + ", ".join(merged[:20]) + (" ..." if len(merged) > 20 else ""))
-        masters, rows, cut_columns, number = {}, 0, False, 0
+        masters, rows, cut_columns, number, lines, note = {}, 0, False, 0, [], ""
         for row in root.iter(S + "row"):
             number = int(row.get("r", number + 1))
             cells, column = [], 0
@@ -390,13 +390,23 @@ def workbook_text(archive):
                     cut_columns = True
                     continue
                 value = value.replace("\r", "").replace("\n", "\\n")
-                cells.append("%s=%s" % (column_letters(column), value))
+                cells.append((column_letters(column), value))
             if cells:
                 if rows >= MAX_ROWS:
-                    out.append("[rows after %d left out]" % MAX_ROWS)
+                    note = "[rows after %d left out]" % MAX_ROWS
                     break
                 rows += 1
-                out.append("%d: %s" % (number, " | ".join(cells)))
+                lines.append((number, cells))
+        # In a small table each value carries its column name, so that a line can be judged by itself.
+        names = dict(lines[0][1]) if lines else {}
+        if (len(names) < 2 or len(lines) > SMALL_TABLE or any(re.search(r"\d{4}|^=|^#|^[\d\W]*$|^(TRUE|FALSE)$", n) for n in names.values())
+                or any(letters not in names for _, cells in lines for letters, _ in cells)):
+            names = {}
+        for i, (number, cells) in enumerate(lines):
+            out.append("%d: %s" % (number, " | ".join(
+                "%s (%s)=%s" % (names[c][:40], c, v) if names and i else "%s=%s" % (c, v) for c, v in cells)))
+        if note:
+            out.append(note)
         if cut_columns:
             out.append("[columns after %s left out]" % column_letters(MAX_COLUMNS))
     return "\n".join(out), count

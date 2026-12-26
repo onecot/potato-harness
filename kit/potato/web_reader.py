@@ -35,6 +35,7 @@ MAX_BATCH_BYTES = 32 * 1024 * 1024
 BATCH_SECONDS = 20
 MAX_SUBMIT_BYTES = 64 * 1024
 SUBMIT_TEXT_CHARS = 3000
+LONG_VALUE = 120  # Characters. Longer values are the text of a record, not what it is about.
 CONFIRM_WORDS = re.compile(r"xác nhận|\bconfirm(ation)?\b", re.IGNORECASE)
 DONE_WORDS = re.compile(r"(đã|được) xác nhận|thành công|success|confirmed", re.IGNORECASE)
 SESSION_PATH = "/app/.session"
@@ -2572,6 +2573,55 @@ def _previous_result(url: str, key: str, log_path: str) -> dict | None:
     }
 
 
+def _split_long(fields: dict) -> tuple[dict, dict]:
+    """The short values, which say what a record is, and the long texts such as the body of a letter."""
+    long = {k: v for k, v in fields.items() if isinstance(v, str) and ("\n" in v or len(v) > LONG_VALUE)}
+    return {k: v for k, v in fields.items() if k not in long}, long
+
+
+def _same_record(url: str, fields: dict, log_path: str) -> dict | None:
+    """An accepted request that differs only in its long text: probably the same letter or note again."""
+    short, long = _split_long(fields)
+    if not short or not long:
+        return None
+    try:
+        data = Path(log_path).read_bytes()
+    except FileNotFoundError:
+        return None
+    for record in _log_records(data):
+        result = record.get("result") or {}
+        if record.get("url") != url or not isinstance(record.get("fields"), dict) or result.get("needs_confirmation"):
+            continue
+        if not isinstance(result.get("http_status"), int) or result["http_status"] >= 400:
+            continue
+        old_short, old_long = _split_long(record["fields"])
+        if old_short == short and old_long.keys() == long.keys():
+            return {
+                "error": (
+                    f"Not sent: the server has already accepted this form with the same {', '.join(short)}; only "
+                    f"{', '.join(long)} differs. Sending it again would create a second record. A form that comes back "
+                    "empty is ready for the next record and does not show what was saved. Look for the saved record in "
+                    "the lists first. Only if the first answer reported an error or two records are wanted: repeat=True."
+                ),
+                "earlier": {key: result[key] for key in ("http_status", "title", "text") if key in result},
+            }
+    return None
+
+
+def _emptied(forms: list[dict], sent: list[tuple[str, str]]) -> list[str]:
+    """Fields that were sent with a text and are empty in the same form of the answer."""
+    values = {name: value for name, value in sent if value}
+    for form in forms:
+        fields = {f["name"]: f for f in form["fields"] if f.get("name")}
+        if form["method"] == "POST" and len(values.keys() & fields.keys()) >= max(2, len(values) - 1):
+            return [
+                name for name in values
+                if name in fields and fields[name]["type"].lower() in ("text", "textarea", "number")
+                and not fields[name].get("value")
+            ]
+    return []
+
+
 def _form_values(form: dict) -> dict | None:
     """What a browser would send for this form, or None if input is still needed."""
     if len(form["fields"]) >= 100:  # compact_forms may have cut some off.
@@ -2690,6 +2740,8 @@ def post_sender(
         if not repeat:
             previous = _previous_result(url, _post_key(url, fields, as_json), log_path)
             if previous is not None:
+                return previous
+            if not as_json and (previous := _same_record(url, fields, log_path)) is not None:
                 return previous
         if hasattr(signal, "getitimer"):
             left = signal.getitimer(signal.ITIMER_REAL)[0]
@@ -3011,6 +3063,12 @@ def submit_web(
     elif status >= 400:
         result["next_step"] = (
             "The request failed. Read the message, check current state and fix the fields."
+        )
+    elif method == "POST" and (empty := _emptied(result["forms"], sent)):
+        result["next_step"] = (
+            f"The answer shows the form again with {', '.join(empty)} empty: this is the form for the next record. "
+            "It does not mean that your text was lost. Read the message on the page and look for the new record in "
+            "the lists. Do not send it a second time."
         )
     return result
 
