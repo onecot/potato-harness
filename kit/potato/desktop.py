@@ -212,6 +212,8 @@ class Desktop:
         self.panels: dict[tuple, tuple[int, int, int, int]] = {}  # Moving part of Tk documents.
         self.origin: Page | None = None  # Where the last click was made.
         self.choices: dict[int, np.ndarray] = {}  # What each option number showed when it was chosen.
+        self.options: list[np.ndarray] = []  # The options that the model has seen in a picture.
+        self.unseen: list[tuple[str, bytes]] = []  # The list of an option chosen in this call before it was seen.
         self.opened = ""  # The link or row that led to the current page.
         self.entered: list[str] = []  # Fields filled in since then.
         self.log: list[str] = []  # Buttons pressed so far, each with the fields filled in before.
@@ -1396,6 +1398,7 @@ class Desktop:
         started = monotonic()
         start, opened = self.page, self.opened
         self.missing.clear()
+        self.unseen = []
         problem = []
         shown = None  # The page whose full pictures are the last ones.
         for index, step in enumerate(steps, 1):
@@ -1407,6 +1410,12 @@ class Desktop:
                 notes.append(f"Steps {index}-{len(steps)} were not done: too much for one call. Send them again.")
                 break
             self.pressed = False
+            if self.unseen and step["action"] in ("click", "key"):
+                notes.append(
+                    f"{index}. {name}: NOT DONE. An option was chosen by number, but its list was not shown before. "
+                    f"Check in the pictures that it is the option you want, then go on from step {index}."
+                )
+                break
             try:
                 text, new, is_document = await self._step(step, index == len(steps), reading)
             except (StepError, Unsure) as exc:
@@ -1455,6 +1464,7 @@ class Desktop:
             pictures += problem
         elif (shown is not self.page or self.kind == "x11") and not self.dialog:
             pictures.append(self._view())
+        pictures += self.unseen
         if len(steps) == 1 and not reading and steps[0]["action"] == "fill":
             notes.append(
                 f"One call can do {MAX_STEPS} steps: send all other fields and the button together in steps."
@@ -1807,17 +1817,15 @@ class Desktop:
             moved = self._moved_option(option, texts)
             if not moved:
                 self.choices[option] = texts[option - 1]
+                if not any(self._alike(known, texts[option - 1]) > 0.75 for known in self.options):
+                    self.unseen = self._options_view(rows, self.screen)
                 await self._send([self._click_op(*rows[option - 1].center), ["shot", 0.25, 2.0]])
                 return None
         opened = self.screen
         await self._send([self._key_op("Escape"), ["shot", 0.2, 0.8]])
         if not rows:
             raise StepError("This control did not open a list. Use fill for an input field.")
-        left, top = min(r.x for r in rows), rows[0].y
-        area = opened[top : rows[-1].y + rows[-1].h, left : max(r.x + r.w for r in rows)]
-        area = np.pad(area, ((2, 2), (2, 34), (0, 0)), constant_values=255)
-        numbered = {i: Target("row", 2, r.y - top + 2, area.shape[1] - 2, r.h) for i, r in enumerate(rows, 1)}
-        picture = [("Options of this list", screens.encode(targets.draw(area, numbered)))]
+        picture = self._options_view(rows, opened)
         if moved:
             raise StepError(
                 f"Option {option} is another text here than the last time: that text is option {moved} in this list. "
@@ -1830,17 +1838,26 @@ class Desktop:
             "with the number of the option.", picture, False,
         )
 
+    def _options_view(self, rows: list[Target], opened: np.ndarray) -> list[tuple[str, bytes]]:
+        """A picture of the open list with the number of each option. From now on, the model knows them."""
+        left, top = min(r.x for r in rows), rows[0].y
+        self.options += [opened[r.y : r.y + r.h, r.x : r.x + r.w].copy() for r in rows]
+        area = opened[top : rows[-1].y + rows[-1].h, left : max(r.x + r.w for r in rows)]
+        area = np.pad(area, ((2, 2), (2, 34), (0, 0)), constant_values=255)
+        numbered = {i: Target("row", 2, r.y - top + 2, area.shape[1] - 2, r.h) for i, r in enumerate(rows, 1)}
+        return [("Options of this list", screens.encode(targets.draw(area, numbered)))]
+
+    @staticmethod
+    def _alike(known: np.ndarray, text: np.ndarray) -> float:
+        h, w = min(known.shape[0], text.shape[0]), min(known.shape[1], text.shape[1])
+        return screens.similar(known[:h, :w], text[:h, :w])
+
     def _moved_option(self, option: int, texts: list[np.ndarray]) -> int:
         """The number that the text of an earlier choice has now, 0 if it kept its number or is not here."""
         known = self.choices.pop(option, None)
         if known is None:
             return 0
-
-        def alike(text: np.ndarray) -> float:
-            h, w = min(known.shape[0], text.shape[0]), min(known.shape[1], text.shape[1])
-            return screens.similar(known[:h, :w], text[:h, :w])
-
-        scores = [alike(text) for text in texts]
+        scores = [self._alike(known, text) for text in texts]
         best = int(np.argmax(scores))
         return best + 1 if best != option - 1 and scores[best] > max(0.75, scores[option - 1] + 0.15) else 0
 

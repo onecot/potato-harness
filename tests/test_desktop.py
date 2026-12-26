@@ -628,6 +628,21 @@ class RecordsTest(IsolatedAsyncioTestCase):
         self.assertIn("that text is option 1 in this list", reply.note)
         self.assertEqual(self.browser.log[-1], ("open", "r1"))
 
+    async def test_nothing_is_pressed_after_an_option_that_was_chosen_unseen(self):
+        reply = await self.act(
+            {"action": "click", "label": "PC-000"}, {"action": "choose", "label": "Status", "option": 2},
+            {"action": "click", "label": "All vouchers"},
+        )
+        self.assertEqual(self.browser.log, [("open", "r0"), ("choose", "Approved")])
+        self.assertIn('3. click "All vouchers": NOT DONE. An option was chosen by number', reply.note)
+        self.assertEqual([title for title, _ in reply.pictures][-1], "Options of this list")
+        # The list was in the pictures now, also for another option of it.
+        reply = await self.act(
+            {"action": "choose", "label": "Status", "option": 3}, {"action": "click", "label": "All vouchers"},
+        )
+        self.assertNotIn("NOT DONE", reply.note)
+        self.assertEqual(self.browser.log[-2:], [("choose", "Rejected"), ("open", "start")])
+
     async def test_a_control_below_a_fixed_header_is_reached_from_the_end(self):
         await self.act({"action": "click", "label": "PC-000"})
         number = next(n for n, t in self.desktop.page.targets.items() if t.kind == "select")
