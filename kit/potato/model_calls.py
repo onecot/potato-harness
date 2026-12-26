@@ -143,16 +143,29 @@ def _stream_refused(error: Exception) -> bool:
     if not isinstance(error, APIStatusError) or error.status_code not in (400, 500):
         return False
     # Read only the error fields. Some responses also echo the entire request.
-    body = error.body if isinstance(error.body, dict) else {}
-    message = f"{body.get('message') or error} {body.get('param', '')} {body.get('code', '')}".lower()
-    # Keep the normal recovery for long histories, bad images and transient outages.
-    if any(word in message for word in ("context", "too long", "image", "picture", "token", "messages", "outage")):
-        return False
-    return bool(re.search(
-        r"\bstream(?:ing|_options)?\b"
-        r"|(?:invalid|unknown|unsupported|unexpected|wrong|bad|unrecognized)[ _-]+(?:param|argument|option|field)"
-        r"|(?:param\w*|tham số).{0,30}(?:invalid|unsupported|not supported|không hợp lệ)|sai tham số", message
-    ))
+    body = error.body
+    if isinstance(body, dict):
+        if isinstance(body.get("error"), dict):
+            body = body["error"]
+        param = body.get("param")
+        if param and param not in ("stream", "stream_options", "stream_options.include_usage"):
+            return False
+        message = next((body[k] for k in ("message", "detail", "error", "code")
+                        if isinstance(body.get(k), str) and body[k]), "")
+        if param:
+            message = f"{param} {message}"
+    else:
+        message = body if isinstance(body, str) else str(error)
+    message = re.sub(r"[_-]+", " ", message.lower()).strip(" .!:")
+    # A dropped connection can mention streaming even though the option is supported.
+    rejected = r"invalid|unknown|unsupported|unexpected|wrong|bad|unrecognized|not (?:supported|allowed)|không (?:hợp lệ|hỗ trợ)"
+    if re.search(r"\bstream(?:ing)?\b", message):
+        if re.search(r"\b(?:closed|timeout|timed out|outage|disconnect\w*|interrupted|unexpected end|bad gateway)\b", message):
+            return False
+        return bool(re.search(rf"\b(?:{rejected}|does not support|disabled|not implemented)\b", message))
+    # Some gateways name no option at all. Probe once only for a bare parameter error.
+    option = r"(?:param(?:eter)?|argument|option|field|tham số)"
+    return bool(re.fullmatch(rf"(?:{rejected}) {option}|{option} (?:is )?(?:{rejected})|sai tham số", message))
 
 
 async def create(
@@ -223,7 +236,7 @@ async def create(
                             client.stream_disabled = True
                     return result, len(tasks)
                 error = error or task.exception()
-            if done and not pending and stream and _stream_refused(error):
+            if done and not pending and stream and len(tasks) < MAX_COPIES and _stream_refused(error):
                 # One retry within the original deadline. A long non-streamed answer
                 # is silent until complete, so do not send extra copies of it.
                 if loop.time() >= end:
