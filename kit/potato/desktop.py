@@ -529,6 +529,10 @@ class Desktop:
         visible = {n: t for n, t in page.targets.items() if offset <= t.y and t.y + t.h <= offset + height}
         inputs = [(t.x, t.y - offset, t.w, t.h) for t in visible.values() if t.kind in INPUTS]
         after = page.view(self.screen, height)[: len(before)]
+        if offset:  # What does not scroll stands higher in the picture than on the screen.
+            first, last = page.columns or (0, before.shape[1])
+            before[: page.fixed] = after[: page.fixed]
+            before[:, :first], before[:, last:] = after[:, :first], after[:, last:]
         step, text = screens.moved_text(before, after, inputs)
         if step and len(page.picture) > height or page.fits and self._scrolls():
             return False

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import cv2
 import numpy as np
-from fake_browser import FakeBrowser, FakePage, Item
+from fake_browser import VIEW, FakeBrowser, FakePage, Item
 from harbor.environments.base import ExecResult
 from potato.desktop import Desktop, Reply, _ranges, desktop_for
 
@@ -555,6 +555,30 @@ class BrowserTest(IsolatedAsyncioTestCase):
         self.assertEqual(self.browser.page, "mail3")
         self.assertEqual(sum(event == ("type", "an@a.vn") for event in self.browser.log), 3)
         self.assertEqual(sum(event == ("type", "M-101") for event in self.browser.log), 3)
+
+    async def test_a_menu_that_stays_in_place_is_not_a_new_page(self):
+        """The page beside it scrolls by a few rows only, so all of its texts stand at other rows of the picture."""
+        names = "Overview", "Customers", "Credit limits", "Orders", "Reports", "Settings"
+        self.browser.pages["start"] = FakePage(
+            [
+                *[Item("link", 30, 40 + 44 * i, name, "third") for i, name in enumerate(names)],
+                Item("text", 300, 30, "Credit limit of the customer KH-17"),
+                *[Item("text", 300, 80 + 40 * i, f"Line {i} of the file, amount {13 + 7 * i}") for i in range(9)],
+                Item("text", 300, 480, "New limit"), Item("field", 420, 476),
+                Item("text", 300, 530, "Reason"), Item("field", 420, 526),
+                Item("button", 420, 580, "Save", "saved"),
+            ],
+            height=VIEW + 13, side=240,
+        )
+        await self.desktop.run("look", {}, self.env, 60)
+        self.browser.offset = 13
+        reply = await self.act(
+            {"action": "fill", "label": "New limit", "value": "5000"},
+            {"action": "fill", "label": "Reason", "value": "Paid on time"},
+            {"action": "click", "label": "Save"},
+        )
+        self.assertNotIn("a new page", reply.note.split("3. click")[0])
+        self.assertEqual(self.browser.log, [("type", "5000"), ("type", "Paid on time"), ("open", "saved")])
 
     async def test_a_button_that_only_gets_a_longer_text_keeps_its_number(self):
         def form(text: str) -> FakePage:

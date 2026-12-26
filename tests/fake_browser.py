@@ -128,6 +128,7 @@ class FakePage:
     height: int = VIEW
     document: bool = False  # Opens in a tab of its own, like a PDF.
     header: int = 0  # Rows at the top that stay in place while the page scrolls.
+    side: int = 0  # Columns at the left that stay in place.
     guarded: bool = False  # Asks before it is left with input. Back fills the form in again.
 
 
@@ -220,7 +221,7 @@ class FakeBrowser:
             if 150 <= y < 188 and 763 <= x < 842:
                 self.reply(True)
             return
-        y += self.offset if y >= self.current.header else 0
+        y += self.offset if y >= self.current.header and x >= self.current.side else 0
         self.focus, self.pointed, self.touched, self.selected = None, False, None, None
         if action.get("button") == "right":
             self.log.append(("right click", self.at_place(x, y)))
@@ -428,6 +429,7 @@ class FakeBrowser:
                 cv2.putText(page, text, (x + 8, y + 18 + 24 * row), FONT, SCALE, color, 1, cv2.LINE_AA)
         image[PAGE_TOP:PAGE_BOTTOM] = page[self.offset : self.offset + VIEW]
         image[PAGE_TOP : PAGE_TOP + self.current.header] = page[: self.current.header]
+        image[PAGE_TOP:PAGE_BOTTOM, : self.current.side] = page[:VIEW, : self.current.side]
         if self.colored:
             image[PAGE_TOP:PAGE_BOTTOM] = with_colored_edges(image[PAGE_TOP:PAGE_BOTTOM])
         if self.pointed:
