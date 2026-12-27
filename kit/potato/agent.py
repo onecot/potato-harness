@@ -37,6 +37,7 @@ from .desktop import CALL_TIMEOUT, desktop_for
 from .documents import DocumentReader
 from .helpers import HELPERS_SETUP
 from .model_calls import (
+    LIMIT_LATE,
     LIMIT_PATIENCE,
     PATIENCE,
     STAND_IN_SECONDS,
@@ -675,7 +676,8 @@ async def ask_model(
 
     In round 2 nobody runs a task again after an error of the gateway. So an error that can pass is
     waited out for as long as the answer would still be of use. If it lasts, or if the gateway refuses
-    this model, the stand-in is asked.
+    this model, the stand-in is asked. It is also asked late in the run while this model is over its
+    limit for the minute.
     Also returns what to record about the call: seconds, waits, copies and recovery.
     """
     clock = asyncio.get_running_loop().time
@@ -683,7 +685,7 @@ async def ask_model(
     own_model = model
     if stand_in and stand_in.model == model:
         stand_in = None
-    if stand_in and started < stand_in.until:
+    if stand_in and started < max(stand_in.until, stand_in.busy_until):
         model = stand_in.model
     refused: set[str] = set()  # Models that the gateway will not serve, whatever the wait.
     waited = 0
@@ -745,9 +747,15 @@ async def ask_model(
                 if delay is None:
                     refused.add(model)
                 other = stand_in.model if model == own_model else own_model
-                lasting = delay is None or clock() - since >= patience
+                late = (
+                    model == own_model and isinstance(exc, RateLimitError) and clock() >= stand_in.busy_until
+                    and monotonic() + delay + STOP_MARGIN + LIMIT_LATE >= deadline
+                )
+                lasting = late or delay is None or clock() - since >= patience
                 if lasting and other not in refused and monotonic() + STOP_MARGIN < deadline:
-                    if model == own_model:
+                    if late:
+                        stand_in.busy_until = clock() + delay
+                    elif model == own_model:
                         stand_in.until = clock() + STAND_IN_SECONDS
                     model, since, failures = other, clock(), 0
                     continue

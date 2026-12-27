@@ -294,6 +294,27 @@ class StandInTest(IsolatedAsyncioTestCase):
         with patch("potato.agent.PATIENCE", 0):
             self.assertNotIn("stand_in", await self.ask(v_pro=[busy, busy]))
 
+    async def test_a_full_minute_late_in_the_run_is_not_waited_out(self):
+        busy = refused(RateLimitError, 429)
+        with patch("potato.agent.LIMIT_LATE", 1e9):
+            facts = await self.ask(v_pro=[busy])
+            self.assertEqual(facts["stand_in"], "x/v-flash")
+            self.assertNotIn("retry_wait_sec", facts)
+            self.assertEqual((await self.ask())["stand_in"], "x/v-flash")  # Until the minute is over.
+            self.assertEqual([name for name, *_ in self.sent], ["v_pro", "v_flash", "v_flash"])
+            self.assertEqual(self.stand_in.until, 0.0)  # It is no outage: V Pro keeps its long time limit.
+            self.stand_in.busy_until = 0.0
+            self.sent.clear()
+            self.assertNotIn("stand_in", await self.ask())
+            self.assertEqual(self.sent[0][1], 120)
+
+    async def test_both_models_over_their_limit_are_waited_for(self):
+        busy = refused(RateLimitError, 429)
+        with patch("potato.agent.LIMIT_LATE", 1e9):
+            await self.ask(v_pro=[busy] * 2, v_flash=[busy] * 2)
+        self.assertEqual([name for name, *_ in self.sent], ["v_pro", *["v_flash"] * 3])
+        self.assertEqual(asyncio.sleep.await_count, 2)
+
     async def test_both_models_down_are_asked_in_turn_with_waits_in_between(self):
         down = refused(InternalServerError, 503)
         self.stand_in.until = 0.1
