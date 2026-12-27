@@ -89,6 +89,23 @@ class CodesTest(TestCase):
         )
         self.assertIn("HANG_GIU (closest: HANG_GIU_HO)", codes.hint(form))
 
+    def test_a_form_field_without_its_first_part_is_named_once(self):
+        page = 'fields: m=thu, id=M-401, MOI[TIEU_DE], MOI[NOI_DUNG], DC[KHO-TS/DA-AD50]'
+
+        def submit(**fields):
+            return SimpleNamespace(function_name="web_submit", arguments={"url": "http://x/erp", "fields": fields})
+
+        known = KnownCodes(page)
+        wrong = submit(**{"m": "thu", "MOI[TIEU_DE]": "Re", "NOI_DUNG": "Kính gửi"})
+        self.assertIn("NOI_DUNG (seen: MOI[NOI_DUNG])", known.hint(wrong))
+        self.assertEqual(known.hint(wrong), "")  # It is held once, not for ever.
+        known = KnownCodes(page)
+        self.assertEqual(known.hint(submit(**{"m": "thu", "MOI[NOI_DUNG]": "Kính gửi"})), "")
+        self.assertEqual(known.hint(submit(**{"DC[KHO-TS/MOI-01]": "3"})), "")  # Another row of the table.
+        self.assertIn("MOI[NOI_DUNG]", known.hint(python('web_post(url, {"m": "thu", "NOI_DUNG": text})')))
+        # A page that also has the plain name accepts it.
+        self.assertEqual(KnownCodes(page, "POST /tim with NOI_DUNG").hint(wrong), "")
+
     def test_own_output_is_no_evidence(self):
         codes = KnownCodes(RULES)
         call = python('print("IN_DINH_MUC", site["x"])')

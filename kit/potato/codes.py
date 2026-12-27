@@ -15,6 +15,8 @@ from .outputs import output_paths
 
 _PATTERN = r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_])"
 CODE = re.compile(_PATTERN)
+_FIELD = re.compile(r"[A-Za-z_][\w.-]*(?:\[[\w./-]*\])*\[([A-Za-z_][\w.-]*)\]")  # A form field such as NEW[NOTE].
+_WORD = re.compile(r"(?<![\w\[.-])[A-Za-z_][\w.-]*(?![\w\]])")
 CLOSE = 0.6
 CLEAR_LEAD = 0.15  # The best match is this much better than the second one.
 PHRASE_WORDS = 12  # Longer texts are free text, not names or answers.
@@ -135,6 +137,16 @@ def _constants(code: str) -> list[str]:
     return [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
+def _keys(code: str) -> set[str]:
+    """Keys of the dicts that the code writes out."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return set()
+    keys = [key for n in ast.walk(tree) if isinstance(n, ast.Dict) for key in n.keys]
+    return {key.value for key in keys if isinstance(key, ast.Constant) and isinstance(key.value, str)}
+
+
 @lru_cache(maxsize=4096)
 def _bare_letter(letter: str) -> str:
     bare = unicodedata.normalize("NFD", letter)[0].lower()
@@ -199,11 +211,17 @@ class KnownCodes:
         self.typed: set[str] = set()
         self.hinted: set[str] = set()
         self.reported: set[str] = set()
+        self.fields: dict[str, set[str]] = {}  # Last part of a field name -> the full names that pages show.
+        self.words: set[str] = set()  # Names that stand alone somewhere.
         self.add(*texts)
 
     def add(self, *texts: str) -> None:
         for text in texts:
             self.known |= find_codes(text) - self.typed
+            for match in _FIELD.finditer(text or ""):
+                self.fields.setdefault(match[1], set()).add(match[0])
+            if "_" in (text or ""):
+                self.words |= {word for word in _WORD.findall(text) if "_" in word}
         self.spelling.add(*texts)
 
     def read(self, call, feedback: object) -> None:
@@ -230,6 +248,11 @@ class KnownCodes:
                 self.hinted.add(code)
                 found.append(f"{code} (closest: {' or '.join(names)})")
         notes = []
+        if other := self._short_fields(call):
+            notes.append(
+                f"The pages have no form field with this name: {', '.join(other)}. A server can accept the form "
+                "all the same and save an empty value. Use the full name."
+            )
         if found:
             notes.append(
                 f"This call uses codes that no document, page or input seen so far contains: {', '.join(found)}. "
@@ -242,6 +265,22 @@ class KnownCodes:
                 "Look at the source and type exactly what stands there."
             )
         return " ".join(notes)
+
+    def _short_fields(self, call) -> list[str]:
+        """Fields sent without the first part of their name, such as NOTE for NEW[NOTE]. Each one is named once."""
+        fields = call.arguments.get("fields")
+        if call.function_name == "web_submit" and isinstance(fields, dict):
+            names = set(fields)
+        elif call.function_name == "run_python" and "web_post(" in (code := call.arguments.get("code", "")):
+            names = _keys(code)
+        else:
+            return []
+        found = []
+        for name in sorted(names & self.fields.keys() - self.words - self.hinted):
+            if "_" in name and not self.fields[name] & names:
+                self.hinted.add(name)
+                found.append(f"{name} (seen: {' or '.join(sorted(self.fields[name])[:3])})")
+        return found
 
     async def output_issues(
         self, instruction: str, environment: BaseEnvironment, timeout_sec: int
