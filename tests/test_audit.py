@@ -410,9 +410,37 @@ class DesktopAuditTest(IsolatedAsyncioTestCase):
         self.assertTrue(d.is_mutating_call(call("act", steps=[
             {"action": "choose", "mark": 4, "option": 2}, {"action": "click", "mark": 11},
         ])))
-        # X11 never blocks mid-batch act calls (audits at finish instead)
+
+    def test_a_program_is_held_at_the_first_decision_about_a_row(self):
+        from potato.desktop import Desktop
+        from potato.screens import Page
+        from potato.targets import Target
+        import numpy as np
+
         x11 = Desktop("x11")
-        self.assertFalse(x11.is_mutating_call(call("act", steps=[{"action": "fill", "mark": 1, "value": "1.5"}, {"action": "click", "mark": 2}])))
+        x11.page = Page(np.full((600, 1200, 3), 255, np.uint8))
+        x11.page.targets = {
+            1: Target("row", 10, 100, 700, 22),
+            7: Target("button", 800, 400, 90, 28),
+            8: Target("select", 800, 440, 180, 24),
+            9: Target("button", 800, 480, 90, 28),
+            10: Target("field", 800, 300, 180, 24),
+        }
+
+        def act(*steps):
+            return x11.is_mutating_call(call("act", steps=list(steps)))
+
+        row, approve = {"action": "click", "mark": 1}, {"action": "click", "mark": 7}
+        reason, refuse = {"action": "choose", "mark": 8, "option": 2}, {"action": "click", "mark": 9}
+        self.assertTrue(act(row, approve))
+        self.assertTrue(act(row, reason, refuse))
+        self.assertTrue(act(reason, refuse))
+        # Changing the tab, reading a row and opening a list change nothing.
+        self.assertFalse(act(approve))
+        self.assertFalse(act(approve, row))
+        self.assertFalse(act(row, {"action": "choose", "mark": 8}))
+        # A form that is only filled in can be saved again. It is reviewed at the end.
+        self.assertFalse(act({"action": "fill", "mark": 10, "value": "1.5"}, approve))
 
     async def test_desktop_audit_requests_report_then_audits_save_report_with_full_table(self):
         from potato.desktop import Desktop

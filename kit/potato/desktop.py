@@ -387,7 +387,7 @@ class Desktop:
         name = call.function_name
         if name == "save_report":
             return True
-        if name != "act" or self.kind != "http":
+        if name != "act":
             return False
         raw = call.arguments.get("steps")
         if isinstance(raw, str):
@@ -415,6 +415,8 @@ class Desktop:
                 if isinstance(val, str) and val.strip().isascii() and val.strip().isdigit():
                     item[num_key] = int(val.strip())
             normalized.append(item)
+        if self.kind == "x11":
+            return self._decides_a_row(normalized)
         if any(s.get("action") == "drag" for s in normalized):
             return True
         prior_edits = len(self.entered)
@@ -495,6 +497,26 @@ class Desktop:
             and abs(t.y - control.y) > 12
             for t in (self.page.targets.values() if self.page else ())
         )
+
+    def _decides_a_row(self, steps: list[dict]) -> bool:
+        """Whether a program gets a decision about a record: a row or a reason is chosen, then a button pressed.
+
+        Such programs often lock a record at once. A button alone changes the tab or the page, and a form
+        that is only filled in can be saved again, so those are reviewed at the end.
+        """
+        ready = False
+        for step in steps:
+            target = self.page.targets.get(step.get("mark")) if self.page else None
+            if target is None and step.get("mark") in self.numbers:
+                target = self.numbers[step["mark"]][1]
+            kind = target.kind if target else ""
+            if step.get("action") == "choose":
+                ready = ready or "option" in step
+            elif step.get("action") == "click":
+                if ready and kind == "button":
+                    return True
+                ready = ready or kind == "row"
+        return False
 
     def tidy(self, name: str, args: dict) -> tuple[str, dict]:
         """The usual form of a call with a single step.
