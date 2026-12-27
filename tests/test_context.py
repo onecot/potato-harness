@@ -311,6 +311,23 @@ class ContextTest(TestCase):
         sent = [m["content"] for m in messages if isinstance(m.get("content"), list)]
         self.assertEqual(sent, [rules, *[[REMOVED]] * 4, [picture("4")], [picture("5")]])
 
+    def test_desktop_keeps_x11_stitched_panel_documents(self):
+        panel = [text("The whole document of this panel, hidden parts included"), picture("panel", 1600)]
+        self.history[1]["content"] = [text("Task"), text("Current window"), picture("win", 1200), *panel]
+        for n in range(6):
+            self.add_call({}, [picture(str(n))], "act")
+        messages = request_messages(self.history, 10, desktop=True)
+        self.assertEqual(messages[1]["content"][2], REMOVED)
+        self.assertEqual(messages[1]["content"][4], panel[1])
+
+    def test_seconds_left_and_zero_progress_warning_for_desktop(self):
+        self.add_call({}, [text("screen")], "look")
+        low = request_messages(self.history, 5, desktop=True, pressed="", seconds_left=150)
+        self.assertIn("about 150s remaining", low[0]["content"])
+        self.assertIn("no saved action is recorded yet", low[-1]["content"][-1]["text"])
+        progressed = request_messages(self.history, 5, desktop=True, pressed='1) row: click "Save"', seconds_left=150)
+        self.assertNotIn("no saved action is recorded yet", progressed[-1]["content"][-1]["text"])
+
     def test_desktop_keeps_all_pictures_of_the_latest_result(self):
         latest = [picture(str(n)) for n in range(5)]
         self.add_call({}, [picture("old")], "act")
@@ -385,3 +402,16 @@ class ContextTest(TestCase):
         self.assertIn("inspect screenshot", note)
         self.assertIn("/app/out.csv", note)
         self.assertEqual(self.history[-1]["content"], image)
+
+    def test_desktop_compacts_old_page_text_but_keeps_document_text(self):
+        doc_txt = "The text of this document, read by another model. Rules:\n" + ("Clause 1. " * 120)
+        page_txt = "The text of this page, read by another model. Rows:\n" + ("NCC-117 6960942360\n" * 60)
+        self.add_call({}, [text("Document that this step opened"), picture("d"), text(doc_txt)], "act")
+        self.add_call({}, [text("Current page"), picture("p"), text(page_txt)], "act")
+        for n in range(6):
+            self.add_call({}, [text("The screen now"), picture(f"s{n}")], "act")
+        messages = request_messages(self.history, 10, desktop=True)
+        old_doc_parts = [p["text"] for p in messages[3]["content"] if p["type"] == "text"]
+        old_page_parts = [p["text"] for p in messages[5]["content"] if p["type"] == "text"]
+        self.assertIn(doc_txt, old_doc_parts)
+        self.assertTrue(any("older page transcription shortened" in t for t in old_page_parts))

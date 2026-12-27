@@ -639,6 +639,14 @@ Mã, số tiền và ngày trên trang A4 vốn đã đúng 98,9% ở cỡ cũ v
 
 Bài hết giờ có lời giải thứ hai gọi V Pro 6 lần trong 261 giây, làm các lượt của vòng lặp chính phải chờ. Từ đó lời giải thứ hai có tối đa 200 giây, và khi đã có kết quả thì chỉ xem lại nếu một vòng dài như vòng trước còn vừa thời gian đó. Ước tính trên 79 lần chạy đã lưu, quy tắc này dừng sớm 5 lần, đều ở bài nhiều tệp. Chưa chạy lại bài này với model.
 
+**Ghép với nhánh `fix/gui-and-audit-v46`.** Nhánh `wip/ghep-v46-gui` gộp V4.6 với commit `e7629ec`: đọc cả trang web bằng model thứ hai, rà soát cả bài màn hình, nhiều thẻ trình duyệt, gọi lại không streaming khi cổng từ chối. Khi ghép có ba chỗ khác với cả hai nhánh:
+
+- Tài liệu trên màn hình vừa được cắt thành dải vừa được phóng to, tổng số pixel của mỗi ảnh không vượt mức của V4.6. Trang web giữ nguyên cỡ để không tốn thêm token.
+- Trang cùng địa chỉ và cùng cỡ nhưng có trên 15% hàng chữ mới thì được đọc lại.
+- Thanh tìm kiếm có nhiều ô, danh sách chọn hoặc ô ngày không bị coi là thay đổi dữ liệu.
+
+Bản ghép chỉ mới qua bộ test offline, chưa chạy với model.
+
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 
 | Dấu hiệu | Thay đổi nhỏ nhất cần thử | Căn cứ và cách quyết định |

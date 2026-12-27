@@ -648,6 +648,75 @@ class BrowserTest(IsolatedAsyncioTestCase):
         self.assertNotIn("same error again", first)
         self.assertIn("same error again", second)
 
+    async def test_multi_tab_switching_and_back_keeps_initial_tabs(self):
+        self.browser.pages["calendar"] = FakePage([
+            Item("text", 60, 20, "Calibration schedule"),
+            Item("button", 60, 120, "Book slot", "saved"),
+        ])
+        self.browser.tabs = ["start", "calendar"]
+        self.browser.active_tab = 0
+        look = await self.desktop.run("look", {}, self.env, 60)
+        self.assertEqual((self.desktop.tabs, self.desktop.base_tabs, self.desktop.active_tab), (2, 2, 1))
+        self.assertIn("Browser tabs: 2 open (tab 1 active", look.note)
+        self.assertTrue(any("Browser tabs" in label for label, _ in look.pictures))
+        # Going back on Tab 1 must use Alt+Left, never closing Tab 1 with Ctrl+W.
+        await self.act({"action": "click", "label": "PC-4401"}, {"action": "back"})
+        self.assertEqual(len(self.browser.tabs), 2)
+        self.assertEqual(self.browser.page, "start")
+        # NotFound on Tab 1 hints about other open tabs and attaches tab strip.
+        missing = await self.act({"action": "click", "label": "Book slot"})
+        self.assertIn("Browser has 2 open tabs", missing.note)
+        self.assertTrue(any("Browser tabs" in label for label, _ in missing.pictures))
+        # Switch to Tab 2 via action="tab" and back via Ctrl+1 / Ctrl+Tab.
+        tab2 = await self.act({"action": "tab", "tab": 2})
+        self.assertEqual((self.browser.page, self.desktop.active_tab), ("calendar", 2))
+        self.assertIn("tab 2 active", tab2.note)
+        tab1 = await self.act({"action": "key", "key": "Ctrl+1"})
+        self.assertEqual((self.browser.page, self.desktop.active_tab), ("start", 1))
+        self.assertIn("already seen", tab1.note)
+        await self.act({"action": "tab"})  # Omit tab -> next tab (Ctrl+Tab).
+        self.assertEqual((self.browser.page, self.desktop.active_tab), ("calendar", 2))
+        # Reject invalid tab indices cleanly.
+        self.assertIn("between 1 and 8", await self.act({"action": "tab", "tab": 9}))
+
+    async def test_delayed_pdf_viewer_in_new_tab_is_detected_and_closed(self):
+        self.browser.document_blank_shots = 2
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "label": "Rules for vouchers"})
+        self.assertTrue(reply.document)
+        self.assertIn("opened a document, now closed", reply.note)
+        self.assertEqual(self.browser.page, "start")
+        self.assertEqual(self.desktop.tabs, 1)
+
+    async def test_key_aliases_and_extended_scroll_amount_are_accepted(self):
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act(
+            {"action": "key", "key": "Next"},
+            {"action": "key", "key": "Prior"},
+            {"action": "key", "key": "return"},
+            {"action": "scroll", "direction": "down", "amount": 14},
+        )
+        self.assertNotIn("NOT DONE", reply.note)
+        self.assertIn("1. key PageDown", reply.note)
+        self.assertIn("2. key PageUp", reply.note)
+        self.assertIn("3. key Enter", reply.note)
+        self.assertEqual(self.browser.offset, self.browser.lowest)
+
+    async def test_single_digit_pagination_link_not_confused_with_record_ids(self):
+        rows = [Item("link", 40, 120 + 32 * i, f"NCC-15{i + 1}", "record") for i in range(6)]
+        self.browser.pages["page2"] = FakePage([
+            Item("text", 40, 20, "Suppliers"),
+            *rows,
+            Item("text", 40, 360, "Page"),
+            Item("link", 90, 360, "1", "start"),
+            Item("button", 120, 355, "2", "page2"),
+        ])
+        self.browser.page = "page2"
+        await self.desktop.run("look", {}, self.env, 60)
+        reply = await self.act({"action": "click", "label": "1"})
+        self.assertEqual(self.browser.log[-1], ("open", "start"))
+        self.assertIn('1. click "1": a new page', reply.note)
+
 
 class RecordsTest(IsolatedAsyncioTestCase):
     """Reading several records in one call, drop-down lists and a header that stays in place."""

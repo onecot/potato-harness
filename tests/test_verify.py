@@ -53,6 +53,24 @@ class ExpectedJsonKeysTest(unittest.TestCase):
         )
         self.assertEqual(expected_json_keys(instruction, "/app/output/answer.json"), [])
 
+    def test_ignores_dynamic_example_code_keys(self):
+        instruction = (
+            "Ghi `/app/output/answer.json` theo mẫu (ví dụ minh họa cho một máy khác):\n"
+            "```json\n"
+            '{"DO-90": "2026-12-18 13:30"}\n'
+            "```\n"
+        )
+        self.assertEqual(expected_json_keys(instruction, "/app/output/answer.json"), [])
+        self.assertEqual(
+            verify_browser_report(
+                instruction, json.dumps({"DO-81": "2026-12-15 13:30", "DO-18": "2026-12-16 08:00"})
+            ),
+            [],
+        )
+        # Format mismatches on dynamic keys/values are still caught by shape checks.
+        bad = verify_browser_report(instruction, json.dumps({"DO-81": "15/12/2026 13h30"}))
+        self.assertTrue(any("15/12/2026 13h30" in item for item in bad))
+
     def test_ignores_earlier_input_json_block_and_ambiguous_multi_json_outputs(self):
         with_input = (
             'Input mẫu:\n```json\n{"input_only": 1}\n```\n'

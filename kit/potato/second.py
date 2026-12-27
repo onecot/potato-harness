@@ -4,11 +4,13 @@ import asyncio
 import json
 import re
 import shlex
+import unicodedata
 from time import monotonic as _monotonic
 
 from .helpers import HELPERS_SETUP
 from .model_calls import THINK_TOKENS, create_patiently, thoughts
 from .prefetch import UNREAD, document_text
+from .shape import part_about
 
 SECOND_MODEL = "v-pro"
 SECOND_MAX_TOKENS = 12288
@@ -57,6 +59,26 @@ _DIFFERENT = (
     "{folder}/program.py, and its log {folder}/log.txt\n{items}"
 )
 
+# Words that ask for an order: sorted, in turn, from high to low, the newest first, the three largest.
+_ORDER = re.compile(
+    r"(?<!số )thứ tự|trình tự|lần lượt|s[ắa]p x[ếe]p|(?:sắp|xếp|liệt kê) (?:theo|từ|hạng|thứ)|(?:tăng|giảm) dần|"
+    r"bảng chữ cái|theo (?:thời gian|vần|alphabet)|(?:đầu|cuối) (?:danh sách|bảng)|(?:dòng|hàng) cuối|(?:trên|dưới) cùng|"
+    r"từ trên xuống|từ (?:lớn|nhỏ|cao|thấp|nhiều|ít|mới|cũ|sớm|muộn|a)\b[^.\n]{0,20} (?:đến|tới|xuống|lên|về) |"
+    r"nhất [^.,;\n]{0,12}(?:trước|đầu|trên)\b|\btop[ -]?\d|giữ (?:nguyên )?vị trí (?:các )?(?:dòng|hàng)|"
+    r"(?<![\w./-])(?:[2-9]|\d\d|hai|ba|bốn|mười) (?!ngày|tuần|tháng|năm)[^.,;:\n]{1,40} nhất\b|"
+    r"\bsort|\border(?:ed)? by\b|\bin [\w ]{0,30}order\b|\b(?:a|de)scending|\balphabetical|\bchronological|\branked\b|"
+    r"\b(?:keep|preserve|same) (?:the )?(?:original )?order\b|\b(?:highest to lowest|lowest to highest)\b|"
+    r"\b(?:(?:new|old|larg|high|low|small|earli|lat)est|most recent) first", re.I,
+)
+_ONE_EACH = re.compile(
+    r"mỗi [^.\n]{1,40}? (?:một|1) (?:dòng|hàng)\b|mỗi (?:dòng|hàng) (?:là |ghi )?(?:một|1) |"
+    r"(?:một|1) (?:dòng|hàng) (?:cho )?mỗi |\bone (?:row|line) (?:per|for each) ", re.I,
+)
+_SHEET = re.compile(
+    r"""\b(?:sheet|tab|trang tính)\b[ \t]*(?:(?:có tên|tên|named|called|là)[ \t]*){0,2}[:=]?[ \t]*"""
+    r"""(?:[`"'“‘]|\*{1,2})([^`"'“”‘’*\n]{1,31})(?:[`"'”’]|\*{1,2})""", re.I,
+)
+
 # Both scripts are executed inside the task container in isolated mode. This one runs the program as
 # a user who cannot change the files of the task, with the output folder replaced by its own.
 _RUN_SCRIPT = r"""
@@ -99,10 +121,11 @@ _COMPARE_SCRIPT = r"""
 import csv, io, json, math, os, re, subprocess, sys, tempfile, unicodedata
 from collections import Counter
 from datetime import date, datetime
+from itertools import product
 
 spec = json.loads(sys.argv[1])
 MISSING = "(missing)"
-found, compared = [], 0
+found, orders, blind, compared = [], [], [], 0
 
 def plain(value):
     # One form for values that mean the same.
@@ -128,24 +151,28 @@ def equal(a, b):
     a, b = plain(a), plain(b)
     if type(a) is float and type(b) is float:
         return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-6)
-    return a == b or prose(a) and prose(b)
+    return type(a) is type(b) and (a == b or prose(a) and prose(b))
 
 def note(where, a, b):
     found.append([where, a, b])
 
-def values(where, a, b):
+def values(where, a, b, placed=False):
     global compared
-    if isinstance(a, dict) and isinstance(b, dict):
+    if isinstance(a, (dict, list)) and not a and a == b:
+        # A field with no matches is still a value, even when the JSON spacing differs.
+        compared += 1
+    elif isinstance(a, dict) and isinstance(b, dict):
         for key in [*a, *(key for key in b if key not in a)]:
-            values(f"{where}.{key}" if where else str(key), a.get(key, MISSING), b.get(key, MISSING))
+            values(f"{where}.{key}" if where else str(key), a.get(key, MISSING), b.get(key, MISSING), placed)
     elif isinstance(a, list) and isinstance(b, list):
         if a and b and all(isinstance(item, dict) for item in a + b):
-            records(where, a, b)
-        elif any(isinstance(item, (dict, list)) for item in a + b) and len(a) == len(b):
+            records(where, a, b, placed)
+        elif (any(isinstance(item, (dict, list)) for item in a + b) and len(a) == len(b)
+              and Counter(map(form, a)) != Counter(map(form, b))):
             for number, pair in enumerate(zip(a, b)):
-                values(f"{where}[{number}]", *pair)
+                values(f"{where}[{number}]", *pair, True)
         else:
-            whole(where, a, b)
+            whole(where, a, b, placed)
     else:
         compared += 1
         if not equal(a, b):
@@ -154,18 +181,23 @@ def values(where, a, b):
 def form(item):
     return json.dumps(item, ensure_ascii=False, sort_keys=True, default=str) if isinstance(item, (dict, list, tuple)) else plain(item)
 
-def whole(where, a, b):
+def whole(where, a, b, placed=False):
     # Items that have no key: what is only in one of the two.
     global compared
     compared += max(len(a), len(b))
-    left, right = Counter(map(form, a)), Counter(map(form, b))
-    only_a, only_b = list((left - right).elements()), list((right - left).elements())
+    # Python counts True and 1 as one key. Keep JSON booleans distinct from amounts.
+    left, right = ([(type(x), x) for x in map(form, side)] for side in (a, b))
+    counts_a, counts_b = Counter(left), Counter(right)
+    only_a, only_b = ([x for _, x in diff.elements()] for diff in (counts_a - counts_b, counts_b - counts_a))
     if only_a or only_b:
         note(f"{where}: only in", only_a, only_b)
-    elif [form(item) for item in a] != [form(item) for item in b]:
-        note(f"{where}: same items, other order", a, b)
+    elif left != right:
+        # Names and records can be a mere set. Numbers, dates and repeated items have a meaning by their place.
+        loose = not placed and len(counts_a) == len(a) and all(
+            kind is str and re.search(r"[^\W\d_]", text) for kind, text in left)
+        (orders if loose else found).append([f"{where}: same items, other order", a, b])
 
-def records(where, a, b):
+def records(where, a, b, placed=False):
     for key in a[0]:
         left, right = ({str(plain(row.get(key))): row for row in rows} for rows in (a, b))
         common = left.keys() & right.keys()
@@ -174,20 +206,20 @@ def records(where, a, b):
         for name in [*left, *(name for name in right if name not in left)]:
             place = f"{where}[{key}={name}]"
             if name in common:
-                values(place, left[name], right[name])
+                values(place, left[name], right[name], True)
             else:
                 note(place, left.get(name, MISSING), right.get(name, MISSING))
         if [n for n in left if n in common] != [n for n in right if n in common]:
-            note(f"{where}: same records, other order", list(left), list(right))
+            (found if placed else orders).append([f"{where}: same records, other order", list(left), list(right)])
         return
-    whole(where, a, b)
+    whole(where, a, b, placed)
 
-def table(where, text_a, text_b):
-    a, b = (list(csv.reader(io.StringIO(text.lstrip("\ufeff")))) for text in (text_a, text_b))
-    if a and b and a[0] == b[0] and len(set(a[0])) == len(a[0]) and len(a) > 1 and len(b) > 1:
-        records(where, *([dict(zip(rows[0], row)) for row in rows[1:] if row] for rows in (a, b)))
+def table(where, a, b):
+    if (a and b and a[0] == b[0] and len(set(a[0])) == len(a[0]) and len(a) > 1 and len(b) > 1
+            and max(map(len, a + b)) == len(a[0])):
+        records(where, *([dict(zip(rows[0], row)) for row in rows[1:]] for rows in (a, b)))
     else:
-        whole(where, *([[plain(value) for value in row] for row in rows] for rows in (a, b)))
+        whole(where, *([[plain(value) for value in row] for row in rows] for rows in (a, b)), placed=True)
 
 def book(path, computed=False):
     import openpyxl
@@ -203,7 +235,10 @@ def book_values(workbook):
     sheets = {}
     for sheet in workbook.worksheets:
         rows = [[cell.value for cell in row] for row in sheet.iter_rows()]
-        while rows and all(plain(value) == "" for value in rows[-1]):
+        for row in rows:
+            while row and plain(row[-1]) == "":
+                row.pop()
+        while rows and not rows[-1]:
             rows.pop()
         sheets[sheet.title] = rows
     return sheets
@@ -215,17 +250,39 @@ def column(number):
         name = chr(65 + rest) + name
     return name
 
+def partners(a, b):
+    # Sheets with the same name, then those with the most equal cells, else by their place.
+    pairs = {title: title for title in a if title in b}
+    left, right = (
+        {title: Counter(plain(value) for row in rows for value in row if plain(value) != "")
+         for title, rows in side.items() if title not in pairs} for side in (a, b))
+    for one, two in sorted(product(left, right), key=lambda pair: -sum((left[pair[0]] & right[pair[1]]).values())):
+        if one not in pairs and two not in pairs.values():
+            pairs[one] = two
+    return pairs
+
 def sheets(where, a, b):
     global compared
-    for title in [*a, *(title for title in b if title not in a)]:
-        place = f"{where} {title}"
-        if title not in a or title not in b:
+    pairs = partners(a, b)
+    order = [pairs[title] for title in a if title in pairs]
+    if set(order) != set(pairs) and order != [title for title in b if title in order]:
+        # Without a common name the place tells which sheet it is.
+        note(f"{where}: sheets in another order", list(a), list(b))
+    for title in [*a, *(title for title in b if title not in order)]:
+        place, other = f"{where} {title}", pairs.get(title)
+        if other is None:
             note(f"{place}: sheet", *("there" if title in side else MISSING for side in (a, b)))
-        elif len(a[title]) != len(b[title]):
-            note(f"{place}: number of rows", len(a[title]), len(b[title]))
-            whole(place, *([[plain(value) for value in row] for row in side[title]] for side in (a, b)))
+            continue
+        names = spec["names"].get(path, [])
+        if other != title and names and (other in names or title not in names):
+            note(f"{where}: name of the sheet", title, other)
+        if path in spec["free"]:
+            table(place, a[title], b[other])
+        elif len(a[title]) != len(b[other]):
+            note(f"{place}: number of rows", len(a[title]), len(b[other]))
+            whole(place, *([[plain(value) for value in row] for row in rows] for rows in (a[title], b[other])))
         else:
-            for number, (row_a, row_b) in enumerate(zip(a[title], b[title]), 1):
+            for number, (row_a, row_b) in enumerate(zip(a[title], b[other]), 1):
                 for index in range(max(len(row_a), len(row_b))):
                     pair = [row[index] if index < len(row) else None for row in (row_a, row_b)]
                     if plain(pair[0]) != "" or plain(pair[1]) != "":
@@ -235,16 +292,17 @@ def sheets(where, a, b):
 
 def file(where, a, b):
     global compared
+    orders.clear()
+    start, before = len(found), compared
     with open(a, "rb") as one, open(b, "rb") as two:
         left, right = one.read(), two.read()
     kind = os.path.splitext(a)[1].lower()
     if left == right:
         compared += 1
     elif kind in (".xlsx", ".xlsm"):
-        start = len(found)
         sheets(where, book(a), book(b))
-        if any(str(value).startswith("=") for item in found[start:] for value in item[1:]):
-            del found[start:]
+        if '"=' in json.dumps(found[start:], default=str):
+            del found[start:], orders[:]
             sheets(where, book(a, True), book(b, True))
     else:
         try:
@@ -254,12 +312,16 @@ def file(where, a, b):
         if kind == ".json":
             values(where, json.loads(left), json.loads(right))
         elif kind == ".csv":
-            table(where, left, right)
+            table(where, *([row for row in csv.reader(io.StringIO(text.lstrip("\ufeff"))) if row] for text in (left, right)))
         else:
             compared += 1
             a, b = ([plain(line) for line in text.splitlines() if line.strip()] for text in (left, right))
             if a != b:
                 whole(f"{where} lines", a, b)
+    if len(found) == start and path not in spec["free"]:
+        found.extend(orders)
+    if len(found) == start and compared == before:
+        blind.append(where)
 
 def files(root):
     return {
@@ -279,6 +341,8 @@ for path in spec["paths"]:
                     note(f"{name}/{part}", *("there" if part in side else MISSING for side in (left, right)))
         elif os.path.isfile(other):
             file(name, mine, other)
+        else:
+            blind.append(name)
     except Exception as exc:
         note(name, "could not be compared", type(exc).__name__)
 
@@ -286,7 +350,7 @@ def short(value):
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
     return text if len(text) <= 300 else text[:300] + "..."
 
-print(json.dumps({"compared": compared, "count": len(found), "items": [
+print(json.dumps({"compared": compared, "blind": blind, "count": len(found), "items": [
     [where, short(a), short(b)] for where, a, b in found[:spec["shown"]]]}))
 """
 
@@ -295,6 +359,42 @@ def program_of(answer: str) -> str | None:
     """The program in an answer, or None if it has none."""
     blocks = re.findall(r"```(?:python|py)?[ \t]*\n(.*?)(?:```|\Z)", answer, re.S)
     return max(blocks, key=len).strip() or None if blocks else None
+
+
+def sheet_names(task: str, path: str, paths: list[str]) -> list[str]:
+    """Sheet titles explicitly associated with this output, including a title before its path."""
+    if not path.lower().endswith((".xlsx", ".xlsm")):
+        return []
+    titles = []
+    for match in _SHEET.finditer(task):
+        before = task[:match.start()]
+        after = task[match.end():].split("\n", 1)[0]
+        if re.search(r"\b(?:đọc|từ|from|read)\s*$", before, re.I):
+            continue
+        # A sheet followed by a workbook belongs to that file, even between two output paths.
+        book = re.match(r"\s*(?:trong|vào|của|từ|in|of|from)\s+(?:(?:file|tệp)\s+)?[`\"]?([^`\"]+?\.xls[mx])\b", after, re.I)
+        if book:
+            if book[1] == path:
+                titles.append(match[1])
+            continue
+        previous = max(paths, key=before.rfind)
+        if before.rfind(previous) >= 0:
+            if previous == path and before.rfind("/app/files/") < before.rfind(path):
+                titles.append(match[1])
+        elif len(paths) == 1 and "/app/files/" not in before.rsplit("\n", 1)[-1]:
+            titles.append(match[1])
+    return titles
+
+
+def any_order(task: str, inputs: str, path: str, paths: list[str]) -> bool:
+    """Whether the entries of an output may stand in any order. In doubt they may not."""
+    name, others = path.rpartition("/")[2], [other for other in paths if other != path]
+    lines = [line for line in task.splitlines() if path in line or not any(other in line for other in others)]
+    if not name or any(_ORDER.search(text) for text in (*lines, " ".join(inputs.split()))):
+        return False
+    if re.search(rf"(?:/|^ *){re.escape(name)}(?!\w)", f"{task}\n{inputs}".replace(path, ""), re.M):
+        return False  # A changed copy of an input.
+    return name.lower().endswith((".json", ".csv")) or bool(_ONE_EACH.search(part_about(task, path, paths)))
 
 
 async def _script(environment, script: str, spec: dict, *more: str, timeout: float) -> dict:
@@ -424,8 +524,12 @@ class SecondSolution:
         await self.close()
         if not self.folder:
             return None
+        request = unicodedata.normalize("NFC", self.messages[1]["content"])
+        task, _, inputs = request.partition("\n\n# INPUTS\n")
         spec = {
             "paths": self.paths, "output": OUTPUT, "second": f"{self.folder}/output", "shown": SHOWN,
+            "free": [path for path in self.paths if any_order(task, inputs, path, self.paths)],
+            "names": {path: sheet_names(task, path, self.paths) for path in self.paths},
         }
         try:
             result = await _script(
@@ -434,7 +538,7 @@ class SecondSolution:
             )
         except Exception:  # noqa: BLE001 - the comparison is optional
             return None
-        if not result["compared"] and not result["count"]:
+        if not result["count"] and (result["blind"] or not result["compared"]):
             return None
         extra["audit"] = {
             "status": "second_differs" if result["count"] else "second_agrees",

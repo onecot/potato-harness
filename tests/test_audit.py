@@ -106,6 +106,29 @@ class CaseTest(TestCase):
             parse_findings('{"problems": [{"item": "q4", "verdict": "Unsure", "mine": null}]}'),
             [{"item": "q4", "verdict": "Unsure", "mine": "None"}],
         )
+        for empty in (None, "", "   "):
+            with self.assertRaises(ValueError):
+                parse_findings(empty)
+        # Handles prose before JSON and stray regex backslash escapes inside JSON strings.
+        tricky = (
+            'Review result:\n{\n "problems": [\n  {\n'
+            '   "item": "YC-503",\n   "verdict": "wrong",\n'
+            '   "reason": "Regex `foo:\\s+([^\\n]+)` failed",\n'
+            '   "mine": "105 Tran Phu"\n  }\n ]\n}'
+        )
+        parsed = parse_findings(tricky)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["item"], "YC-503")
+        # Already-escaped backslashes (\\d+) alongside stray escapes (\s+, \user) must not break.
+        mixed = (
+            '{"problems": [{"item": "R-1", "verdict": "wrong", '
+            '"reason": "match \\\\d+ and \\s+ in \\user"}]}'
+        )
+        parsed_mixed = parse_findings(mixed)
+        self.assertEqual(len(parsed_mixed), 1)
+        self.assertIn(r"\d+", parsed_mixed[0]["reason"])
+        self.assertIn(r"\s+", parsed_mixed[0]["reason"])
+        self.assertIn(r"\user", parsed_mixed[0]["reason"])
 
 
 class AuditorTest(IsolatedAsyncioTestCase):
@@ -168,6 +191,7 @@ class AuditorTest(IsolatedAsyncioTestCase):
         self.assertNotIn("extra_body", second)
         self.assertEqual((len(second["messages"]), second["timeout"]), (3, 40))
         self.assertIn("Order 7 is missing.", second["messages"][-1]["content"])
+        self.assertEqual(auditor.take_records()[0]["error"], "ValueError")
 
     async def test_time_limits(self):
         for left, models in ((189, [FALLBACK_MODEL]), (190, [AUDIT_MODEL]), (99, [])):
@@ -334,3 +358,147 @@ class GateRunTest(IsolatedAsyncioTestCase):
         self.assertNotIn("typed_hint", trace.agent.extra)
         self.assertNotIn(PLANNED_ANSWER_PROMPT, trace.steps[0].message)
         self.assertEqual(self.create.await_count, 1)
+
+
+class DesktopAuditTest(IsolatedAsyncioTestCase):
+    def test_is_mutating_call_distinguishes_edits_from_navigation_and_search(self):
+        from potato.desktop import Desktop
+        from potato.screens import Page
+        from potato.targets import Target
+        import numpy as np
+
+        d = Desktop("http", report=True)
+        d.page = Page(np.full((600, 1200, 3), 255, np.uint8))
+        d.page.targets = {
+            1: Target("field", 60, 100, 180, 26),    # inline search field
+            2: Target("button", 250, 100, 80, 26),   # inline search button (same y!)
+            3: Target("button", 40, 150, 70, 26),    # Save button
+            4: Target("select", 900, 250, 60, 26),   # row status dropdown
+            5: Target("date", 200, 300, 160, 26),    # date field
+            6: Target("button", 200, 360, 90, 28),   # confirm button
+        }
+        # Navigation / inspection / search filter -> False
+        self.assertFalse(d.is_mutating_call(call("look")))
+        self.assertFalse(d.is_mutating_call(call("act", steps=[{"action": "click", "label": "Nhà cung cấp"}])))
+        self.assertFalse(d.is_mutating_call(call("act", steps=[{"action": "choose", "mark": 4}])))
+        self.assertFalse(d.is_mutating_call(call("act", steps=[{"action": "fill", "mark": 1, "value": "A"}, {"action": "click", "mark": 2}])))
+        self.assertFalse(d.is_mutating_call(call("act", steps=[{"action": "fill", "label": "Lọc", "value": "A"}, {"action": "click", "label": "Áp dụng"}])))
+        # Repeated batched lookups on the same inline search bar -> still False
+        self.assertFalse(d.is_mutating_call(call("act", steps=[
+            {"action": "fill", "mark": 1, "value": "A"}, {"action": "click", "mark": 2},
+            {"action": "fill", "mark": 1, "value": "B"}, {"action": "click", "mark": 2},
+        ])))
+        # Actual mutations / save_report / implied actions / stringified steps -> True
+        self.assertTrue(d.is_mutating_call(call("save_report", report={"a": 1})))
+        self.assertTrue(d.is_mutating_call(call("act", steps=[{"action": "choose", "mark": 4, "option": 2}, {"action": "click", "mark": 3}])))
+        self.assertTrue(d.is_mutating_call(call("act", steps='[{"mark": 4, "option": 2}, {"mark": 3}]')))
+        self.assertTrue(d.is_mutating_call(call("act", steps=[{"action": "fill", "mark": 5, "value": "2026-12-15"}, {"action": "click", "mark": 6}])))
+        # A search bar with a list and two dates, by its place or by the words of its button -> False
+        d.page.targets |= {
+            7: Target("select", 60, 40, 120, 26), 8: Target("date", 200, 40, 120, 26),
+            9: Target("date", 340, 40, 120, 26), 10: Target("button", 480, 40, 70, 26),
+        }
+        bar = [{"action": "choose", "mark": 7, "option": 2}, {"action": "fill", "mark": 8, "value": "2026-12-01"},
+               {"action": "fill", "mark": 9, "value": "2026-12-31"}]
+        self.assertFalse(d.is_mutating_call(call("act", steps=[*bar, {"action": "click", "mark": 10}])))
+        self.assertFalse(d.is_mutating_call(call("act", steps=[*bar, {"action": "click", "label": "Lọc"}])))
+        self.assertTrue(d.is_mutating_call(call("act", steps=[*bar, {"action": "click", "label": "Lưu"}])))
+        # A list and a button in every row of a table change that row -> True
+        d.page.targets |= {
+            11: Target("button", 980, 250, 60, 26), 12: Target("select", 900, 290, 60, 26),
+        }
+        self.assertTrue(d.is_mutating_call(call("act", steps=[
+            {"action": "choose", "mark": 4, "option": 2}, {"action": "click", "mark": 11},
+        ])))
+        # X11 never blocks mid-batch act calls (audits at finish instead)
+        x11 = Desktop("x11")
+        self.assertFalse(x11.is_mutating_call(call("act", steps=[{"action": "fill", "mark": 1, "value": "1.5"}, {"action": "click", "mark": 2}])))
+
+    async def test_desktop_audit_requests_report_then_audits_save_report_with_full_table(self):
+        from potato.desktop import Desktop
+        from potato.context import DOCUMENT_TEXT_MARKER, PAGE_TEXT_MARKER
+        from harbor.models.trajectories import ContentPart, Observation, ObservationResult, Step
+
+        d = Desktop("http", report=True)
+        auditor = Auditor(AsyncMock(), 600, worker=AUDIT_MODEL, clock=lambda: 0)
+        captured = {}
+
+        async def fake_review(case: str):
+            captured["case"] = case
+            return [{"item": "NCC-117", "verdict": "wrong", "reason": "6960942360 != 6960924360", "check": "MST", "mine": None}]
+
+        auditor.review = fake_review
+        gate = AuditGate("Rà soát NCC", AsyncMock(), auditor, ["/app/output/answer.json"], desktop=d)
+        long_table = PAGE_TEXT_MARKER + " Rows:\n" + "\n".join(
+            f"NCC-{100+i} | Cty {i} | {6960942360 if i == 17 else 1000000000 + i} | DD" for i in range(1, 51)
+        )
+        steps = [
+            Step(
+                step_id=3,
+                source="user",
+                message=[
+                    ContentPart(type="text", text=f"{DOCUMENT_TEXT_MARKER} PDF:\n6960924360"),
+                    ContentPart(type="text", text=f"{PAGE_TEXT_MARKER} Home inbox"),
+                ],
+                extra={"harness_context": True},
+            ),
+            Step(
+                step_id=4,
+                source="agent",
+                message="",
+                tool_calls=[call("act", steps=[{"action": "click", "label": "Nhà cung cấp"}])],
+                observation=Observation(results=[ObservationResult(source_call_id="c", content=[ContentPart(type="text", text=long_table)])]),
+            ),
+        ]
+        docs = {"Initial screen document 1": f"{DOCUMENT_TEXT_MARKER} PDF:\n6960924360"}
+        # 1. Mutating act before save_report -> plan_requested!
+        extra1 = {}
+        held1 = await gate.check(
+            call("act", steps=[{"action": "choose", "mark": 1, "option": 2}, {"action": "click", "label": "Lưu"}]),
+            steps=steps, documents=docs, turns_left=15, extra=extra1,
+        )
+        self.assertEqual(extra1["audit"]["status"], "plan_requested")
+        self.assertIn("call save_report", held1)
+        # 1b. Invalid save_report (NaN / >64KiB) does NOT consume gate.done.
+        self.assertIsNone(await gate.check(call("save_report", report={"x": float("nan")}), steps=steps, documents=docs, turns_left=14, extra={}))
+        self.assertFalse(gate.done)
+        # 2. save_report -> audited with full 50-row table & Turn-0 PDF; findings hold save_report!
+        extra2 = {}
+        held2 = await gate.check(
+            call("save_report", report={"da_doi": {"NCC-117": "Ngừng giao dịch"}}),
+            steps=steps, documents=docs, turns_left=14, extra=extra2,
+        )
+        self.assertEqual(extra2["audit"]["status"], "findings")
+        self.assertIn("Not saved yet.", held2)
+        self.assertIn("NCC-117", held2)
+        self.assertIn("6960924360", captured["case"])
+        self.assertIn("6960942360", captured["case"])
+        self.assertIn("# PLANNED ANSWER", captured["case"])
+        # 3. Second save_report proceeds without re-auditing.
+        self.assertIsNone(await gate.check(
+            call("save_report", report={"da_doi": {}}),
+            steps=steps, documents=docs, turns_left=13, extra={},
+        ))
+
+    async def test_x11_audit_at_finish_includes_completed_ui_actions(self):
+        from potato.desktop import Desktop
+
+        d = Desktop("x11")
+        d.log.append('row 7: fill 27 = "1.3", click 26')
+        auditor = Auditor(AsyncMock(), 600, worker=AUDIT_MODEL, clock=lambda: 0)
+        captured = {}
+
+        async def fake_review(case: str):
+            captured["case"] = case
+            return []
+
+        auditor.review = fake_review
+        gate = AuditGate("Quy đổi ngày công", AsyncMock(), auditor, [], desktop=d)
+        extra = {}
+        with patch("potato.audit.read_outputs", AsyncMock(return_value=None)):
+            res = await gate.check(call("finish"), steps=[], documents={"Initial screen document 1": "TR=1.75"}, turns_left=10, extra=extra)
+        self.assertIsNone(res)
+        self.assertEqual(extra["audit"]["status"], "ok")
+        self.assertIn("completed_ui_actions", captured["case"])
+        self.assertIn('fill 27 = "1.3"', captured["case"])
+        self.assertIn("TR=1.75", captured["case"])

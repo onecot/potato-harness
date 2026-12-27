@@ -97,6 +97,22 @@ class CodesTest(TestCase):
         self.assertNotIn("IN_DINH_MUC", codes.known)
         self.assertIn("IN_DINH_MUC", codes.hint(call))
 
+    def test_read_ingests_text_parts_from_desktop_list_feedback(self):
+        codes = KnownCodes()
+        call = SimpleNamespace(function_name="act", arguments={"steps": [{"action": "click", "label": "Next"}]})
+        codes.read(
+            call,
+            [
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {"type": "text", "text": "Trang thái CHO_THAM_DINH, chi nhánh Đà Nẵng"},
+            ],
+        )
+        self.assertIn("CHO_THAM_DINH", codes.known)
+        wrong = SimpleNamespace(function_name="save_report", arguments={"report": {"tt": "CHU_THAM_DINH", "cn": "Đà Nắng"}})
+        hint = codes.hint(wrong)
+        self.assertIn("CHU_THAM_DINH (closest: CHO_THAM_DINH)", hint)
+        self.assertIn('"Đà Nắng" (seen: "Đà Nẵng")', hint)
+
 
 class OutputCodesTest(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

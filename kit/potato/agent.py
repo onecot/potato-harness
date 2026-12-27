@@ -32,7 +32,7 @@ from .brief import (
 )
 from .codes import KnownCodes, correct_codes
 from .container import Container
-from .context import bare_messages, drop_pictures, plain_messages, request_messages
+from .context import DOCUMENT_TEXT_MARKER, bare_messages, drop_pictures, plain_messages, request_messages
 from .desktop import CALL_TIMEOUT, desktop_for
 from .documents import DocumentReader
 from .helpers import HELPERS_SETUP
@@ -270,10 +270,12 @@ Order of work
    name or title is not a signature, and an empty box of another role does not matter. Stamp: look for
    its color, shape and text where the rules require it.
 4. Carry out the decision with the code from the rules. Leave a field empty if neither the task nor the
-   rules say what goes into it, such as a note. Before the final confirmation compare record ID,
-   action, code and text with your notes. Then check the new state of that record on the screen.
-   Never repeat a change before you have checked that the first try was not saved.
-5. Finish when every record in scope is done, checked and reported. Never guess missing data."""
+   rules say what goes into it, such as a note. Do not wait until the last minutes with nothing saved:
+   when time runs short, save the records whose rules and facts are confirmed. Before the final
+   confirmation compare record ID, action, code and text with your notes. Then check the new state of
+   that record on the screen. Never repeat a change before you have checked that the first try was not saved.
+5. Finish when every record in scope is done, verified on screen, and reported. Report only results
+   actually saved on screen. Never guess missing data."""
 
 BROWSER_PROMPT = """
 
@@ -290,11 +292,15 @@ much as is certain in one call.
 - The numbers of a search form stay the same after a search, so one act call can look up several values:
   fill, click, fill, click. Every result page is returned.
 - act returns the whole new page, also the part below the visible screen. Do not scroll or call look after it.
-- calculate is a Python calculator. Use it for every total, price, balance and number of days, with all
-  records in one call: write each rule of calculation as code and print the values in between.
+- calculate is a Python calculator. Use it for every total, price, balance, number of days, and exact
+  matching/filtering of lists of long IDs, codes or numbers across documents and pages instead of
+  comparing by eye: write each rule as code and print the deciding values in between.
 - Click a link, button, tab or menu item by its exact visible text (label), a field by its pink number
   (mark) or by the text beside it. Pink numbers belong to the page they were shown on. They are valid
   whenever that page is open again.
+- Browser tabs: if Chromium has several open tabs, the harness shows the tab bar and tab count. Switch
+  between browser tabs with action tab (tab = 1..N from left to right) or key Ctrl+1..Ctrl+8 / Ctrl+Tab.
+  Do not search for another browser tab's title inside the current page.
 - A PDF or picture that a step opens is returned whole and is closed again. Continue on the page before it.
 - The link of a record is also found when another record is open: the browser then goes back to the list
   first. So one call can read several records with their attachments: click the record, click its
@@ -305,8 +311,10 @@ much as is certain in one call.
 - After a change return to the list with a link or menu item. Do not use back to a form that was sent."""
 
 REPORT_PROMPT = """
-- As soon as all decisions are clear, call save_report with the whole result, before you change anything
-  in the application. Save it again only if a result changes."""
+- As soon as all decisions are clear, call save_report with the complete planned result BEFORE making
+  changes in the application. The harness reviews this planned report once before your first change.
+  After carrying out the changes, update save_report if any outcome changed so the final report
+  matches only results verified as saved on screen."""
 
 WINDOW_PROMPT = """
 
@@ -317,7 +325,8 @@ much as is certain in one call.
 - When all decisions are clear, one act call can do several records: click the row, choose the code, press
   the button, click the next row.
 - Do not use xdotool or your own screenshots: the tools do this, and they return a document whole,
-  with the parts that are hidden in the window.
+  with the parts that are hidden in the window. Check the stitched panel picture ("The whole document
+  of this panel, hidden parts included") before trying to scroll or crop a panel yourself.
 - A document can have several pages: go through all of them with its page buttons, up to the last page of
   the page indicator, even when the wanted value was already found.
 - fill replaces the old content. Compare every value in the picture before you press the save button,
@@ -929,7 +938,7 @@ class Potato(BaseAgent):
                     **({"site_data": True} if site_data else {}),
                     **({"typed_hint": True} if self.options.typed_hint else {}),
                     **({"code_check": True} if self.options.code_check else {}),
-                    **({"audit": True} if self.options.audit and desktop is None else {}),
+                    **({"audit": True} if self.options.audit else {}),
                     **({"keep_work": True} if self.options.keep_work else {}),
                     **(
                         {"second_solution": True}
@@ -1034,9 +1043,14 @@ class Potato(BaseAgent):
                 if reader is not None and web_python:
                     reader.download = lambda urls, env: fetch_documents(urls, origins, env)
                 gate = None
-                if self.options.audit and desktop is None:
+                if self.options.audit:
                     auditor = Auditor(client, deadline, worker=model, clock=monotonic)
-                    gate = AuditGate(instruction, environment, auditor, output_paths(instruction))
+                    audit_paths = (
+                        ["/app/output/answer.json"]
+                        if desktop is not None and desktop.report_status is not None
+                        else output_paths(instruction)
+                    )
+                    gate = AuditGate(instruction, environment, auditor, audit_paths, desktop=desktop)
                 if prefetch:
                     try:
                         started = monotonic()
@@ -1062,7 +1076,7 @@ class Potato(BaseAgent):
                             remember_rules(rules, {"paths": []}, json.dumps(found))
                         ahead = reader.ahead if reader else None
                         if (
-                            self.options.second_solution and gate and gate.paths and not origins
+                            self.options.second_solution and desktop is None and gate and gate.paths and not origins
                             and len(text) <= INPUT_CHARS and (ahead or not UNREAD.search(text))
                         ):
                             second = gate.second = SecondSolution(
@@ -1109,6 +1123,27 @@ class Potato(BaseAgent):
                         if not shield.note(exc):
                             raise
                         messages[1]["content"] += f"\n\n{INPUTS_BROKEN}"
+                def remember_screen_documents(parts: list[dict], source_label: str) -> None:
+                    if not (self.options.rule_check or gate):
+                        return
+                    limit = AUDIT_RULE_CHARS if gate else MAX_RULE_CHARS
+                    total = sum(len(text) for text in rules.values())
+                    doc_index = 0
+                    for part in parts:
+                        if part.get("type") != "text":
+                            continue
+                        text = part.get("text", "")
+                        if not text.startswith(DOCUMENT_TEXT_MARKER):
+                            continue
+                        doc_index += 1
+                        key = f"{source_label} document {doc_index}"
+                        if key in rules or total >= limit:
+                            continue
+                        chunk = text[: max(0, limit - total)]
+                        if chunk:
+                            rules[key] = chunk
+                            total += len(chunk)
+
                 if desktop:
                     started = monotonic()
                     call = ToolCall(tool_call_id="first-look", function_name="look", arguments={})
@@ -1123,19 +1158,28 @@ class Potato(BaseAgent):
                             extra={"harness_context": True, **({"tool_error": broken[0]} if any(broken) else {})},
                         )
                     )
+                    for record in reader.take_records() if reader else ():
+                        record_vision_step(trajectory, record, context)
                     self._save(trajectory)
                     parts = [{"type": "text", "text": screen}] if isinstance(screen, str) else screen
+                    remember_screen_documents(parts, "Initial screen")
+                    if codes:
+                        for part in parts:
+                            if part.get("type") == "text":
+                                shield.run(None, codes.add, part.get("text", ""))
                     messages[1]["content"] = [
                         {"type": "text", "text": f"{messages[1]['content']}\n\n{FIRST_LOOK}"}, *parts
                     ]
                 for turn in range(max_turns):
                     turns_left = max_turns - turn
+                    seconds_left = None
                     if extended:
                         elapsed = TIME_BUDGET - (deadline - monotonic())
                         if elapsed > TIME_BUDGET - STOP_MARGIN:
                             trajectory.extra = {"stop_reason": "time_limit"}
                             return
                         turns_left = turns_within_time(turns_left, turn, elapsed, overhead)
+                        seconds_left = max(0, int(TIME_BUDGET - STOP_MARGIN - elapsed))
                     call = feedback = None  # The call of this turn and its result, once they are there.
                     try:
                         news = ""
@@ -1161,6 +1205,7 @@ class Potato(BaseAgent):
                             structural_issues=checkpoint_issues if pending_checkpoint else None,
                             post_write_check=pending_post_write_check,
                             news=news,
+                            seconds_left=seconds_left,
                         )
                         ask = partial(
                             ask_model,
@@ -1259,7 +1304,9 @@ class Potato(BaseAgent):
                             and call.function_name in ("run_python", "run_shell", "copy_files")
                         )
                         held = None
-                        changing = shield.run(False, is_state_change, call, web_post=web_post)
+                        changing = shield.run(
+                            False, is_state_change, call, web_post=web_post, desktop=desktop
+                        )
                         if page_guard and changing:
                             page_guard.changed()
                         if codes:
@@ -1279,7 +1326,7 @@ class Potato(BaseAgent):
                             step.extra["code_check"] = hint
                         elif gate and changing:
                             held = await shield.wait(None, gate.check(
-                                call, steps=trajectory.steps, documents=inputs or rules,
+                                call, steps=trajectory.steps, documents={**inputs, **rules},
                                 turns_left=turns_left, extra=step.extra,
                             ))
                             overhead += step.extra.get("audit", {}).get("seconds", 0)
@@ -1323,7 +1370,7 @@ class Potato(BaseAgent):
                                 )
                             elif gate and (
                                 held := await shield.wait(None, gate.check(
-                                    call, steps=trajectory.steps, documents=inputs or rules,
+                                    call, steps=trajectory.steps, documents={**inputs, **rules},
                                     turns_left=turns_left, extra=step.extra,
                                 ))
                             ):
@@ -1389,6 +1436,8 @@ class Potato(BaseAgent):
                             if (self.options.rule_check or gate) and call.function_name in ("read_pdf", "read_documents"):
                                 limit = AUDIT_RULE_CHARS if gate else MAX_RULE_CHARS
                                 shield.run(None, remember_rules, rules, call.arguments, feedback, limit)
+                            if desktop and isinstance(feedback, list):
+                                remember_screen_documents(feedback, f"Step {step.step_id}")
                             if call.function_name == "web_submit" and origins:
                                 answer = shield.run({}, json.loads, feedback)
                                 shield.run(None, track_confirmations, unconfirmed, call.arguments, answer)

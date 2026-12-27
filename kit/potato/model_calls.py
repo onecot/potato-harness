@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 from collections.abc import Callable
 from statistics import median
 from time import time
@@ -72,6 +73,7 @@ class Gateway:
         self.places = asyncio.Semaphore(MAX_OPEN)
         self.waits: dict[str, list[float]] = {}  # Seconds until the answers of a model began.
         self.streams = True  # False if streamed answers come in one piece at their end.
+        self.stream_disabled = False  # True once a refused stream was answered without streaming.
 
     def heard(self, name: str, answer) -> None:
         """Learn from a complete streamed answer."""
@@ -168,6 +170,41 @@ async def create_patiently(client, *, timeout: float, spare: float = 0, **reques
             await asyncio.sleep(delay)
 
 
+def _stream_refused(error: Exception) -> bool:
+    """The gateway may report a bad option as either 400 or 500 (API guide §3.7)."""
+    if not isinstance(error, APIStatusError) or error.status_code not in (400, 500):
+        return False
+    # Read only the error fields. Some responses also echo the entire request.
+    body = error.body
+    if isinstance(body, dict):
+        if isinstance(body.get("error"), dict):
+            body = body["error"]
+        param = body.get("param")
+        if param and param not in ("stream", "stream_options", "stream_options.include_usage"):
+            return False
+        messages = [body[k] for k in ("message", "detail", "error") if isinstance(body.get(k), str) and body[k]]
+        if isinstance(body.get("code"), str) and (param or not messages or "stream" in body["code"].lower()):
+            messages.append(body["code"])
+    else:
+        messages = [body if isinstance(body, str) else str(error)]
+        param = None
+    # A transport error can mention a stream. Look for an option rejection, not just either word.
+    option = r"(?:param(?:eter)?|argument|option|field|tham số)"
+    bad = r"(?:invalid|unknown|unsupported|unexpected|wrong|bad|unrecognized)"
+    unsupported = r"(?:unsupported|not supported|not allowed|disabled|not implemented|không hỗ trợ)"
+    for raw in messages:
+        message = re.sub(r"[_-]+", " ", raw.lower()).strip(" .!:")
+        if re.search(r"\bstream(?:ing)?\b", message) or param:
+            if re.search(rf"\b(?:{unsupported}|does not support|{bad} {option}|{option} không hợp lệ)\b", message):
+                return True
+        # A bare error code alone is not evidence if the message identifies a different field.
+        if re.fullmatch(
+            rf"{bad} {option}|{option} (?:is )?(?:invalid|{unsupported}|không hợp lệ)|sai tham số", message
+        ):
+            return True
+    return False
+
+
 async def create(
     client, *, model: str, timeout: float, limit: float = 0, stream: bool = False,
     think_tokens: int | None = None, **request
@@ -193,6 +230,9 @@ async def create(
             raise _no_answer() from None
     started = loop.time()
     end = min(latest, started + timeout)
+    fallback = stream and gateway.stream_disabled
+    if fallback:
+        stream = request["stream"] = False
     tasks: list[asyncio.Task] = []
     copied: list[dict] = []  # When and why each further copy was sent.
     heard, begun = started, False  # When a copy was sent or a piece of an answer arrived, and which of both.
@@ -219,11 +259,12 @@ async def create(
     try:
         while pending:
             now, after = loop.time(), later if begun else first
-            again = len(tasks) < MAX_COPIES and end - now > after
+            again = not fallback and len(tasks) < MAX_COPIES and end - now > after
             full = places is not None and places.locked()  # Then look again a little later.
+            wait = max(1 if full else 0.01, heard + after - now) if again else max(1, end - now + 2)
             done, pending = await asyncio.wait(
                 pending,
-                timeout=max(1 if full else 0.01, heard + after - now) if again else max(1, end - now + 2),
+                timeout=max(0, end - now) if fallback else wait,
                 return_when=asyncio.FIRST_COMPLETED,
             )
             for task in done:
@@ -234,8 +275,25 @@ async def create(
                     if hasattr(answer, "choices"):
                         answer.request_sec = round(loop.time() - started, 1)
                         answer.copied = copied
+                    elif fallback:
+                        raise _no_answer()
+                    if fallback and answer.choices:
+                        gateway.stream_disabled = True
                     return answer, len(tasks)
                 error = error or task.exception()
+            if done and not pending and stream and len(tasks) < MAX_COPIES and _stream_refused(error):
+                # One retry within the original deadline. A long non-streamed answer
+                # is silent until complete, so do not send extra copies of it.
+                if loop.time() >= end:
+                    raise _no_answer()
+                if places:
+                    try:
+                        await asyncio.wait_for(places.acquire(), end - loop.time())
+                    except TimeoutError:
+                        raise _no_answer() from None
+                stream = request["stream"] = False
+                fallback, error = True, None
+                pending.add(send())
             if done:
                 continue  # A failed copy. Another one may still answer.
             if not again:

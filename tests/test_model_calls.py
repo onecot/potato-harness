@@ -221,6 +221,97 @@ class Pieces:
             yield entry
 
 
+class StreamFallbackTest(FakeGateway, IsolatedAsyncioTestCase):
+    def refused(self, status, message):
+        response = httpx.Response(status, request=httpx.Request("POST", "https://example.invalid"))
+        kind = BadRequestError if status == 400 else InternalServerError
+        return kind(message, response=response, body={"message": message})
+
+    def ask(self, gateway, **overrides):
+        params = dict(model="x/v-pro", timeout=4, stream=True, max_tokens=12288, think_tokens=5000,
+                      messages=[{"role": "user", "content": "hello"}])
+        return model_calls.create(gateway, **{**params, **overrides})
+
+    async def test_only_a_successful_retry_changes_the_mode_for_this_run(self):
+        ok = SimpleNamespace(choices=[object()])
+        for status, message in [(400, "stream is not supported"), (500, "unsupported stream_options"),
+                                (400, "invalid parameter"), (500, "tham số không hợp lệ")]:
+            with self.subTest(status=status, message=message):
+                self.sent.clear()
+                client = self.client((0, self.refused(status, message)), (0, ok), (0, ok),
+                                     (0, Pieces([(0, piece(finish="stop"))])))
+                gateway = model_calls.Gateway(client, "x/v-pro")
+                self.assertEqual(await self.ask(gateway), (ok, 2))
+                self.assertEqual(await self.ask(gateway), (ok, 1))
+                await self.ask(model_calls.Gateway(client, "x/v-pro"))
+                self.assertEqual([r["stream"] for r in self.sent], [True, False, False, True])
+                initial = {k: v for k, v in self.sent[0].items() if k != "stream_options"}
+                self.assertEqual(self.sent[1], {**initial, "stream": False})
+                self.assertEqual(self.sent[1], self.sent[2])
+
+    async def test_unrelated_errors_still_reach_the_caller(self):
+        for status, message in [(400, "context too long"), (400, "invalid parameter: image"),
+                                (400, "invalid parameter: reasoning_effort"),
+                                (500, "upstream stream closed unexpectedly"), (500, "error while streaming"),
+                                (500, "unexpected end of stream"), (500, "bad gateway while streaming"),
+                                (500, "unexpected EOF while streaming"), (500, "invalid response from stream"),
+                                (500, "bad response while streaming"),
+                                (500, "upstream connection failed"), (503, "stream unavailable")]:
+            with self.subTest(status=status, message=message):
+                self.sent.clear()
+                error = self.refused(status, message)
+                with self.assertRaises(type(error)) as caught:
+                    await self.ask(self.client((0, error)))
+                self.assertIs(caught.exception, error)
+                self.assertEqual(len(self.sent), 1)
+
+    def test_refusal_reads_the_error_fields_without_the_echoed_request(self):
+        error = self.refused(400, "Error code: 400")
+        for body in ({"detail": "stream is not supported for messages"},
+                     {"message": "Error code: 400", "code": "unsupported_parameter", "param": "stream"},
+                     {"message": "Error code: 500", "detail": "streaming is disabled"},
+                     {"message": "invalid parameter", "code": "400"},
+                     {"message": "stream_options include_usage tokens not supported"},
+                     {"error": {"message": "Unsupported parameter", "param": "stream"}}):
+            error.body = body
+            self.assertTrue(model_calls._stream_refused(error))
+        error.body = {"param": "temperature", "message": "invalid parameter", "request": {"stream": True}}
+        self.assertFalse(model_calls._stream_refused(error))
+        error.body = {"message": "invalid parameter: temperature", "code": "invalid_parameter"}
+        self.assertFalse(model_calls._stream_refused(error))
+
+    async def test_retry_cannot_exceed_the_total_copy_limit(self):
+        error = self.refused(500, "stream unsupported")
+        gateway = model_calls.Gateway(self.client(*[(0.14, error)] * model_calls.MAX_COPIES), "x/v-pro")
+        with patch.dict(model_calls.SILENCE, {"v-pro": 0.01}):
+            with self.assertRaises(InternalServerError):
+                await self.ask(gateway)
+        self.assertEqual(len(self.sent), model_calls.MAX_COPIES)
+        self.assertEqual(gateway.places._value, model_calls.MAX_OPEN)
+
+    async def test_failed_probe_does_not_disable_streaming_or_leak_a_place(self):
+        original = self.refused(500, "invalid parameter")
+        fail = self.refused(400, "bad picture")
+        client = self.client((0, original), (0, fail), (0, Pieces([(0, piece(finish="stop"))])))
+        gateway = model_calls.Gateway(client, "x/v-pro")
+        with self.assertRaises(BadRequestError) as caught:
+            await self.ask(gateway)
+        self.assertIs(caught.exception, fail)
+        await self.ask(gateway)
+        self.assertEqual([r["stream"] for r in self.sent], [True, False, True])
+        self.assertEqual(gateway.places._value, model_calls.MAX_OPEN)
+
+    async def test_silent_retry_has_no_extra_copies_or_time(self):
+        client = self.client((0, self.refused(400, "stream unsupported")), (1, "late"))
+        gateway = model_calls.Gateway(client, "x/v-pro")
+        with patch.dict(model_calls.HEDGE_AFTER, {"v-pro": 0.01}):
+            with self.assertRaises(APITimeoutError):
+                await self.ask(gateway, timeout=0.1)
+        self.assertEqual(self.cancelled, [1])
+        self.assertFalse(gateway.stream_disabled)
+        self.assertEqual(gateway.places._value, model_calls.MAX_OPEN)
+
+
 class StreamTest(IsolatedAsyncioTestCase):
     def setUp(self):
         self.sent = []

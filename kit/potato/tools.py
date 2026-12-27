@@ -21,9 +21,15 @@ from harbor.models.trajectories import (
 )
 from openai.types.chat import ChatCompletion
 
-from .context import DOCUMENT_LABEL
+from .context import (
+    DOCUMENT_LABEL,
+    DOCUMENT_LABELS,
+    DOCUMENT_TEXT_MARKER,
+    LIST_TEXT_MARKER,
+    PAGE_TEXT_MARKER,
+)
 from .desktop import Desktop, Reply
-from .documents import MAX_PATHS, READ_DOCUMENTS, DocumentReader, picture_url
+from .documents import FULL_PIXELS, MAX_PATHS, READ_DOCUMENTS, DocumentReader, picture_url, slice_tall_png
 from .pictures import MAX_FILE_BYTES, MAX_IMAGE_BYTES, as_jpeg, clear, decoded, sendable
 from .python_session import PythonSession
 from .web import (
@@ -1074,36 +1080,101 @@ def image_feedback(
 
 
 DOCUMENT_TEXT = (
-    "The text of this document, read by another model from a larger picture. Take the exact words, names and "
-    "numbers from it. If you read an accent in another way, the reading that makes a usual word or a known "
-    "name is right. Judge signatures, stamps and marks only by the picture:\n"
+    f"{DOCUMENT_TEXT_MARKER} It saw a larger picture. Take the exact words, names and numbers from it. "
+    "If you read an accent in another way, the reading that makes a usual word or a known name is right. "
+    "Judge signatures, stamps and marks only by the picture:\n"
 )
+PAGE_TEXT = (
+    f"{PAGE_TEXT_MARKER} Compare IDs, codes, dates and amounts with the picture; "
+    "when matching or checking lists of long codes or numbers, verify them in calculate instead "
+    "of comparing by eye:\n"
+)
+
+
+def _picture_urls(parts: list[tuple[int, bytes]], pixels: int = 0) -> list[str]:
+    """The pictures in bands. Small ones grow, but all bands of a picture to at most this many pixels."""
+    urls = []
+    for _, image in parts:
+        bands = slice_tall_png(image)
+        for band in bands:
+            urls.append(
+                picture_url(band, pixels // len(bands)) or "" if pixels
+                else "data:image/png;base64," + base64.b64encode(band).decode()
+            )
+    return urls
+
+
+def _is_full_page_label(label: str) -> bool:
+    tail = label.rsplit(": ", 1)[-1]
+    return tail == "Current page" or tail.startswith("Current page, part ")
 
 
 async def document_texts(pictures: list[tuple[str, bytes]], reader: DocumentReader) -> dict[int, str]:
     """The text of every document that a desktop step opened, by the number of its last picture."""
     documents: dict[str, list[tuple[int, bytes]]] = {}
     for number, (label, image) in enumerate(pictures, 1):
-        if DOCUMENT_LABEL in label:
+        if any(tag in label for tag in DOCUMENT_LABELS):
             documents.setdefault(label.split(", part ")[0], []).append((number, image))
-    urls = [[picture_url(image) or "" for _, image in parts] for parts in documents.values()]
+    urls = [_picture_urls(parts, FULL_PIXELS) for parts in documents.values()]
     texts = await asyncio.gather(*map(reader.read_pictures, urls))
     return {parts[-1][0]: DOCUMENT_TEXT + text for parts, text in zip(documents.values(), texts) if text}
 
 
+async def browser_texts(
+    pictures: list[tuple[str, bytes]], reader: DocumentReader, *, skip_last_page: bool = False
+) -> dict[int, str]:
+    """Independent text transcriptions for both opened documents and newly read full browser pages."""
+    groups: list[tuple[str, list[tuple[int, bytes]]]] = []
+    by_key: dict[tuple[str, str], list[tuple[int, bytes]]] = {}
+    for number, (label, image) in enumerate(pictures, 1):
+        if any(tag in label for tag in DOCUMENT_LABELS):
+            kind = "doc"
+        elif _is_full_page_label(label):
+            kind = "page"
+        else:
+            continue
+        key = (kind, label.split(", part ")[0])
+        if key not in by_key:
+            by_key[key] = []
+            groups.append((kind, by_key[key]))
+        by_key[key].append((number, image))
+    if skip_last_page:
+        for idx in range(len(groups) - 1, -1, -1):
+            if groups[idx][0] == "page":
+                groups.pop(idx)
+                break
+    if not groups:
+        return {}
+    # The print of a page is sharp, and its size is known. Only files can have small print.
+    urls = [_picture_urls(parts, FULL_PIXELS if kind == "doc" else 0) for kind, parts in groups]
+    texts = await asyncio.gather(*map(reader.read_pictures, urls))
+    out: dict[int, str] = {}
+    for (kind, parts), text in zip(groups, texts):
+        if text:
+            prefix = DOCUMENT_TEXT if kind == "doc" else PAGE_TEXT
+            out[parts[-1][0]] = prefix + text
+    return out
+
+
 LIST_TEXT = (
-    "The rows of the list in this window, read by another model. Compare them with your own reading. "
+    f"{LIST_TEXT_MARKER} Compare them with your own reading. "
     "Where a date, name, number or sign differs, look at that row again before you decide:\n"
 )
 
 
 async def list_text(pictures: list[tuple[str, bytes]], desktop: Desktop, reader: DocumentReader) -> dict[int, str]:
-    """The text of a list that a program window shows for the first time, by the number of the last picture."""
+    """The text of a list that a program window shows for the first time, attached to the window picture."""
     image = desktop.new_list()
     if image is None:
         return {}
-    text = await reader.read_pictures([picture_url(image) or ""])
-    return {len(pictures): LIST_TEXT + text} if text else {}
+    text = await reader.read_pictures(_picture_urls([(1, image)], FULL_PIXELS))
+    if not text:
+        return {}
+    slot = next(
+        (i for i, (lbl, _) in enumerate(pictures, 1) if lbl in ("Current window", "The window now")),
+        len(pictures),
+    )
+    return {slot: LIST_TEXT + text}
 
 
 def images_feedback(
@@ -1154,10 +1225,23 @@ async def execute_tool(
         if isinstance(result, Reply) and result.pictures:
             texts = None
             if reader:
-                texts = await (
-                    document_texts(result.pictures, reader) if desktop.kind == "http"
-                    else list_text(result.pictures, desktop, reader)
-                )
+                if desktop.kind == "http":
+                    skip_last = call.function_name != "read_records" and desktop.page_already_transcribed()
+                    texts = await browser_texts(result.pictures, reader, skip_last_page=skip_last)
+                    if (
+                        call.function_name != "read_records"
+                        and not skip_last
+                        and any(t.startswith(PAGE_TEXT_MARKER) for t in texts.values())
+                    ):
+                        desktop.mark_page_transcribed()
+                else:
+                    doc_t, list_t = await asyncio.gather(
+                        document_texts(result.pictures, reader),
+                        list_text(result.pictures, desktop, reader),
+                    )
+                    texts = dict(doc_t)
+                    for idx, txt in list_t.items():
+                        texts[idx] = f"{texts[idx]}\n\n{txt}" if idx in texts else txt
             return images_feedback(
                 result.pictures, result.note, logs_dir, step_id, call.tool_call_id, texts
             )
