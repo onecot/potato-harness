@@ -657,8 +657,9 @@ Nhánh `potato-v4.7` đi tiếp từ bản ghép ở trên.
 | `d2.duyet-chi-quy.s0101` duyệt sai, rà soát ở cuối thì chương trình đã khóa phiếu | Rà soát trước quyết định đầu tiên trong chương trình X11 |
 | Lượt rà soát bài màn hình chỉ thấy số của nút, không biết quyết định là gì | Người rà soát đọc cả ghi chú của model. Trong 12 lượt chạy X11 đã lưu, ghi chú luôn có đủ quyết định trước thay đổi đầu tiên |
 | `d5.ho-so-du-thau.s0100` gửi `NOI_DUNG` thay cho `MOI[NOI_DUNG]`, thư bị trống | Form thiếu phần đầu của tên trường bị giữ lại một lần, kèm tên đầy đủ |
+| `d5.ho-so-du-thau.s0100` gửi hai thư giống hệt nhau, vì trang của thư gốc không hiện thư trả lời | Biểu mẫu có đoạn văn đã được máy chủ nhận thì lần gửi lại y hệt bị giữ một lần, kèm lời nhắc xem mục đã gửi |
 
-Bốn thay đổi này đã qua bộ test offline. Chưa có kết quả Public-100 nào của đúng bản này.
+Các thay đổi này đã qua bộ test offline. Chưa có kết quả Public-100 nào của đúng bản này.
 
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 

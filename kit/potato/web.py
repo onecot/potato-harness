@@ -154,6 +154,9 @@ def page_shape(url: str) -> str:
     return re.sub(r"(?<![^/?&=;,])(?!v\d{1,2}(?:/|$))[^/?&=;,]*\d[^/?&=;,]*", "#", path)
 
 
+LONG_TEXT = 40  # Characters. Shorter fields are the same in many different records.
+
+
 class PageGuard:
     """Stops loops that open similar pages one call at a time, or the same pages again. One per trial."""
 
@@ -162,6 +165,38 @@ class PageGuard:
         self.submits: dict[str, int] = {}
         self.seen: set[str] = set()  # Read since the last change.
         self.refused: set[str] = set()
+        self.sent: list[tuple[str, dict]] = []  # Forms with a longer text that a server has accepted.
+
+    def note_sent(self, arguments: dict, result: dict) -> None:
+        """Remember a form that was accepted at once, such as a letter."""
+        fields, status = arguments.get("fields"), result.get("http_status")
+        if (
+            arguments.get("method", "POST") == "POST" and isinstance(fields, dict) and isinstance(status, int)
+            and status < 400 and not result.get("error") and not result.get("needs_confirmation")
+            and any(len(str(value)) >= LONG_TEXT for value in fields.values())
+        ):
+            self.sent.append((arguments["url"], {name: str(value) for name, value in fields.items()}))
+
+    def sent_before(self, arguments: dict) -> str | None:
+        """The reason not to send this form, or None. A form is named once: then it is sent."""
+        fields = arguments.get("fields")
+        if arguments.get("method", "POST") != "POST" or not isinstance(fields, dict):
+            return None
+        fields = {name: str(value) for name, value in fields.items()}
+        for item in self.sent:
+            url, before = item
+            same = before.keys() & fields.keys()
+            if (
+                url == arguments.get("url") and all(before[name] == fields[name] for name in same)
+                and any(len(before[name]) >= LONG_TEXT for name in same)
+            ):
+                self.sent.remove(item)
+                return (
+                    "Not sent: you have sent this same text before, and the server accepted it. A second time makes "
+                    "a second letter or record. The page of a letter often does not show the answer to it: look at "
+                    "the list page and its part with sent items. Repeat this call only if it is not there."
+                )
+        return None
 
     def changed(self) -> None:
         """Something was sent: every page can be different now."""

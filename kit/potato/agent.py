@@ -1029,6 +1029,8 @@ class Potato(BaseAgent):
                     "url": post["url"], "fields": post["fields"], "method": "POST", "json": post.get("json"),
                 }
                 track_confirmations(unconfirmed, sent, post["result"])
+                if page_guard:
+                    page_guard.note_sent(sent, post["result"])
             if posts:
                 step.extra["web_posts"] = compact_posts(posts)
 
@@ -1332,6 +1334,12 @@ class Potato(BaseAgent):
                         elif codes and (changing or desktop) and (hint := shield.run("", codes.hint, call)):
                             held = f"Not sent yet. {hint} Then send {'the call' if desktop else 'the change'} again."
                             step.extra["code_check"] = hint
+                        elif (
+                            page_guard and call.function_name == "web_submit"
+                            and (again := shield.run(None, page_guard.sent_before, call.arguments))
+                        ):
+                            held = again
+                            step.extra["sent_before"] = True
                         elif gate and changing:
                             held = await shield.wait(None, gate.check(
                                 call, steps=trajectory.steps, documents={**inputs, **rules},
@@ -1449,6 +1457,8 @@ class Potato(BaseAgent):
                             if call.function_name == "web_submit" and origins:
                                 answer = shield.run({}, json.loads, feedback)
                                 shield.run(None, track_confirmations, unconfirmed, call.arguments, answer)
+                                if page_guard:
+                                    shield.run(None, page_guard.note_sent, call.arguments, answer)
                             if web_post and call.function_name == "run_python":
                                 posted = posted or "web_post" in call.arguments["code"]
                                 if posted:

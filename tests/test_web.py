@@ -665,6 +665,33 @@ class WebPythonWrapperTest(IsolatedAsyncioTestCase):
         self.assertLess(len(shlex.quote(page_setup(ORIGINS))), 100_000)
 
 
+class SentBeforeTest(TestCase):
+    def test_a_letter_that_was_accepted_is_not_sent_twice_by_mistake(self):
+        letter = {"m": "thu", "id": "M-401", "MOI[TRA_LOI]": "M-401", "MOI[NOI_DUNG]": "Số tài liệu hợp lệ: 4. " * 4}
+        form = {"url": "http://mail.local:8080/erp", "fields": letter}
+        accepted = {"http_status": 200, "needs_confirmation": False}
+        guard = PageGuard()
+        self.assertIsNone(guard.sent_before(form))
+        guard.note_sent(form, accepted)
+        # The same letter without the number of the open page is still the same letter.
+        again = {**form, "fields": {name: value for name, value in letter.items() if name != "id"}}
+        self.assertIn("sent items", guard.sent_before(again))
+        self.assertIsNone(guard.sent_before(again))  # The model looked and decides.
+        # Another record, another text, a refused form and a form to confirm are no repetition.
+        guard.note_sent(form, accepted)
+        self.assertIsNone(guard.sent_before({**form, "fields": {**letter, "id": "M-402"}}))
+        self.assertIsNone(guard.sent_before({**form, "fields": {**letter, "MOI[NOI_DUNG]": "x" * 60}}))
+        for result in ({"http_status": 500}, {"http_status": 200, "needs_confirmation": True}, {"error": "timeout"}):
+            guard = PageGuard()
+            guard.note_sent(form, result)
+            self.assertIsNone(guard.sent_before(form))
+        # Short fields are the same in many records, such as two equal lines of a stock slip.
+        guard = PageGuard()
+        line = {"url": form["url"], "fields": {"item": "A-1", "amount": 5}}
+        guard.note_sent(line, accepted)
+        self.assertIsNone(guard.sent_before(line))
+
+
 class PageGuardTest(IsolatedAsyncioTestCase):
     def test_shape_ignores_ids_and_page_numbers(self):
         self.assertEqual(page_shape(SITE + "/erp?m=don&id=DH-1"), page_shape(SITE + "/erp?m=don&id=DH-27#x"))
