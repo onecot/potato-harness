@@ -647,6 +647,19 @@ Bài hết giờ có lời giải thứ hai gọi V Pro 6 lần trong 261 giây,
 
 Bản ghép chỉ mới qua bộ test offline, chưa chạy với model.
 
+### V4.7 · Sửa theo lỗi của lô chạy bản GUI
+
+Nhánh `potato-v4.7` đi tiếp từ bản ghép ở trên.
+
+| Lỗi đã gặp | V4.7 |
+|---|---|
+| `d6.cong-tac-phi.s0102` hết giờ sau 336 giây chờ hạn mức mỗi phút của V Pro | Khi còn dưới 180 giây sau lần chờ, V Flash làm các lượt cho đến hết phút đó |
+| `d2.duyet-chi-quy.s0101` duyệt sai, rà soát ở cuối thì chương trình đã khóa phiếu | Rà soát trước quyết định đầu tiên trong chương trình X11 |
+| Lượt rà soát bài màn hình chỉ thấy số của nút, không biết quyết định là gì | Người rà soát đọc cả ghi chú của model. Trong 12 lượt chạy X11 đã lưu, ghi chú luôn có đủ quyết định trước thay đổi đầu tiên |
+| `d5.ho-so-du-thau.s0100` gửi `NOI_DUNG` thay cho `MOI[NOI_DUNG]`, thư bị trống | Form thiếu phần đầu của tên trường bị giữ lại một lần, kèm tên đầy đủ |
+
+Bốn thay đổi này đã qua bộ test offline. Chưa có kết quả Public-100 nào của đúng bản này.
+
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 
 | Dấu hiệu | Thay đổi nhỏ nhất cần thử | Căn cứ và cách quyết định |

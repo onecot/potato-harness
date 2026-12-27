@@ -6,6 +6,7 @@ import tempfile
 import unicodedata
 import zipfile
 from pathlib import Path
+from time import monotonic
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
@@ -105,6 +106,11 @@ class CodesTest(TestCase):
         self.assertIn("MOI[NOI_DUNG]", known.hint(python('web_post(url, {"m": "thu", "NOI_DUNG": text})')))
         # A page that also has the plain name accepts it.
         self.assertEqual(KnownCodes(page, "POST /tim with NOI_DUNG").hint(wrong), "")
+
+    def test_long_text_without_spaces_is_read_quickly(self):
+        started = monotonic()
+        KnownCodes("aGVsbG8" * 30_000, "ab_c." * 40_000, "A[b]" * 40_000)
+        self.assertLess(monotonic() - started, 5)  # Every place was once tried up to the end of the text.
 
     def test_own_output_is_no_evidence(self):
         codes = KnownCodes(RULES)

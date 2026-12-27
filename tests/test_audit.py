@@ -442,6 +442,34 @@ class DesktopAuditTest(IsolatedAsyncioTestCase):
         # A form that is only filled in can be saved again. It is reviewed at the end.
         self.assertFalse(act({"action": "fill", "mark": 10, "value": "1.5"}, approve))
 
+    async def test_the_reviewer_of_a_program_reads_the_decisions_in_the_notes(self):
+        from potato.desktop import Desktop
+        from harbor.models.trajectories import Observation, ObservationResult, Step
+
+        cases = []
+
+        async def review(case):
+            cases.append(case)
+            return []
+
+        def step(number, tool_call):
+            seen = Observation(results=[ObservationResult(source_call_id="c", content="1. the window changed.")])
+            return Step(step_id=number, source="agent", message="", tool_calls=[tool_call], observation=seen)
+
+        read = call("read_records", marks=[2, 3], plan="R2: 13.700.000, no receipt -> reject THIEU_CHUNG_TU\nR3: approve")
+        press = [{"action": "choose", "mark": 8, "option": 2}, {"action": "click", "mark": 9}]
+        first = call("act", steps=press, plan="Options of 8: 2 = THIEU_CHUNG_TU")
+        for desktop in (Desktop("x11"), None):
+            auditor = Auditor(AsyncMock(), 600, worker=AUDIT_MODEL, clock=lambda: 0)
+            auditor.review = review
+            gate = AuditGate("Duyệt phiếu chi", AsyncMock(), auditor, [], desktop=desktop)
+            with patch("potato.audit.read_outputs", AsyncMock(return_value=[])):
+                await gate.check(first, steps=[step(1, read)], documents={}, turns_left=10, extra={})
+        for text in ("R2: 13.700.000, no receipt -> reject THIEU_CHUNG_TU", "R3: approve", "2 = THIEU_CHUNG_TU",
+                     "# PLANNED ANSWER\n(the decisions in the WORKER'S NOTES)"):
+            self.assertIn(text, cases[0])
+        self.assertNotIn("WORKER'S NOTES", cases[1])  # Elsewhere the code shows the decisions.
+
     async def test_desktop_audit_requests_report_then_audits_save_report_with_full_table(self):
         from potato.desktop import Desktop
         from potato.context import DOCUMENT_TEXT_MARKER, PAGE_TEXT_MARKER

@@ -15,7 +15,7 @@ from .outputs import output_paths
 
 _PATTERN = r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_])"
 CODE = re.compile(_PATTERN)
-_FIELD = re.compile(r"[A-Za-z_][\w.-]*(?:\[[\w./-]*\])*\[([A-Za-z_][\w.-]*)\]")  # A form field such as NEW[NOTE].
+_FIELD = re.compile(r"(?<![\w.-])[A-Za-z_][\w.-]*(?:\[[\w./-]*\])*\[([A-Za-z_][\w.-]*)\]")  # A form field such as NEW[NOTE].
 _WORD = re.compile(r"(?<![\w\[.-])[A-Za-z_][\w.-]*(?![\w\]])")
 CLOSE = 0.6
 CLEAR_LEAD = 0.15  # The best match is this much better than the second one.

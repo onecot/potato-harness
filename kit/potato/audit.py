@@ -10,6 +10,7 @@ from .context import (
     LIST_TEXT_MARKER,
     PAGE_TEXT_MARKER,
     SCREEN_TEXT_MARKERS,
+    joined_notes,
 )
 from .model_calls import create_patiently, thoughts
 
@@ -189,8 +190,17 @@ def _work_log(steps, documents: dict[str, str]) -> str:
     return "\n\n".join(reversed(kept))
 
 
+def _notes(steps, held) -> str:
+    """What the worker wrote down so far: facts read from pictures, and the decision about each record."""
+    calls = [step.tool_calls[0] for step in steps if step.tool_calls]
+    if held not in calls:
+        calls.append(held)
+    plans = (call.arguments.get("plan") for call in calls)
+    return "\n".join(joined_notes(tuple(plan for plan in plans if isinstance(plan, str) and plan.strip())))
+
+
 def build_case(
-    instruction: str, documents: dict[str, str], steps, outputs, held, brief: str = ""
+    instruction: str, documents: dict[str, str], steps, outputs, held, brief: str = "", notes: str = ""
 ) -> str:
     """Everything the reviewer sees. outputs comes from read_outputs."""
     rules = "\n\n".join(f"[{path}]\n{text.strip()}" for path, text in documents.items())
@@ -203,6 +213,8 @@ def build_case(
             else f"[{item['path']}] {item['size']} bytes"
             for item in outputs
         )
+    if notes and not answer:
+        answer = "(the decisions in the WORKER'S NOTES)"
     finishing = held.function_name == "finish"
     title = "FINAL OUTPUT" if finishing else "PLANNED ANSWER"
     action = "NEXT ACTION" if finishing else "FIRST CHANGE (held for this review, not sent yet)"
@@ -211,6 +223,7 @@ def build_case(
         ("TASK DOCUMENTS", rules),
         *([("WORKING RULES (can contain mistakes)", brief)] if brief else []),
         ("WORK LOG", _work_log(steps, documents)),
+        *([("WORKER'S NOTES (facts read from pictures and decisions, can contain mistakes)", notes)] if notes else []),
         (title, answer),
         (action, f"{held.function_name}\n{_call_text(held)}"),
     )
@@ -423,7 +436,9 @@ class AuditGate:
             return PLAN_REQUEST.format(path=", ".join(self.paths))
         self.done = True
         try:
-            case = build_case(self.instruction, documents, steps, outputs, call, self.brief)
+            # On a screen a call holds only numbers of controls. The notes say what they stand for.
+            notes = _notes(steps, call) if self.desktop is not None else ""
+            case = build_case(self.instruction, documents, steps, outputs, call, self.brief, notes)
             findings = await auditor.review(case)
         except Exception:  # noqa: BLE001 - never lose the trial to the review
             findings = None
