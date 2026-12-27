@@ -69,8 +69,17 @@ def encode(image: np.ndarray) -> bytes:
     )
 
 
+def brightest(picture: np.ndarray) -> np.ndarray:
+    """The largest of the three colors of every pixel. Many times faster than max(axis=2)."""
+    return np.maximum(np.maximum(picture[..., 0], picture[..., 1]), picture[..., 2])
+
+
+def darkest(picture: np.ndarray) -> np.ndarray:
+    return np.minimum(np.minimum(picture[..., 0], picture[..., 1]), picture[..., 2])
+
+
 def differs(before: np.ndarray, after: np.ndarray) -> np.ndarray:
-    return cv2.absdiff(before, after).max(axis=2) > 8
+    return brightest(cv2.absdiff(before, after)) > 8
 
 
 def drawn_differently(before: np.ndarray, after: np.ndarray) -> bool:
@@ -304,7 +313,7 @@ def browser_scrollbar(screen: np.ndarray) -> Scrollbar | None:
     """The tallest scrollbar of a Chromium page: a gray thumb on a light track."""
     page = screen[PAGE_TOP:PAGE_BOTTOM].astype(np.int16)
     gray = page[:, :, 0]
-    flat = np.ptp(page, axis=2) <= 3
+    flat = brightest(page) - darkest(page) <= 3
     thumb = flat & (gray >= 100) & (gray <= 150)
     found = []
     for x in np.flatnonzero(thumb.sum(axis=0) >= 24):
@@ -407,7 +416,7 @@ def same_letters(one: np.ndarray, other: np.ndarray) -> bool:
         return False
     dark = [255 - cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32) for image in (one, other)]
     around = np.abs(dark[0] - np.median(dark[0])) < 2
-    if (np.abs(one.astype(np.int16) - other).max(axis=2) > 8)[around].sum() > 2:
+    if (brightest(np.abs(one.astype(np.int16) - other)) > 8)[around].sum() > 2:
         return False
     first, second = (image / max(1, image.max()) for image in dark)
     return np.count_nonzero(np.abs(first - second) > 0.3) <= 2
@@ -465,7 +474,7 @@ def dialog(screen: np.ndarray) -> Box | None:
     """
     # The box is centered at the top. Its margins stay white from top to bottom.
     margins = np.concatenate([screen[: PAGE_BOTTOM, 419:429], screen[: PAGE_BOTTOM, 851:861]], axis=1)
-    top, bottom = max(_runs((margins.min(axis=2) >= 250).all(axis=1)), key=lambda r: r[1] - r[0], default=(0, 0))
+    top, bottom = max(_runs((darkest(margins) >= 250).all(axis=1)), key=lambda r: r[1] - r[0], default=(0, 0))
     if bottom - top < 60:
         return None
     if np.median(screen[50:76, 300:1000]) > 160:
@@ -507,7 +516,7 @@ def asks_to_leave(screen: np.ndarray, box: Box) -> bool:
     """
     x, y, w, h = box
     area = screen[y : y + h, x + 4 : x + w - 4].astype(np.int16)
-    letters = (area.max(axis=2) < 110) & (np.ptp(area, axis=2) < 40)
+    letters = (brightest(area) < 110) & (brightest(area) - darkest(area) < 40)
     widths = [
         int(np.ptp(np.flatnonzero(letters[top:bottom].any(axis=0)))) + 1
         for top, bottom in _runs(letters.any(axis=1)) if bottom - top >= 8
@@ -748,7 +757,7 @@ class Page:
             if best is None and not drawn_differently(old, new):
                 return None
             mask = other_content(old, new)
-            written = np.ptp(new.min(axis=2).astype(np.int16), axis=1) > 60
+            written = np.ptp(darkest(new).astype(np.int16), axis=1) > 60
             changed = int(mask.any(axis=1).sum())
             if written.sum() >= 40 and changed < min(least, 0.4 * written.sum()):
                 best, least = (offset, part, mask), changed
@@ -834,7 +843,7 @@ def join_down(
 
 def trim_document(picture: np.ndarray) -> np.ndarray:
     """Cut the viewer's thumbnails, the dark margins and the empty end of a document."""
-    light = (picture.min(axis=2) > 90).mean(axis=0) > 0.25
+    light = (darkest(picture) > 90).mean(axis=0) > 0.25
     # Page thumbnails are narrower than the document itself.
     runs = [r for r in _runs(light) if r[1] - r[0] >= 40]
     if not runs:

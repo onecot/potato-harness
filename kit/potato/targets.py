@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .screens import MARKED, marked
+from .screens import MARKED, brightest, darkest, marked
 
 PINK = (120, 0, 210)
 MAX_TARGETS = 160  # Numbered controls of one page. Links are found by their text.
@@ -58,7 +58,7 @@ def _runs(mask: np.ndarray, shortest: int) -> np.ndarray:
 
 
 def _gap(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    return cv2.absdiff(a, b).max(axis=2)
+    return brightest(cv2.absdiff(a, b))
 
 
 def _lines(image: np.ndarray, shortest: int) -> np.ndarray:
@@ -82,7 +82,7 @@ def _side(image: np.ndarray, color: np.ndarray, columns: range, top: int, bottom
         return None
     first, last = min(columns), max(columns)
     part = image[top + inset : bottom - inset + 1, first : last + 1].astype(np.int16)
-    drawn = np.count_nonzero(np.abs(part - color).max(axis=2) <= 14, axis=0) >= 0.9 * len(part)
+    drawn = np.count_nonzero(brightest(np.abs(part - color)) <= 14, axis=0) >= 0.9 * len(part)
     return next((x for x in columns if drawn[x - first]), None)
 
 
@@ -360,7 +360,8 @@ def _switched(crop: np.ndarray) -> bool | None:
 
 def _checks(image: np.ndarray, least: int = 11, contrast: int = 24) -> list[Target]:
     """Checkboxes, round options and switches: small figures apart from all text."""
-    edges = cv2.morphologyEx(image, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).max(axis=2) > contrast
+    edges = cv2.morphologyEx(image, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    edges = brightest(edges) > contrast
     count, _, stats, _ = cv2.connectedComponentsWithStats(edges.astype(np.uint8), connectivity=8)
     found = []
     for x, y, w, h, _ in stats[1:count].tolist():
@@ -511,7 +512,7 @@ def _boxes(image: np.ndarray) -> list[Target]:
     """White inputs of a Tk window, for one or several lines of text."""
     white = cv2.inRange(image, (253, 253, 253), (255, 255, 255))
     count, _, stats, _ = cv2.connectedComponentsWithStats(white, connectivity=4)
-    dark = image.min(axis=2)
+    dark = darkest(image)
     found = []
     for x, y, w, h, _ in stats[1:count].tolist():
         if not 24 <= w <= WIDEST or not 12 <= h <= 200 or h > 48 and w < 60:
@@ -585,7 +586,7 @@ def is_input(image: np.ndarray, t: Target) -> bool:
     inside = image[t.y + 3 : t.y + t.h - 3, t.x + 3 : t.x + t.w - 3]
     if not inside.size or np.median(inside) < 250:
         return False
-    dark = image.min(axis=2)
+    dark = darkest(image)
     across, down = slice(t.x + 4, t.x + t.w - 4), slice(t.y + 4, t.y + t.h - 4)
     sides = [
         dark[max(0, t.y - 2) : t.y + 3, across].min(axis=0), dark[t.y + t.h - 3 : t.y + t.h + 2, across].min(axis=0),
@@ -751,7 +752,7 @@ def _vertical(line: np.ndarray) -> list[tuple[int, int]]:
 
 def _tk_options(screen: np.ndarray, control: Target) -> list[Target]:
     """A Tk list opens right below or above its control and has a black border, in the clam theme a gray one."""
-    black, boxes = screen.max(axis=2) <= 8, []
+    black, boxes = brightest(screen) <= 8, []
     for x in range(max(0, control.x - 6), control.x + 7):
         for top, bottom in _vertical(black[:, x]):
             if bottom - top < 16 or not (
@@ -762,7 +763,7 @@ def _tk_options(screen: np.ndarray, control: Target) -> list[Target]:
             if right - x >= 40:
                 boxes.append((x, top, right, bottom))
     if not boxes:  # The gray one has round corners.
-        gray = np.abs(screen.astype(np.int16) - TK_EDGES[1][0]).max(axis=2) <= 5
+        gray = brightest(np.abs(screen.astype(np.int16) - TK_EDGES[1][0])) <= 5
         for x in range(max(0, control.x - 2), control.x + 3):
             for top, bottom in _vertical(gray[:, x]):
                 right = x + control.w - 1
@@ -786,8 +787,8 @@ def options(screen: np.ndarray, control: Target, desktop: str) -> list[Target]:
     if desktop == "x11":
         return _tk_options(screen, control)
     # Chromium draws a gray frame of one pixel right below or above the control.
-    frame = np.abs(screen.astype(np.int16) - 118).max(axis=2) <= 3
-    chosen = np.abs(screen.astype(np.int16) - (210, 103, 25)).max(axis=2) <= 4
+    frame = brightest(np.abs(screen.astype(np.int16) - 118)) <= 3
+    chosen = brightest(np.abs(screen.astype(np.int16) - (210, 103, 25))) <= 4
     low, high = control.y, control.y + control.h
     for x in range(max(0, control.x - 5), control.x + 6):
         for top, bottom in _vertical(frame[:, x]):
@@ -843,7 +844,8 @@ def find(image: np.ndarray, desktop: str) -> list[Target]:
 
 def marks(image: np.ndarray, known: list[Target], desktop: str) -> list[Target]:
     """Every text, sign and empty panel that is no known control, for controls of a kind that find() misses."""
-    edges = (cv2.morphologyEx(image, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)).max(axis=2) > 48).astype(np.uint8)
+    edges = cv2.morphologyEx(image, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    edges = (brightest(edges) > 48).astype(np.uint8)
     for shape in ((1, 45), (45, 1)):  # Lines of tables and frames.
         edges[cv2.dilate(cv2.morphologyEx(edges, cv2.MORPH_OPEN, np.ones(shape, np.uint8)), np.ones((3, 3), np.uint8)) > 0] = 0
     for k in known:
