@@ -36,6 +36,7 @@ from .context import DOCUMENT_TEXT_MARKER, bare_messages, drop_pictures, plain_m
 from .desktop import CALL_TIMEOUT, desktop_for
 from .documents import DocumentReader
 from .helpers import HELPERS_SETUP
+from .kept import KeptOutput
 from .model_calls import (
     LIMIT_LATE,
     LIMIT_PATIENCE,
@@ -988,6 +989,8 @@ class Potato(BaseAgent):
         checkpoint_issues: list[str] | None = None
         pending_post_write_check: dict | None = None
         latest_output_snapshot: list[dict] | None = None
+        kept = KeptOutput(environment) if self.options.keep_work else None
+        finish_held = False  # The work is complete and a review asks about it.
         post_check_prompt_key = None
         deadline = monotonic() + TIME_BUDGET
         setup = [HELPERS_SETUP] if web_python or documents else []
@@ -1223,7 +1226,9 @@ class Potato(BaseAgent):
                             thinking=self.options.thinking,
                             tools=tools,
                             stream=self.options.stream,
-                            stand_in=stand_in,
+                            # The stand-in is weaker. It must not overrule work that the own model has finished:
+                            # it did so wrongly in 2 of 4 tasks. Without an answer in time the work stays as it is.
+                            stand_in=None if finish_held else stand_in,
                         )
 
                         def history(extended: bool, bare: bool) -> list[dict]:
@@ -1391,6 +1396,9 @@ class Potato(BaseAgent):
                                 ))
                             ):
                                 overhead += step.extra.get("audit", {}).get("seconds", 0)
+                                if kept:
+                                    await shield.wait(None, kept.keep(min(5, remaining_timeout(deadline))))
+                                finish_held = True
                                 feedback = held
                                 observation = ObservationResult(
                                     source_call_id=call.tool_call_id, content=feedback
@@ -1647,6 +1655,9 @@ class Potato(BaseAgent):
             if not self.options.keep_work or len(messages) <= 2:
                 raise
         finally:
+            if kept and (trajectory.extra or {}).get("stop_reason") not in ("finish", "missing_report"):
+                if await shield.wait(False, kept.restore(5)):
+                    trajectory.extra = {**(trajectory.extra or {}), "output_restored": True}
             ahead = reader.ahead if reader else None
             background = [*site_tasks, *(task for task in (brief_work, ahead) if task)]
             for task in background:

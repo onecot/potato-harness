@@ -17,7 +17,9 @@ _PATTERN = r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_])"
 CODE = re.compile(_PATTERN)
 _FIELD = re.compile(r"(?<![\w.-])[A-Za-z_][\w.-]*(?:\[[\w./-]*\])*\[([A-Za-z_][\w.-]*)\]")  # A form field such as NEW[NOTE].
 _WORD = re.compile(r"(?<![\w\[.-])[A-Za-z_][\w.-]*(?![\w\]])")
+MAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 CLOSE = 0.6
+CLOSE_MAIL = 0.85
 CLEAR_LEAD = 0.15  # The best match is this much better than the second one.
 PHRASE_WORDS = 12  # Longer texts are free text, not names or answers.
 SCAN_SECONDS = 4
@@ -95,6 +97,12 @@ def find_codes(text: str) -> set[str]:
     """Codes in a text, also those broken over two lines at an underscore."""
     text = re.sub(r"\\[nrt]", " ", text)  # Line breaks of JSON strings.
     return set(CODE.findall(text)) | set(CODE.findall(re.sub(r"(?<=_)\s+|\s+(?=_)", "", text)))
+
+
+def _mails(text: str) -> set[str]:
+    if "@" not in (text or ""):
+        return set()
+    return {mail.lower() for mail in MAIL.findall(re.sub(r"\\[nrt]", " ", text))}
 
 
 def closest(code: str, known: set[str]) -> list[str]:
@@ -213,11 +221,14 @@ class KnownCodes:
         self.reported: set[str] = set()
         self.fields: dict[str, set[str]] = {}  # Last part of a field name -> the full names that pages show.
         self.words: set[str] = set()  # Names that stand alone somewhere.
+        self.mails: set[str] = set()
+        self.typed_mails: set[str] = set()
         self.add(*texts)
 
     def add(self, *texts: str) -> None:
         for text in texts:
             self.known |= find_codes(text) - self.typed
+            self.mails |= _mails(text) - self.typed_mails
             for match in _FIELD.finditer(text or ""):
                 self.fields.setdefault(match[1], set()).add(match[0])
             if "_" in (text or ""):
@@ -228,6 +239,7 @@ class KnownCodes:
         """Learn the codes that a tool result shows for the first time."""
         for text in _texts(call.arguments):
             self.typed |= find_codes(text)
+            self.typed_mails |= _mails(text) - self.mails
         if isinstance(feedback, str):
             self.add(feedback)
         elif isinstance(feedback, list):
@@ -259,12 +271,27 @@ class KnownCodes:
                 "Compare them with the source text and correct a wrong name everywhere, also in saved files. "
                 "Ignore this for a label that only your code uses."
             )
+        if other := self._other_mails(texts):
+            notes.append(
+                f"No page or document seen so far has this mail address: {', '.join(other)}. "
+                "Copy the address letter by letter from its source."
+            )
         if other := self.spelling.differences(texts):
             notes.append(
                 f"This call has other accents than the sources or your own notes: {', '.join(other)}. "
                 "Look at the source and type exactly what stands there."
             )
         return " ".join(notes)
+
+    def _other_mails(self, texts: list[str]) -> list[str]:
+        """Addresses that differ by a few letters from one that was seen. Each one is named once."""
+        found = []
+        for mail in sorted({mail for text in texts for mail in _mails(text)} - self.mails - self.hinted):
+            rated = [(SequenceMatcher(None, mail, name).ratio(), name) for name in self.mails]
+            if rated and max(rated)[0] >= CLOSE_MAIL:
+                self.hinted.add(mail)
+                found.append(f"{mail} (seen: {max(rated)[1]})")
+        return found
 
     def _short_fields(self, call) -> list[str]:
         """Fields sent without the first part of their name, such as NOTE for NEW[NOTE]. Each one is named once."""

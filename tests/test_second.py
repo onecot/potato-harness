@@ -350,7 +350,7 @@ class SolutionTest(Folders):
 
 
 class AgentSecondTest(IsolatedAsyncioTestCase):
-    async def run_agent(self, feedback, *responses, read=None, **options):
+    async def run_agent(self, feedback, *responses, read=None, execute=None, **options):
         with tempfile.TemporaryDirectory() as tmp:
             agent = Potato(
                 logs_dir=Path(tmp), model_name="openai/test-model",
@@ -363,6 +363,7 @@ class AgentSecondTest(IsolatedAsyncioTestCase):
             )
             env = AsyncMock()
             env.exec.return_value = ExecResult(return_code=0, stdout=json.dumps([]))
+            env.exec.side_effect = execute
             solutions = []
 
             class Fake(SecondSolution):
@@ -423,3 +424,29 @@ class AgentSecondTest(IsolatedAsyncioTestCase):
             "", reply(tool("{}", "finish")), answer('{"problems": []}'), second_solution=False
         )
         self.assertEqual(solutions, [])
+
+    async def test_the_output_of_a_held_finish_returns_when_the_run_ends_early(self):
+        seen = []
+
+        async def execute(command, **_):
+            mode = next((mode for mode in ("keep", "restore") if f" {mode} /app/output " in command), None)
+            seen.extend([mode] if mode else [])
+            return ExecResult(return_code=0, stdout={"keep": "kept", "restore": "restored"}.get(mode, "[]"))
+
+        end = reply(tool("{}", "finish"))
+        trace, *_ = await self.run_agent("Not finished yet.", end, ValueError("cut off"), execute=execute, keep_work=True)
+        self.assertEqual((seen, trace.extra["output_restored"]), (["keep", "restore"], True))
+        seen.clear()
+        trace, *_ = await self.run_agent("Not finished yet.", end, end, execute=execute, keep_work=True)
+        self.assertEqual((seen, trace.extra), (["keep"], {"stop_reason": "finish"}))
+
+    async def test_the_stand_in_does_not_overrule_a_finished_result(self):
+        end, seen = reply(tool("{}", "finish")), []
+
+        async def ask(client, model, messages, *_, stand_in=None, **__):
+            seen.append(stand_in and stand_in.model)
+            return end, {}
+
+        with patch("potato.agent.ask_model", ask):
+            trace, *_ = await self.run_agent("Not finished yet.", stand_in="v-flash")
+        self.assertEqual((seen, trace.extra["stop_reason"]), (["v-flash", None], "finish"))

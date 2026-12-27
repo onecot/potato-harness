@@ -54,7 +54,8 @@ _DIFFERENT = (
     "Not finished yet. A second solution, made from the same inputs without seeing yours, has other "
     "values in {count} places. One of the two is wrong there. For each kind of difference print the "
     "source records and the rule, work out the value again in code, and decide who is right. Never "
-    "copy the second value without that proof. Correct your output where it was wrong, then call "
+    "copy the second value without that proof. It saw no picture, only the first transcription, so what "
+    "you read yourself in an enlarged picture stands. Correct your output where it was wrong, then call "
     "finish again. This is shown once.\nThe second solution, to find the step where they part: "
     "{folder}/program.py, and its log {folder}/log.txt\n{items}"
 )

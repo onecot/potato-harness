@@ -29,6 +29,31 @@ def python(code):
     return SimpleNamespace(function_name="run_python", arguments={"code": code})
 
 
+class MailTest(TestCase):
+    def test_an_address_copied_wrongly_is_named_once(self):
+        codes = KnownCodes("Trả lời khách.")
+        codes.add("M-601\\nadmin@minhthanh.vn | ketoan@saoviet.vn.")
+
+        def fill(mail):
+            return SimpleNamespace(function_name="act", arguments={"steps": [{"fill": 6, "text": mail}], "plan": "x@y.vn"})
+
+        wrong = fill("admin@minhanh.vn")
+        self.assertIn("admin@minhanh.vn (seen: admin@minhthanh.vn)", codes.hint(wrong))
+        self.assertEqual(codes.hint(wrong), "")  # It is held once, not for ever.
+        for mail in ("Admin@MinhThanh.vn", "ketoan@saoviet.vn", "hotro@congty.com"):
+            self.assertEqual(codes.hint(fill(mail)), "", mail)
+
+    def test_what_the_model_typed_is_no_evidence(self):
+        codes = KnownCodes("Gửi tới admin@minhthanh.vn")
+        codes.read(python("send('admin@minhanh.vn')"), "Sent to admin@minhanh.vn")
+        self.assertIn("(seen: admin@minhthanh.vn)", codes.hint(python("send('admin@minhanh.vn')")))
+
+    def test_a_long_text_is_read_quickly(self):
+        started = monotonic()
+        KnownCodes("a" * 200_000 + "@", "a.b-" * 50_000 + "@", "a@b-" * 50_000)
+        self.assertLess(monotonic() - started, 2)
+
+
 class SpellingTest(TestCase):
     def test_other_accents_are_named_once(self):
         spelling = Spelling()
