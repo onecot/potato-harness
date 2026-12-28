@@ -109,7 +109,7 @@ class StandIn:
         self.model = model
         self.until = 0.0  # It is asked at once before this time. Not 0 after the first outage.
         self.busy_until = 0.0  # The same for the rest of a minute in which the own model has no tokens left.
-        self.day_over = False  # True after a new minute did not help the own model.
+        self.day_over = False  # True after a new minute did not help the own model, until it answers again.
 
 
 def estimated_tokens(text: str) -> float:

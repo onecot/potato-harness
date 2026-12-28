@@ -318,6 +318,12 @@ class StandInTest(IsolatedAsyncioTestCase):
         self.assertEqual(facts["stand_in"], "x/v-flash")
         self.assertNotIn("retry_wait_sec", facts)
         self.assertEqual([name for name, *_ in self.sent], ["v_pro", "v_flash"])
+        # It answers again, so the quota of the day was not used up: a full minute is waited out as before.
+        self.stand_in.until = 0.1
+        self.assertNotIn("stand_in", await self.ask())
+        facts = await self.ask(v_pro=[busy])
+        self.assertNotIn("stand_in", facts)
+        self.assertGreater(facts["retry_wait_sec"], 0)
         # After another kind of outage a full minute is still waited out.
         self.stand_in.until, self.stand_in.day_over = 0.1, False
         self.assertNotIn("stand_in", await self.ask(v_pro=[busy]))

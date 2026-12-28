@@ -712,6 +712,8 @@ async def ask_model(
                 timeout=remaining_timeout(deadline, request_limit),
                 **thinking_params(model, call_thinking),
             )
+            if stand_in and model == own_model:
+                stand_in.day_over = False  # It answers again, so only the minute was full.
             choice = response.choices[0] if response.choices else None
             note = retry_note(choice)
             if note is not None and len(unusable) < MAX_UNUSABLE and monotonic() + 2 < deadline:
