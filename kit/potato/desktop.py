@@ -268,6 +268,7 @@ class Desktop:
         self.without_files = 0  # Records read in a row that link to no file.
         self.pressed = False  # The last step pressed a button.
         self.moved = False  # The last step was a click or a key, which can put the cursor into an input.
+        self.chosen = False  # In a program: a row or a reason was chosen, and no button was pressed since then.
         self.read_rows: set[bytes] = set()  # Rows of lists in windows that new_list has given out.
         # Address bar -> height, number of links and pixel rows of the page as another model read it.
         self.transcribed_pages: dict[bytes, tuple[int, int, set[int]]] = {}
@@ -501,10 +502,11 @@ class Desktop:
     def _decides_a_row(self, steps: list[dict]) -> bool:
         """Whether a program gets a decision about a record: a row or a reason is chosen, then a button pressed.
 
-        Such programs often lock a record at once. A button alone changes the tab or the page, and a form
-        that is only filled in can be saved again, so those are reviewed at the end.
+        Such programs often lock a record at once. The row can be one that an earlier call has chosen, only
+        to read it: a button then still acts on this row. Without a row, a button changes the tab or the
+        page, and a form that is only filled in can be saved again, so those are reviewed at the end.
         """
-        ready = False
+        ready = self.chosen
         for step in steps:
             target = self.page.targets.get(step.get("mark")) if self.page else None
             if target is None and step.get("mark") in self.numbers:
@@ -2734,6 +2736,10 @@ class Desktop:
             return await self._tk_result(before, last)
         self._check_kind(step, target)
         self.pressed = target.kind in ("button", "menu")
+        if self.pressed:
+            self.chosen = False
+        elif reading or target.kind == "row" or "option" in step:
+            self.chosen = True
         if action == "choose" or target.kind == "select":
             box = Target(target.kind, target.x + page.left, target.y + page.top, target.w, target.h)
             try:

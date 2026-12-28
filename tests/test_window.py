@@ -1,6 +1,7 @@
 """The desktop session against a Tk program drawn in memory. No Docker, network or model."""
 
 import re
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 
@@ -126,6 +127,17 @@ class TableTest(IsolatedAsyncioTestCase):
         self.assertIn("There is no number 2 on the latest pictures", note)
         self.assertIn("list rows: 1, 5-8", note)
         self.assertEqual(self.table.chosen, 0)
+
+    async def test_a_button_acts_on_the_row_that_an_earlier_call_has_chosen(self):
+        save = SimpleNamespace(function_name="act", arguments={"steps": [{"action": "click", "mark": 4}]})
+        self.assertFalse(self.desktop.is_mutating_call(save))
+        await self.act({"action": "click", "mark": 2})
+        self.assertTrue(self.desktop.is_mutating_call(save))
+        await self.act({"action": "click", "mark": 4})
+        self.assertEqual(self.window.log[-1], ("click", "Save"))
+        self.assertFalse(self.desktop.is_mutating_call(save))
+        await self.desktop.run("read_records", {"records": [1, 3]}, AsyncMock(), 60)
+        self.assertTrue(self.desktop.is_mutating_call(save))
 
     async def test_the_entries_of_a_menu_have_numbers_at_once(self):
         await self.desktop.run("look", {"all": True}, AsyncMock(), 60)

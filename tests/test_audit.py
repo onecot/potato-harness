@@ -441,6 +441,11 @@ class DesktopAuditTest(IsolatedAsyncioTestCase):
         self.assertFalse(act(row, {"action": "choose", "mark": 8}))
         # A form that is only filled in can be saved again. It is reviewed at the end.
         self.assertFalse(act({"action": "fill", "mark": 10, "value": "1.5"}, approve))
+        # A row that an earlier call has chosen, only to read it, is still the one that a button acts on.
+        x11.chosen = True
+        self.assertTrue(act(approve))
+        self.assertFalse(act(row))
+        self.assertFalse(act({"action": "choose", "mark": 8}))
 
     async def test_the_reviewer_of_a_program_reads_the_decisions_in_the_notes(self):
         from potato.desktop import Desktop
