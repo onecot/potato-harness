@@ -659,7 +659,9 @@ Nhánh `potato-v4.7` đi tiếp từ bản ghép ở trên.
 | `d5.ho-so-du-thau.s0100` gửi `NOI_DUNG` thay cho `MOI[NOI_DUNG]`, thư bị trống | Form thiếu phần đầu của tên trường bị giữ lại một lần, kèm tên đầy đủ |
 | `d5.ho-so-du-thau.s0100` gửi hai thư giống hệt nhau, vì trang của thư gốc không hiện thư trả lời | Biểu mẫu có đoạn văn đã được máy chủ nhận thì lần gửi lại y hệt bị giữ một lần, kèm lời nhắc xem mục đã gửi |
 
-Các thay đổi này đã qua bộ test offline. Chưa có kết quả Public-100 nào của đúng bản này.
+Lô Public-100 `v47-20261228-a` chạy ngày 28/12/2026 trong 2 giờ 42 phút với `-n 3`, dùng 21,9 triệu token. Bảng xếp hạng chính thức ghi **96,8 điểm**, thấp hơn 98,3 của V4.5. Mã của lô là commit `3ae3951`.
+
+So với đáp án của lô V4.5 (so sánh nội bộ, không phải điểm chính thức), 4 bài kém hơn rõ và 3 bài có vẻ tốt hơn. Ở `d3.ra-soat-du-lieu-ca-nhan.s0100` và `d4.hoa-don-viet-tay.s0100`, đáp án đã lưu đúng, sau đó V Flash làm thay V Pro và làm hỏng. Commit `261c22e` sửa lỗi này, đã qua bộ test offline nhưng chưa chạy với model và không nằm trong lô trên.
 
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 
