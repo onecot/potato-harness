@@ -39,7 +39,9 @@ THINK_TOKENS = 5000
 WORTH_WAITING = 25  # Seconds that must be left for the answer after waiting for a new minute.
 # Seconds of failed tries before the stand-in is asked, and how long it stays at work.
 PATIENCE = 45
-LIMIT_PATIENCE = 150  # After HTTP 429. Usually the next minute helps.
+# After HTTP 429. The next minute helps: of 1,100 waits for V Pro only 5 took more than 62 seconds. If it
+# does not, the quota of the day is used up.
+LIMIT_PATIENCE = 60
 # VNPT API v1.2 §3.8 splits the tokens of each minute between the models, and V Pro gets the fewest. So
 # the stand-in can still answer while V Pro is refused. With less than this many seconds left after the
 # wait, it does the turn: many tasks ended just before their last changes, after minutes of waiting.
@@ -107,6 +109,7 @@ class StandIn:
         self.model = model
         self.until = 0.0  # It is asked at once before this time. Not 0 after the first outage.
         self.busy_until = 0.0  # The same for the rest of a minute in which the own model has no tokens left.
+        self.day_over = False  # True after a new minute did not help the own model.
 
 
 def estimated_tokens(text: str) -> float:

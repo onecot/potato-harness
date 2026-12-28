@@ -308,6 +308,20 @@ class StandInTest(IsolatedAsyncioTestCase):
         with patch("potato.agent.PATIENCE", 0):
             self.assertNotIn("stand_in", await self.ask(v_pro=[busy, busy]))
 
+    async def test_a_quota_of_the_day_that_is_used_up(self):
+        busy = refused(RateLimitError, 429)
+        with patch("potato.agent.LIMIT_PATIENCE", 0):
+            self.assertEqual((await self.ask(v_pro=[busy]))["stand_in"], "x/v-flash")
+        self.sent.clear()
+        self.stand_in.until = 0.1  # Later one try is enough, without another wait.
+        facts = await self.ask(v_pro=[busy])
+        self.assertEqual(facts["stand_in"], "x/v-flash")
+        self.assertNotIn("retry_wait_sec", facts)
+        self.assertEqual([name for name, *_ in self.sent], ["v_pro", "v_flash"])
+        # After another kind of outage a full minute is still waited out.
+        self.stand_in.until, self.stand_in.day_over = 0.1, False
+        self.assertNotIn("stand_in", await self.ask(v_pro=[busy]))
+
     async def test_a_full_minute_late_in_the_run_is_not_waited_out(self):
         busy = refused(RateLimitError, 429)
         with patch("potato.agent.LIMIT_LATE", 1e9):

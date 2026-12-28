@@ -740,6 +740,8 @@ async def ask_model(
             patience = PATIENCE
             if isinstance(exc, RateLimitError):
                 delay, patience = _rate_limit_delay(exc), LIMIT_PATIENCE
+                if stand_in and model == own_model and stand_in.day_over:
+                    patience = 0
             else:
                 delay = 1 if isinstance(exc, APITimeoutError) else outage_delay(exc, failures)
                 if stand_in and model == own_model and (stand_in.until or isinstance(exc, AuthenticationError)):
@@ -758,6 +760,7 @@ async def ask_model(
                         stand_in.busy_until = clock() + delay
                     elif model == own_model:
                         stand_in.until = clock() + STAND_IN_SECONDS
+                        stand_in.day_over = isinstance(exc, RateLimitError)
                     model, since, failures = other, clock(), 0
                     continue
             if delay is None or failures > MAX_FAILURES or monotonic() + delay + STOP_MARGIN >= deadline:
