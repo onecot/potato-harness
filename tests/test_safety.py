@@ -11,7 +11,8 @@ import test_agent
 from harbor.environments.base import ExecResult
 from harbor.models.agent.context import AgentContext
 from openai import (
-    APITimeoutError, AsyncOpenAI, BadRequestError, InternalServerError, NotFoundError, RateLimitError,
+    APITimeoutError, AsyncOpenAI, AuthenticationError, BadRequestError, InternalServerError, NotFoundError,
+    RateLimitError,
 )
 from potato import model_calls
 from potato.agent import MAX_UNUSABLE, ask_model
@@ -288,6 +289,19 @@ class StandInTest(IsolatedAsyncioTestCase):
         with self.assertRaises(NotFoundError):
             await self.ask(v_pro=[gone] * 9, v_flash=[gone] * 9)
         self.assertEqual([name for name, *_ in self.sent], ["v_pro", "v_flash"])
+
+    async def test_a_lost_key_of_the_gateway_passes(self):
+        lost = refused(AuthenticationError, 401)
+        self.assertEqual((await self.ask(v_pro=[lost]))["stand_in"], "x/v-flash")
+        self.sent.clear()
+        # The stand-in is at work and its key is lost for a while.
+        self.assertEqual((await self.ask(v_flash=[lost] * 3))["stand_in"], "x/v-flash")
+        self.assertEqual([name for name, *_ in self.sent], ["v_flash"] * 4)
+        self.assertEqual(asyncio.sleep.await_count, 3)
+        self.sent.clear()
+        with patch("potato.agent.PATIENCE", 0):  # For longer: the own model gets its work back.
+            self.assertNotIn("stand_in", await self.ask(v_flash=[lost] * 9))
+        self.assertEqual([name for name, *_ in self.sent], ["v_flash", "v_pro"])
 
     async def test_a_full_minute_is_no_outage(self):
         busy = refused(RateLimitError, 429)

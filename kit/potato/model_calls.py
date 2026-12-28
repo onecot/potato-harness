@@ -10,7 +10,8 @@ from uuid import uuid4
 
 import httpx
 from openai import (
-    APIConnectionError, APIError, APIStatusError, APITimeoutError, InternalServerError, RateLimitError,
+    APIConnectionError, APIError, APIStatusError, APITimeoutError, AuthenticationError, InternalServerError,
+    RateLimitError,
 )
 from openai.types.chat import ChatCompletion
 
@@ -143,10 +144,11 @@ def outage_delay(exc: Exception, failures: int) -> int | None:
     """Seconds to wait for a gateway that is down, or None if the same request would fail again.
 
     VNPT API v1.2 §3.7: 503 is temporary, 500 can be an error of the model. An error without a
-    status came in the middle of a streamed answer.
+    status came in the middle of a streamed answer. HTTP 401 passes too: on 2026-12-28 the gateway lost its
+    own key for V Flash for a minute, while V Pro still answered with the key of the team.
     """
     passing = isinstance(exc, APIError) and not isinstance(exc, APIStatusError)
-    return min(4 * failures, 20) if passing or isinstance(exc, InternalServerError) else None
+    return min(4 * failures, 20) if passing or isinstance(exc, (AuthenticationError, InternalServerError)) else None
 
 
 async def create_patiently(client, *, timeout: float, spare: float = 0, **request):

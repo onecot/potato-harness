@@ -21,7 +21,7 @@ from harbor.models.trajectories import (
     ToolCall,
     Trajectory,
 )
-from openai import APIError, APITimeoutError, AsyncOpenAI, BadRequestError, RateLimitError
+from openai import APIError, APITimeoutError, AsyncOpenAI, AuthenticationError, BadRequestError, RateLimitError
 from openai.types.chat import ChatCompletion
 from pydantic import Field
 
@@ -742,8 +742,8 @@ async def ask_model(
                 delay, patience = _rate_limit_delay(exc), LIMIT_PATIENCE
             else:
                 delay = 1 if isinstance(exc, APITimeoutError) else outage_delay(exc, failures)
-                if stand_in and stand_in.until and model == own_model:
-                    patience = 0  # It was out of service before, so one try is enough.
+                if stand_in and model == own_model and (stand_in.until or isinstance(exc, AuthenticationError)):
+                    patience = 0  # It was out of service before, or its key is lost, so one try is enough.
             if stand_in and not isinstance(exc, BadRequestError):
                 if delay is None:
                     refused.add(model)
