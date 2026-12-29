@@ -1,4 +1,4 @@
-# Potato V4.5: bài nộp vòng 2, Track 2 The Builder
+# Potato V4.7: bài nộp vòng 2, Track 2 The Builder
 
 Harness viết bằng Python cho Harbor 0.27.0. BTC gọi lớp ghi trong `submission.json`, không cần tuỳ chọn nào.
 

@@ -30,12 +30,13 @@ Tài liệu này mô tả lịch sử phát triển theo từng mốc, cách v�
 - **V4.5 · Sẵn sàng cho vòng 2** — `potato.final:FinalPotato` bật sẵn mọi tuỳ chọn đã thử, không cần `--ak`. Không cần mạng trong môi trường task, chờ khi gateway lỗi, giữ phần đã làm khi có lỗi. [Các điểm đã sửa](../ROADMAP.md#v45--sẵn-sàng-cho-vòng-2).
 
 - **V4.6 · Dạng bài mới và ba lần chạy giống nhau** — Đọc thêm nhiều loại tệp, đọc chữ nhỏ từ ảnh phóng to, so đáp án với mẫu trong đề, nhận ra nhiều điều khiển màn hình hơn, không mất bài khi một phần của harness hoặc V Pro gặp lỗi. [Thay đổi và số đo](../ROADMAP.md#v46--dạng-bài-mới-và-ba-lần-chạy-giống-nhau).
+- **V4.7 · Sửa theo lỗi của lô chạy bản GUI** (commit `fa13fa1`) — Đọc cả trang web bằng model thứ hai, rà soát trước quyết định đầu tiên trong chương trình X11, V Flash làm thay khi V Pro hết hạn mức, giữ đáp án đã xong. Lô Public-100 được **99,4 điểm**. [Lỗi đã gặp và kết quả các lô](../ROADMAP.md#v47--sửa-theo-lỗi-của-lô-chạy-bản-gui).
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
 ---
 
-## Potato hiện nay (V4.6)
+## Potato hiện nay (V4.7)
 
 Mục này mô tả mã hiện tại khi chạy bằng lớp `FinalPotato`. Các mục phía sau ghi lại từng mốc phát triển, nên có thể nhắc tới tool và tệp đã được thay.
 
@@ -44,7 +45,7 @@ Mục này mô tả mã hiện tại khi chạy bằng lớp `FinalPotato`. Các
 1. **Đọc trước** ([prefetch.py](../kit/potato/prefetch.py), [documents.py](../kit/potato/documents.py)) — liệt kê đầu vào, trích chữ từ tài liệu, đọc bản quét bằng V Flash, đọc các trang của ứng dụng web. Thư mục có quá nhiều bản quét được đọc ở nền cạnh các lượt đầu.
 2. **Bản quy tắc** ([brief.py](../kit/potato/brief.py)) — V Pro soạn quy tắc làm việc từ đề và các điều khoản. Bài web không chờ bước này.
 3. **Vòng lặp** ([agent.py](../kit/potato/agent.py)) — V Pro chọn một tool mỗi lượt. Lịch sử cũ được rút gọn trong [context.py](../kit/potato/context.py).
-4. **Rà soát** ([audit.py](../kit/potato/audit.py), [second.py](../kit/potato/second.py)) — trước thay đổi đầu tiên không thể hoàn tác hoặc trước `finish`, một lượt gọi riêng xem lại các quyết định. Với bài chỉ có tệp, V Pro viết thêm một lời giải bằng code để so từng giá trị.
+4. **Rà soát** ([audit.py](../kit/potato/audit.py), [second.py](../kit/potato/second.py)) — trước thay đổi đầu tiên không thể hoàn tác hoặc trước `finish`, một lượt gọi riêng xem lại các quyết định. Ở chương trình X11, nút bấm cho một dòng đã chọn từ lần gọi trước cũng được xem lại. Với bài chỉ có tệp, V Pro viết thêm một lời giải bằng code để so từng giá trị.
 5. **Kiểm tra trước khi dừng** — [verify.py](../kit/potato/verify.py) xem tệp có đủ và mở được. [shape.py](../kit/potato/shape.py) so với mẫu trong đề. [codes.py](../kit/potato/codes.py) tìm mã không có trong nguồn. [quotes.py](../kit/potato/quotes.py) so các trường phải chép nguyên văn. Chỗ lệch về định dạng chỉ được nêu một lần, đề yêu cầu đúng như vậy thì model vẫn dừng được.
 
 ### Đọc ảnh và bản quét
@@ -65,9 +66,13 @@ Model không dùng tọa độ. [desktop.py](../kit/potato/desktop.py) chụp c�
 
 Bước không chắc chắn thì các bước sau trong cùng lần gọi dừng lại, ví dụ khi trang đổi, khi ô bị khóa hoặc khi danh sách mới mở mà chưa chọn. Số của một dòng chỉ còn dùng được khi chỗ đó vẫn là cùng một bản ghi.
 
+Ba lỗi khi gửi biểu mẫu bị giữ lại một lần kèm lời giải thích, đề yêu cầu đúng như vậy thì model vẫn gửi được: tên trường thiếu phần đầu (`NOI_DUNG` thay cho `MOI[NOI_DUNG]`), thư y hệt một thư máy chủ đã nhận, và địa chỉ thư hơi khác mọi địa chỉ đã thấy.
+
 ### Khi có lỗi
 
 - **Gateway** ([model_calls.py](../kit/potato/model_calls.py)) — cả lượt chạy mở tối đa 4 yêu cầu cùng lúc. Yêu cầu chưa có chữ đầu tiên sau 10 giây thì gửi thêm một bản và lấy bản đến trước. Lỗi tạm thời thì chờ rồi hỏi lại. V Pro ngừng phục vụ quá 45 giây thì V Flash làm thay.
+- **Hết hạn mức** (HTTP 429) — bình thường thì chờ sang phút mới. Nếu chờ xong chỉ còn dưới 180 giây thì V Flash làm các lượt cho đến hết phút đó. Chờ quá 60 giây mà V Pro vẫn từ chối thì coi như hết hạn mức ngày: V Flash làm từng đợt 120 giây, sau mỗi đợt V Pro được thử lại một lần.
+- **Đáp án đã xong** ([kept.py](../kit/potato/kept.py)) — khi một lượt rà soát giữ lại `finish`, thư mục kết quả được chép ra. Nếu hết giờ giữa lúc làm lại dở dang thì bản chép được trả về. V Flash không làm thay ở bước này.
 - **Harness** ([safety.py](../kit/potato/safety.py)) — phần trợ giúp nào hỏng thì chỉ mất phần đó. Trace ghi ở `harness_errors`. Lỗi thoát ra tới Harbor làm bài được 0 điểm, nên lượt chạy luôn kết thúc bình thường và giữ phần đã làm.
 
 ---

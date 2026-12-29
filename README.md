@@ -5,6 +5,7 @@
     Python agent harness trên <strong>Harbor</strong> cho <strong>VNPT AI Hackathon 2026 · Track 2</strong>.<br />
     Điều phối model VNPT AI giải tác vụ đa phương thức trong container Docker: dữ liệu, tài liệu, web và giao diện desktop.
   </p>
+  <p>Điểm Public-100 chính thức cao nhất: <strong>99,4</strong> (V4.7, 29/12/2026).</p>
   <p>
     <a href="docs/guide.md">Tài liệu chi tiết</a> ·
     <a href="ROADMAP.md">Lộ trình &amp; Benchmark</a> ·
@@ -20,7 +21,7 @@
 - **Đọc web có cấu trúc** — `web_get` tự dùng phiên có sẵn của đề để trích bảng, liên kết, biểu mẫu và tải tệp đính kèm (hỗ trợ đọc theo lô với `web_batch=true`).
 - **Điều khiển Desktop (X11 & HTTP)** — `look` chụp cả trang và đánh số từng điều khiển, `act` làm tới 20 bước một lần (bấm, điền ô, chọn, ngày giờ, kéo thả, phím), `read_records` đọc nhiều bản ghi trong một lần gọi. Model không dùng tọa độ.
 - **Kiểm soát đầu ra & lập kế hoạch (V4.x)** — Mặc định bật lập kế hoạch theo đầu ra (`delivery_planning`), checkpoint tiến độ (`progress_checkpoints`), kiểm tra ngay sau khi ghi (`post_write_verify`) và phục hồi cắt trần `finish_reason=length`. Trước khi dừng, đáp án được so với mẫu trong đề và với dữ liệu nguồn.
-- **Chịu lỗi** — Yêu cầu bị treo được gửi lại sau khoảng 10 giây, V Flash làm thay khi V Pro ngừng phục vụ, một phần trợ giúp hỏng không làm mất bài.
+- **Chịu lỗi** — Yêu cầu bị treo được gửi lại sau khoảng 10 giây, V Flash làm thay khi V Pro ngừng phục vụ hoặc hết hạn mức lúc sắp hết giờ, một phần trợ giúp hỏng không làm mất bài. Đáp án đã xong được giữ lại nếu lần làm lại bị dở dang.
 
 ## Cài đặt & Chạy nhanh
 
@@ -62,7 +63,7 @@ track2 run -p tasks/examples -n 1 \
 Một lô là một lượt chạy liền cả 100 bài với một cấu hình. Không sửa `kit/potato` khi lô chưa xong. Lớp `potato.final:FinalPotato` bật sẵn mọi tuỳ chọn đã thử, nên lệnh không cần `--ak`. Đây cũng là lớp nộp ở vòng 2. Chạy từ `kit/`:
 
 ```bash
-track2 batch run --batch-id <tên lô> -n 3 --env-file .env.team \
+track2 batch run --batch-id <tên lô> -n 1 --env-file .env.team \
   --agent-import-path potato.final:FinalPotato
 
 # Chạy tiếp lô bị ngắt, từ cùng thư mục và cùng mã nguồn
@@ -72,7 +73,15 @@ track2 batch resume <tên lô> --env-file .env.team
 track2 submit pack <tên lô> --harness-version <mã commit> --env-file .env.team
 ```
 
-Giữ `-n 3`: mỗi khóa có 200.000 token mỗi phút cho cả ba model. Bốn bài D5 chạy cùng lúc đã chạm trần này và có bài phải chờ tới 159 giây trong hạn 600 giây.
+Giữ `-n 1` và chỉ để một máy dùng key. Từ 27/12/2026 cổng chặn theo từng model, phần thừa của model này không dùng được cho model kia:
+
+| Hạn mức | V Flash | V Swift | V Pro |
+|---|---|---|---|
+| Public, token mỗi phút của cả đội | 80.000 | 66.700 | 53.300 |
+| Public, token mỗi ngày của cả đội | 60 triệu | 50 triệu | 40 triệu |
+| Vòng 2, token mỗi phút của một task | 120.000 | 100.000 | 80.000 |
+
+Một lô `-n 1` mất khoảng 5 giờ rưỡi và dùng 17–20 triệu token V Pro, nên mỗi ngày chạy được tối đa hai lô. Hạn mức ngày đặt lại lúc 0 giờ. Máy phải cắm sạc và không được ngủ trong lúc chạy. [Số đo với `-n 1` và `-n 3`](ROADMAP.md#v47--sửa-theo-lỗi-của-lô-chạy-bản-gui).
 
 ### Đóng gói bài nộp vòng 2
 
@@ -88,7 +97,7 @@ Lệnh lấy mã từ commit cuối, dựng image `linux/amd64`, tự kiểm v�
 ROUND2_IMAGE=potato-round2:v1 track2 run -p tasks/examples --agent-import-path simulate:ImageAgent
 ```
 
-Số yêu cầu, token và số lần bị từ chối của mỗi bài nằm trong `agent/round2.json`.
+Số yêu cầu, token và số lần bị từ chối của mỗi bài nằm trong `agent/round2.json`. Bộ giả lập chỉ chặn theo tổng 300.000 token mỗi phút, chưa chia theo từng model như cổng thật.
 
 ### Theo dõi quota VNPT
 
@@ -116,7 +125,7 @@ Các tuỳ chọn dưới đây mặc định tắt ở lớp `Potato`. Lớp `F
 | `python_state` / `stream` | Nhắc tên biến đang có trong `run_python`; nhận câu trả lời theo dòng để phát hiện yêu cầu bị treo |
 | `prefetch` + `documents` | Đọc sẵn tệp, trang và bản quét của đề trước lượt đầu; thêm tool `read_documents` |
 | `double_read` | V Swift đọc thêm lần thứ hai các bộ ảnh, bản quét tối đa 10 trang; chỗ hai bản đọc khác nhau được ghi cạnh nội dung, bản đọc giống nhau thì không cần mở lại |
-| `stand_in` | Model làm thay khi model chính ngừng phục vụ quá 45 giây hoặc bị từ chối |
+| `stand_in` | Model làm thay khi model chính ngừng phục vụ quá 45 giây, bị từ chối, hết hạn mức ngày, hoặc hết hạn mức phút lúc sắp hết giờ |
 | `web_python` + `site_data` | Hàm đọc trang trong `run_python`; đọc sẵn cả trang nội bộ, form và tệp đính kèm |
 | `brief` | V Pro soạn quy tắc làm việc từ các điều khoản trước lượt đầu |
 | `parallel_brief` | Bài web không chờ bản quy tắc: các lượt đầu đọc dữ liệu, quy tắc được đưa vào khi soạn xong |
@@ -135,7 +144,7 @@ Các tuỳ chọn dưới đây mặc định tắt ở lớp `Potato`. Lớp `F
 ├── kit/potato/      # Mã nguồn agent harness (agent, tools, context, desktop, web, verify)
 ├── round2/          # Bài nộp vòng 2: Dockerfile, đóng gói và chạy thử trong image
 ├── tests/           # Bộ unit test ngoại tuyến
-├── ROADMAP.md       # Lộ trình phát triển và kết quả benchmark V0–V4.6
+├── ROADMAP.md       # Lộ trình phát triển và kết quả benchmark V0–V4.7
 ├── RESEARCH_V2B.md  # Nghiên cứu điều khiển desktop và phản hồi ảnh
 └── V0.md            # Kết quả baseline ban đầu
 ```

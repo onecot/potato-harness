@@ -576,11 +576,11 @@ Kết quả kiểm tra ngày 26/12/2026:
 - Bước tự kiểm của BTC báo `OK 3.12.16 harbor 0.27.0`. Tệp `image.tar.gz` nặng 294,5 MB, `code.zip` nặng 0,5 MB, mã trong hai tệp giống hệt nhau.
 - Sáu bài mẫu có chấm, mỗi nhóm D1–D6 một bài, chạy bên trong image: cả sáu đều được 1,0.
 - Chín bài Public nặng (D2–D5, có hai bài màn hình, một bài thư và bốn bài nhiều ảnh quét), cũng chạy trong image: sáu bài tệp trùng với đáp án tự tính, ba bài còn lại trùng với bài của lô V4.3 đã kiểm tra tay.
-- Cả 15 lượt chạy trong image mở nhiều nhất 4 yêu cầu cùng lúc, 14 yêu cầu và 125 nghìn token mỗi phút (hạn mức là 5, 30 và 300 nghìn). Nạp harness mất 3–5 giây. Chín lượt có đo bộ nhớ dùng nhiều nhất 323 MB trong 4 GB.
+- Cả 15 lượt chạy trong image mở nhiều nhất 4 yêu cầu cùng lúc, 14 yêu cầu và 125 nghìn token mỗi phút (hạn mức là 5, 30 và 300 nghìn, trong đó V Pro chỉ được 80 nghìn token mỗi phút). Nạp harness mất 3–5 giây. Chín lượt có đo bộ nhớ dùng nhiều nhất 323 MB trong 4 GB.
 
 Lô Public-100 với đúng bản này, `v45-20261226-a`, chạy ngày 26/12/2026 trong 2 giờ 5 phút với `-n 3`. Bảng xếp hạng chính thức ghi **98,3 điểm** (nộp lúc 16:37 ngày 26/12/2026, bản tài liệu trước ghi nhầm 98,7), lô V4.3 được 90,7. Cả lô dùng 17,0 triệu token đầu vào và 1,6 triệu token đầu ra. Mã của lô là commit `b425cac`, gắn tag `v4.5-98.7` (tên tag giữ nguyên).
 
-Khoản chờ do hết hạn mức trong các lượt chạy thử bên trong image đến từ việc chạy tới 6 bài cùng lúc trên một key, nên lô vẫn giữ `-n 3`.
+Khoản chờ do hết hạn mức trong các lượt chạy thử bên trong image đến từ việc chạy tới 6 bài cùng lúc trên một key, nên lô vẫn giữ `-n 3`. Từ 27/12/2026 cổng chặn theo từng model và cách chạy này không còn phù hợp, xem [V4.7](#v47--sửa-theo-lỗi-của-lô-chạy-bản-gui).
 
 ### V4.6 · Dạng bài mới và ba lần chạy giống nhau
 
@@ -645,11 +645,11 @@ Bài hết giờ có lời giải thứ hai gọi V Pro 6 lần trong 261 giây,
 - Trang cùng địa chỉ và cùng cỡ nhưng có trên 15% hàng chữ mới thì được đọc lại.
 - Thanh tìm kiếm có nhiều ô, danh sách chọn hoặc ô ngày không bị coi là thay đổi dữ liệu.
 
-Bản ghép chỉ mới qua bộ test offline, chưa chạy với model.
+Lúc ghép, bản này chỉ mới qua bộ test offline. V4.7 đi tiếp từ đây và đã chạy đủ Public-100.
 
 ### V4.7 · Sửa theo lỗi của lô chạy bản GUI
 
-Nhánh `potato-v4.7` đi tiếp từ bản ghép ở trên.
+**Kết quả: 99,4 điểm**, cao nhất tới nay. Nhánh `potato-v4.7` đi tiếp từ bản ghép ở trên và đã được gộp vào `main` ngày 29/12/2026. Mã của lô 99,4 là commit `fa13fa1`. Hàm `version()` chưa đổi, nên trace vẫn ghi phiên bản 4.6.
 
 | Lỗi đã gặp | V4.7 |
 |---|---|
@@ -658,10 +658,47 @@ Nhánh `potato-v4.7` đi tiếp từ bản ghép ở trên.
 | Lượt rà soát bài màn hình chỉ thấy số của nút, không biết quyết định là gì | Người rà soát đọc cả ghi chú của model. Trong 12 lượt chạy X11 đã lưu, ghi chú luôn có đủ quyết định trước thay đổi đầu tiên |
 | `d5.ho-so-du-thau.s0100` gửi `NOI_DUNG` thay cho `MOI[NOI_DUNG]`, thư bị trống | Form thiếu phần đầu của tên trường bị giữ lại một lần, kèm tên đầy đủ |
 | `d5.ho-so-du-thau.s0100` gửi hai thư giống hệt nhau, vì trang của thư gốc không hiện thư trả lời | Biểu mẫu có đoạn văn đã được máy chủ nhận thì lần gửi lại y hệt bị giữ một lần, kèm lời nhắc xem mục đã gửi |
+| `d3.ra-soat-du-lieu-ca-nhan.s0100` và `d4.hoa-don-viet-tay.s0100` đã lưu đáp án đúng, sau đó V Flash làm thay V Pro và làm hỏng | V Flash không làm thay sau khi rà soát giữ lại `finish`. `kept.py` chép kết quả ra và trả về nếu hết giờ khi đang làm lại dở dang |
+| `d5.cap-nhat-thong-tin-khach.s0102` gửi thư tới địa chỉ bị chép sai | Địa chỉ hơi khác mọi địa chỉ đã thấy bị giữ lại một lần trước khi gửi |
+| `d2.duyet-chi-quy.s0100` chọn dòng ở một lần gọi, bấm nút duyệt ở lần gọi sau, nên lượt rà soát không thấy quyết định | Harness nhớ dòng và lý do đã chọn từ lần gọi trước. Trên 41 lượt chạy X11 đã lưu, quy tắc này chỉ bắt đúng lỗi thật |
+| Cổng trả HTTP 401 cho V Flash trong khoảng một phút, bốn bài dừng ngay | Coi là lỗi tạm thời: model kia làm thay rồi hỏi lại |
+| Hết hạn mức ngày của V Pro thì mỗi đợt phải chờ 150 giây | Sau một phút mới mà vẫn bị từ chối thì V Flash làm thay. V Pro trả lời lại được thì bỏ ghi nhớ này |
 
 Lô Public-100 `v47-20261228-a` chạy ngày 28/12/2026 trong 2 giờ 42 phút với `-n 3`, dùng 21,9 triệu token. Bảng xếp hạng chính thức ghi **96,8 điểm**, thấp hơn 98,3 của V4.5. Mã của lô là commit `3ae3951`.
 
-So với đáp án của lô V4.5 (so sánh nội bộ, không phải điểm chính thức), 4 bài kém hơn rõ và 3 bài có vẻ tốt hơn. Ở `d3.ra-soat-du-lieu-ca-nhan.s0100` và `d4.hoa-don-viet-tay.s0100`, đáp án đã lưu đúng, sau đó V Flash làm thay V Pro và làm hỏng. Commit `261c22e` sửa lỗi này, đã qua bộ test offline nhưng chưa chạy với model và không nằm trong lô trên.
+So với đáp án của lô V4.5 (so sánh nội bộ, không phải điểm chính thức), 4 bài kém hơn rõ và 3 bài có vẻ tốt hơn. Ở `d3.ra-soat-du-lieu-ca-nhan.s0100` và `d4.hoa-don-viet-tay.s0100`, đáp án đã lưu đúng, sau đó V Flash làm thay V Pro và làm hỏng. Commit `261c22e` sửa lỗi này sau khi lô trên đã chạy.
+
+Lô Public-100 `v47-fa13fa1-1229` chạy ngày 29/12/2026 từ 00:02 tới 05:27 với `-n 1`. Cả 100 bài kết thúc bình thường, không bài nào lỗi hoặc hết giờ. Bảng xếp hạng chính thức ghi **99,4 điểm** (nộp lúc 08:16 cùng ngày).
+
+| | V4.6 bản GUI, `v46-e7629ec-1227c` | V4.7, `v47-20261228-a` | V4.7, `v47-fa13fa1-1229` |
+|---|---|---|---|
+| Commit | `e7629ec` | `3ae3951` | `fa13fa1` |
+| Số bài chạy cùng lúc | 1 | 3 | 1 |
+| Điểm chính thức | 96,8 | 96,8 | **99,4** |
+| Thời gian cả lô | 5 giờ 29 phút | 2 giờ 42 phút | 5 giờ 25 phút |
+| Tổng thời gian chờ hạn mức | 6.505 giây | 12.018 giây | 3.014 giây |
+| Lượt V Flash làm thay | 11 lượt ở 2 bài | 112 lượt ở 27 bài | 19 lượt ở 6 bài |
+| Tổng token | 22,3 triệu | 21,9 triệu | 21,3 triệu |
+
+Lô thứ hai và lô thứ ba khác nhau cả về mã lẫn số bài chạy cùng lúc, nên không tách được phần nào của 2,6 điểm đến từ đâu. Hai lô `-n 1` thì chỉ khác mã. Mỗi bản mới chạy một lô nên chênh lệch này còn có phần may rủi.
+
+**Hạn mức theo từng model.** Từ 27/12/2026 cổng chia token mỗi phút theo tỷ lệ 6:5:4: V Flash 80.000, V Swift 66.700, V Pro 53.300. V Pro làm gần hết việc nhưng có ít nhất. Khi chạy 3 bài cùng lúc, các bài giành nhau phần của V Pro và mất thời gian chờ trong hạn 570 giây. Vì vậy lô Public nên chạy `-n 1`. Ở vòng 2 mỗi task có hạn mức riêng, V Pro được 80.000.
+
+**Còn lại.** `d5.ho-so-du-thau.s0100` lúc ghi mã loại hồ sơ (`GPKD`), lúc ghi mã tệp (`tl_100_01`) vào trường `hop_le`. Độ ổn định qua ba lần chạy chưa được đo ở bản này, trong khi phần đó chiếm 20 điểm ở vòng 2.
+
+### Điểm chính thức của các lô Public-100
+
+| Nộp lúc | Lô | Bản | Điểm | Ghi chú |
+|---|---|---|---|---|
+| 26/12 10:52 | `v43-20261226-c` | V4.3, `b50c0cc` | 90,7 | 4 bài cùng lúc |
+| 26/12 16:37 | `v45-20261226-a` | V4.5, `b425cac` | 98,3 | `-n 3`, trước khi cổng chặn theo từng model |
+| 27/12 13:41 | `v46-e7629ec-1227` | V4.6 bản GUI, `e7629ec` | 91,0 | `-n 3`, máy ngủ giữa chừng, 9 bài bị ngắt |
+| 27/12 20:47 | `v46-e7629ec-1227c` | V4.6 bản GUI, `e7629ec` | 96,8 | `-n 1` |
+| 28/12 11:33 | `v47-20261228-a` | V4.7, `3ae3951` | 96,8 | `-n 3` |
+| 28/12 14:32 | `v46-20261228-a` | V4.6 | 92,2 | Chưa ghi lại mã commit và cách chạy |
+| 29/12 08:16 | `v47-fa13fa1-1229` | V4.7, `fa13fa1` | **99,4** | `-n 1` |
+
+### Chọn thay đổi theo dấu hiệu trong log
 
 Chọn **một** dòng phù hợp. Nếu không gặp lỗi tương ứng, bỏ qua.
 
