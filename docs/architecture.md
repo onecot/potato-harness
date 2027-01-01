@@ -1,6 +1,6 @@
 # Potato V4.7 Architecture
 
-Potato is a Python agent harness (~18.4k LOC across 32 modules in [`kit/potato/`](../kit/potato)) built on [Harbor](https://github.com/harbor-framework/harbor) 0.27.0 for **VNPT AI Hackathon 2026: Sovereign Intelligence, NOW! — Track 2 "The Builder"**.
+Potato is a Python agent harness (~18.4k LOC across 32 modules in [`kit/potato/`](../kit/potato)) built on [Harbor](https://github.com/harbor-framework/harbor) 0.27.0 for **[VNPT AI Hackathon 2026: Sovereign Intelligence, NOW! — Track 2 "The Builder"](https://vnptai.io/sovereign-intelligence-now)**.
 
 Every task runs inside an isolated Docker container with a 600-second deadline and access to three rate-limited VNPT models (`V Pro`, `V Flash`, `V Swift`). Potato keeps deterministic work (file I/O, OCR prep, control detection, schema checks, budget pacing) in Python code so model tokens go exclusively to reasoning, coding, and decisions.
 
@@ -74,3 +74,11 @@ Total: **21.3M tokens** across 100 tasks (mean **213k**, median **163k**; slowes
 | **V4.0–V4.3** | Budget checkpoints, post-write verification, delivery planning, PDF page rendering & bounded file copy |
 | **V4.4–V4.5** | Second-solution cross-check, code/ID & quote validators, dual-model OCR, `FinalPotato`, Docker Round 2 packaging & simulator |
 | **V4.6–V4.7** | 2x scan upscaling, temp-0 OCR, GUI audit gate, multi-tab/X11 fixes, output snapshotting, per-model 429 fallback & quota recovery (**99.4/100**) |
+
+## 5. Synthetic Evaluation & Offline Simulation
+
+Because the 100-task Public Test shipped without local graders and API quotas were tightly capped, we built three layers of synthetic evaluation:
+
+- **13 synthetic Harbor benchmark tasks ([`benchmarks/synthetic/`](../benchmarks/synthetic/README.md)):** Procedurally generated tasks (`make.py`) with oracle solutions, independent graders (`grade.py`/`gold.json`), and anti-leakage checks across 5 File, 5 Web, and 3 GUI/Desktop scenarios.
+- **In-memory UI & web simulators ([`tests/fake_browser.py`](../tests/fake_browser.py), [`tests/fake_window.py`](../tests/fake_window.py)):** Drive 712 fast offline unit/integration tests covering duplicate-approval blocking, stale mark rejection, multi-tab navigation, and Tkinter widgets with zero API cost.
+- **Synthetic 13 px OCR ablation & Round 2 simulator ([`kit/potato/pictures.py`](../kit/potato/pictures.py), [`round2/simulate.py`](../round2/simulate.py)):** Quantified 2× scan upscaling (24.7% → 4.0% error rate), `temp=0` repeatability (32/32), and offline container/rate-limit headroom before submission.

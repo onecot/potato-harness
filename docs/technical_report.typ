@@ -68,7 +68,7 @@
 #align(center)[
   #text(17pt, weight: "bold", fill: accent)[Technical Report: Potato Agent Harness]
   #v(-0.4em)
-  #text(10.2pt, fill: luma(60))[VNPT AI Hackathon 2026: Sovereign Intelligence, NOW! · Track 2 "The Builder"]
+  #text(10.2pt, fill: luma(60))[#link("https://vnptai.io/sovereign-intelligence-now")[VNPT AI Hackathon 2026: Sovereign Intelligence, NOW!] · Track 2 "The Builder"]
 ]
 
 = Team & Configuration

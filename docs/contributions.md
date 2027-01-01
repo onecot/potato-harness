@@ -4,11 +4,11 @@ This document separates team-level results from individual engineering ownership
 
 ## Team Overview
 
-**Project:** Potato — AI Agent Harness Engineering (VNPT AI Hackathon 2026: Sovereign Intelligence, NOW! — Track 2 "The Builder", Dec 23–30, 2026).
+**Project:** Potato Harness — Python AI Agent Harness ([VNPT AI Hackathon 2026: Sovereign Intelligence, NOW! — Track 2 "The Builder"](https://vnptai.io/sovereign-intelligence-now), Dec 23–30, 2026).
 
 | Member | GitHub | Role | Commits on `main` | Primary Ownership |
 |---|---|---|---|---|
-| **Lê Minh Tân** | [`@onecot`](https://github.com/onecot) | Co-author · Core Harness, Tooling, GUI Grounding & Resilience | 44 | Agent loop foundation (V1–V3), stateful Python, initial web/desktop & OpenCV grounding, GUI audit & reliability fixes, gateway 429 fallback, quota tracking, offline demo, CI & technical report |
+| **Lê Minh Tân** | [`@onecot`](https://github.com/onecot) | Co-author · Core Harness, Tooling, GUI Grounding, Synthetic Eval & Resilience | 44+ | Agent loop foundation (V1–V3), stateful Python, initial web/desktop & OpenCV grounding, GUI audit & reliability fixes, gateway 429 fallback, 13 synthetic Harbor benchmark tasks, quota tracking, offline demo, CI & technical report |
 | **Nguyễn Đăng Quốc Thịnh** | [`@vngthin`](https://github.com/vngthin) | Co-author · Multi-Model Pipeline, OCR/Docs, Verification & Packaging | 105 | Prefetch/OCR pipeline, dual-model reading, rule brief, independent 2nd solver, deterministic validators, deep GUI/Tk/web expansion, request hedging, `FinalPotato` & Round 2 Docker packaging/simulator |
 
 ---
@@ -28,7 +28,8 @@ This document separates team-level results from individual engineering ownership
   - Built pre-finish structural output verification (`dbe755a`) and opt-in `V Flash` document fact extraction (`d86cc4a`).
   - Hardened streaming and rate-limit recovery: separated stream refusals from transient outages (`a30c903`, `fa8cf45`, `1d10779`), enabled `V Flash` fallback while `V Pro` is minute-throttled (`b92c4b2`), and fixed daily-quota recovery once `V Pro` answers again (`fa13fa1` — the 99.4/100 commit).
   - Fixed second-solution diffing for renamed Excel sheets and nested record ordering (`36fdf6c`, `f4c3bc3`).
-- **Developer tooling, CI & documentation ([`scripts/vnpt_quota.py`](../scripts/vnpt_quota.py), [`scripts/number_controls.py`](../scripts/number_controls.py), [`.github/workflows/tests.yml`](../.github/workflows/tests.yml), [`docs/`](.)):**
+- **Synthetic evaluation, developer tooling, CI & documentation ([`benchmarks/synthetic/`](../benchmarks/synthetic/README.md), [`scripts/vnpt_quota.py`](../scripts/vnpt_quota.py), [`scripts/number_controls.py`](../scripts/number_controls.py), [`.github/workflows/tests.yml`](../.github/workflows/tests.yml), [`docs/`](.)):**
+  - Designed and built the 13-task synthetic Harbor benchmark suite (5 File, 5 Web, 3 GUI/Desktop) with procedural generators (`make.py`), oracle solutions, independent graders, and anti-leakage checks to validate generalization beyond Public-100.
   - Built the local SQLite VNPT token usage tracker (`ee06621`, `f64b381`), standalone offline OpenCV control-detection demo (`c005cd1`), cross-platform test fixes & GitHub Actions CI (`13df589`, `8e2a4a3`, `24662dd`), and the technical report (`b08e12f`).
 
 ### Nguyễn Đăng Quốc Thịnh (`@vngthin`)

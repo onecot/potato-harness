@@ -1,6 +1,6 @@
 # Running Potato on Competition Tasks
 
-This guide covers running Potato with the official starter kit and a VNPT AI API key (neither is included in this repository). To run the 712 offline tests or the visual control-detection demo without credentials or Docker, see the [README](../README.md#tests--repository).
+This guide covers running Potato with the official starter kit and a VNPT AI API key (neither is included in this repository). To run the 712 offline tests or the visual control-detection demo without credentials or Docker, see the [README](../README.md#testing).
 
 ## Setup
 
