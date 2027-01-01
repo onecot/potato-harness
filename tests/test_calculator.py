@@ -2,7 +2,7 @@
 
 import json
 import sys
-from unittest import IsolatedAsyncioTestCase, TestCase, skipIf
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock
 
 from harbor.environments.base import ExecResult
@@ -52,9 +52,10 @@ class ProblemTest(TestCase):
                 self.assertIn(reason, problem(code) or "")
 
 
-@skipIf(sys.platform == "darwin", "macOS refuses the memory limit that the calculator sets")
 class CalculateTest(IsolatedAsyncioTestCase):
     async def run_code(self, code):
+        if sys.platform == "darwin":
+            self.skipTest("The calculator runs with a Linux address space limit.")
         env = AsyncMock()
         env.exec.side_effect = run_local
         return await calculate(code, env, 30)
