@@ -4,10 +4,10 @@
   <p>AI agent harness engineering in Python for Vietnamese documents, web apps and desktop software.</p>
   <p><strong>99.4 / 100</strong> on the Public Test of VNPT AI Hackathon 2026: Sovereign Intelligence, NOW! — Track 2 "The Builder".</p>
   <p>
-    <a href="docs/bao_cao/bao_cao_ky_thuat.pdf">Technical report (PDF, Vietnamese)</a> ·
-    <a href="docs/guide.md">Design notes (VI)</a> ·
-    <a href="docs/history/ROADMAP.md">Development log (VI)</a> ·
-    <a href="README.vi.md">Tiếng Việt</a>
+    <a href="docs/technical_report.pdf">Technical report (PDF)</a> ·
+    <a href="docs/architecture.md">Architecture</a> ·
+    <a href="docs/contributions.md">Contributions</a> ·
+    <a href="docs/usage.md">Usage</a>
   </p>
   <a href="https://github.com/onecot/potato-agent/actions/workflows/tests.yml"><img src="https://github.com/onecot/potato-agent/actions/workflows/tests.yml/badge.svg" alt="Tests" /></a>
 </div>
@@ -32,22 +32,9 @@ PYTHONPATH=kit uv run --python 3.12 --with-requirements requirements-gui.txt scr
 
 ## How it works
 
-```mermaid
-flowchart TD
-    A[Task] --> B["Read ahead: files, scans, web pages, first screen"]
-    B --> C["Working rules from the task's own documents"]
-    C --> D["Main loop: V Pro picks one action per turn"]
-    D <--> E["Shell, stateful Python, web forms, screen actions"]
-    D --> F["Review before the first change that cannot be undone"]
-    F --> D
-    D --> G["Checks by code: files, format, IDs, exact quotes"]
-    D -.-> H["File tasks: a second, independent solution"]
-    H --> G
-    G -- "something is off" --> D
-    G --> I[Done]
-```
+![Potato V4.7 multi-model harness pipeline](assets/architecture.png)
 
-V Pro makes the decisions. V Flash reads scans, reviews the work and takes over when V Pro is unavailable. V Swift gives a second reading of small sets of scans.
+V Pro makes the decisions. V Flash reads scans, reviews the work and takes over when V Pro is unavailable. V Swift gives a second reading of small sets of scans. See [docs/architecture.md](docs/architecture.md) for the full design and [docs/technical_report.pdf](docs/technical_report.pdf) for the technical report.
 
 ### Where checks matter
 
@@ -71,7 +58,7 @@ Each submission covered the same 100 public tasks, with one run per task. The ta
 | V4.6 | 96.8 | More file types, GUI review. Run after the gateway's limits became stricter |
 | **V4.7** | **99.4** | Fixes for the errors found in the V4.6 logs |
 
-All 100 tasks finished within the deadline on [the 99.4 run](docs/history/ROADMAP.md#điểm-chính-thức-của-các-lô-public-100). The agent averaged 213,000 tokens per task. The slowest task took 543 of the 600 seconds. The harness here matches [commit `fa13fa1`](https://github.com/onecot/potato-agent/commit/fa13fa110b536a61baf0959fac4068694dab2251).
+All 100 tasks finished within the deadline on [the 99.4 run](docs/architecture.md#4-public-100-evaluation--progression). The agent averaged 213,000 tokens per task. The slowest task took 543 of the 600 seconds. The harness here matches [commit `fa13fa1`](https://github.com/onecot/potato-agent/commit/fa13fa110b536a61baf0959fac4068694dab2251).
 
 **Evaluation notes.** Each scored batch ran once per task on the 100-task Public Test suite (three-run variance was not measured). A subsequent revision scored 98.6 on a single Public Test run; this repo pins the 99.4 harness (`fa13fa1`).
 
@@ -85,7 +72,7 @@ uv pip install -r round2/requirements.txt -c round2/constraints.txt kit/potato/w
 PYTHONPATH=kit python -m unittest discover -s tests
 ```
 
-Running the agent on real tasks needs the organiser's starter kit and a VNPT AI key. Neither is included. See [docs/usage.md](docs/usage.md) (Vietnamese).
+Running the agent on real tasks needs the organiser's starter kit and a VNPT AI key. Neither is included. See [docs/usage.md](docs/usage.md).
 
 ## Repository
 
@@ -94,10 +81,10 @@ Running the agent on real tasks needs the organiser's starter kit and a VNPT AI 
 | [`kit/potato/`](kit/potato) | The harness. Start with [`agent.py`](kit/potato/agent.py) for the loop and [`final.py`](kit/potato/final.py) for the scored configuration |
 | [`tests/`](tests) | Offline tests, with a fake browser and a fake desktop program |
 | [`round2/`](round2) | Docker image, packaging and a simulator of the contest's limits |
-| [`docs/`](docs) | Technical report, design notes and the development log (Vietnamese) |
+| [`docs/`](docs) | [Technical report](docs/technical_report.pdf), [architecture](docs/architecture.md), [contributions](docs/contributions.md), and [usage](docs/usage.md) |
 
 ## Team
 
-Built between 23 and 30 December 2026 by Potato, a team of three. Code by [@onecot](https://github.com/onecot) and [@vngthin](https://github.com/vngthin).
+Built between 23 and 30 December 2026 by [@onecot](https://github.com/onecot) and [@vngthin](https://github.com/vngthin). See [docs/contributions.md](docs/contributions.md) for individual module ownership.
 
 Potato runs on [Harbor](https://github.com/harbor-framework/harbor). It bundles `openpyxl` and `et_xmlfile` (MIT).

@@ -1,26 +1,26 @@
-# Potato V4.7: gói cho vòng 2, Track 2 The Builder
+# Potato V4.7 — Round 2 Docker Package
 
-Harness viết bằng Python cho Harbor 0.27.0. BTC gọi lớp ghi trong `submission.json`, không cần tuỳ chọn nào.
+Python agent harness for Harbor 0.27.0. The entrypoint is declared in `submission.json` (`potato.final:FinalPotato`) and requires no extra CLI arguments.
 
-## Dựng image từ mã nguồn này
+## Build the Image
 
-Chạy trong thư mục đã giải nén, trên Linux hoặc WSL, máy có mạng:
+Run from the extracted package directory on Linux or WSL with internet access:
 
 ```bash
 docker build --platform linux/amd64 -t potato-round2:v1 .
 ```
 
-`requirements.txt` ghi các thư viện dùng trực tiếp. `constraints.txt` khoá phiên bản của mọi thư viện đi kèm, đúng như image đội đã dựng.
+`requirements.txt` lists direct dependencies; `constraints.txt` pins all 116 transitive packages for reproducible builds.
 
-## Nội dung
+## Contents
 
-| Đường dẫn | Nội dung |
-| --- | --- |
-| `submission.json` | Lớp agent: `potato.final:FinalPotato` |
-| `potato/` | Mã harness, giống từng tệp với `/harness/potato` trong image |
-| `potato/final.py` | Cấu hình nộp: mọi tuỳ chọn đã thử đều bật sẵn |
-| `potato/wheels/` | `openpyxl` 3.1.5 và `et_xmlfile` 2.0.0 (giấy phép MIT), đưa vào môi trường task khi bài cần Excel |
-| `Dockerfile`, `requirements.txt`, `constraints.txt` | Cách dựng image |
-| `bao_cao_ky_thuat.pdf` | Báo cáo kỹ thuật |
+| Path | Description |
+|---|---|
+| `submission.json` | Agent entrypoint: `potato.final:FinalPotato` |
+| `potato/` | Harness source (identical to `/harness/potato` inside the image) |
+| `potato/final.py` | Scored V4.7 configuration with all verified features enabled |
+| `potato/wheels/` | Bundled `openpyxl` 3.1.5 and `et_xmlfile` 2.0.0 (MIT) for offline Excel tasks |
+| `Dockerfile`, `requirements.txt`, `constraints.txt` | Container build specification |
+| `bao_cao_ky_thuat.pdf` | Bundled technical report (produced by `round2/pack.py --report ...`) |
 
-Harness lấy địa chỉ gateway và key từ `model_connection`, tên model từ `VNPTAI_MODELS`. Model chính là V Pro. V Flash đọc ảnh và rà lại kết quả, V Swift đọc ảnh lần hai. Mỗi task mở tối đa 4 yêu cầu cùng lúc.
+The harness reads gateway credentials from Harbor's `model_connection` and resolves `V Pro`, `V Flash`, and `V Swift` by name from `VNPTAI_MODELS`, capping concurrency at 4 in-flight requests per task.
