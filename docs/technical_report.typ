@@ -45,7 +45,7 @@
   block(above: 1.25em, below: 0.55em, sticky: true, it)
 }
 
-#show raw: set text(font: ("New Computer Modern Mono", "DejaVu Sans Mono"), size: 1.04em)
+#show raw: set text(font: ("New Computer Modern Mono", "DejaVu Sans Mono"), size: 1.32em)
 #show link: set text(fill: accent)
 #set list(spacing: 0.55em, indent: 0.6em, body-indent: 0.55em)
 #set enum(spacing: 0.55em, indent: 0.6em, body-indent: 0.55em)
@@ -231,7 +231,7 @@ Table 4 tracks official Public-100 progression across major harness iterations, 
   ),
 )
 
-On the 99.4 batch, all 100 tasks finished within the 600-second deadline (slowest task: *543 s*), consuming *21.3M total tokens* (mean *213k*, median *163k* per task). Comparing `-n 3` vs. `-n 1` under per-model throttling confirmed that sequential execution cut quota wait time by 4× (from 12,018 s to 3,014 s) and reduced `V Flash` fallback turns from 112 to 19.
+On the 99.4 batch, all 100 tasks finished within the 600-second deadline (slowest task: *543 s*), consuming *21.3M total tokens* (mean *213k*, median *163k* per task). Comparing #box(`-n 3`) vs. #box(`-n 1`) under per-model throttling confirmed that sequential execution cut quota wait time by 4× (from 12,018 s to 3,014 s) and reduced `V Flash` fallback turns from 112 to 19.
 
 #figure(
   caption: [Public-100 task distribution (team-analyzed) and mean token consumption on the 99.4 V4.7 run.],
