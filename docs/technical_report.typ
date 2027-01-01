@@ -45,7 +45,7 @@
   block(above: 1.25em, below: 0.55em, sticky: true, it)
 }
 
-#show raw: set text(font: ("New Computer Modern Mono", "DejaVu Sans Mono"), size: 0.92em)
+#show raw: set text(font: ("New Computer Modern Mono", "DejaVu Sans Mono"), size: 1.04em)
 #show link: set text(fill: accent)
 #set list(spacing: 0.55em, indent: 0.6em, body-indent: 0.55em)
 #set enum(spacing: 0.55em, indent: 0.6em, body-indent: 0.55em)
