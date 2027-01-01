@@ -44,6 +44,7 @@ class Folders(IsolatedAsyncioTestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        self.root.chmod(0o755)  # Run by root, the second program works as another user and must get in.
         self.mine, self.other = self.root / "output", self.root / "work/1/output"
         self.mine.mkdir()
         self.other.mkdir(parents=True)

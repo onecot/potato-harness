@@ -503,14 +503,15 @@ class TestCLI(unittest.TestCase):
     def test_daily_model_breakdown_and_v12_rate_limits(self):
         from datetime import datetime
 
-        today = datetime.now().astimezone().date().isoformat()
+        now = datetime.now().astimezone()
+        today, zone = now.date().isoformat(), now.isoformat()[-6:]
         t_swift = make_trial_result(
             "id-today-swift",
             model_name="openai/vnptai-hackathon-2026/v-swift",
             n_input=3000,
             n_output=200,
         )
-        t_swift["finished_at"] = f"{today}T01:00:00+07:00"
+        t_swift["finished_at"] = f"{today}T01:00:00{zone}"
         t_pro = make_trial_result(
             "id-today-pro",
             trial_name="task.s0002__PRO",
@@ -519,7 +520,7 @@ class TestCLI(unittest.TestCase):
             n_input=4000,
             n_output=500,
         )
-        t_pro["finished_at"] = f"{today}T02:00:00+07:00"
+        t_pro["finished_at"] = f"{today}T02:00:00{zone}"
         jobs = temp_jobs_dir([t_swift, t_pro])
         rc, out = self._run(
             ["--state", str(self.tmp_db), "--jobs-dir", str(jobs), "--json"]

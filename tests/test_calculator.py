@@ -1,7 +1,8 @@
 """The calculator of browser sessions. The program runs locally in place of the task container."""
 
 import json
-from unittest import IsolatedAsyncioTestCase, TestCase
+import sys
+from unittest import IsolatedAsyncioTestCase, TestCase, skipIf
 from unittest.mock import AsyncMock
 
 from harbor.environments.base import ExecResult
@@ -51,6 +52,7 @@ class ProblemTest(TestCase):
                 self.assertIn(reason, problem(code) or "")
 
 
+@skipIf(sys.platform == "darwin", "macOS refuses the memory limit that the calculator sets")
 class CalculateTest(IsolatedAsyncioTestCase):
     async def run_code(self, code):
         env = AsyncMock()
