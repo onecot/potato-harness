@@ -20,7 +20,7 @@
   </p>
 </div>
 
-## Problem & constraints
+## Overview
 
 Given a Vietnamese office instruction inside an isolated Docker container, the agent must complete multi-step work across files, web portals, or desktop apps—graded strictly on final files and application state. All teams share the same fixed models; only the harness is evaluated.
 
