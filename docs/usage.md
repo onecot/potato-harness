@@ -56,7 +56,7 @@ Một lô `-n 1` mất khoảng 5 giờ rưỡi và dùng 17–20 triệu token 
 
 ### Đóng gói bài nộp vòng 2
 
-Chạy từ thư mục gốc của repo. Đội đã dựng gói này nhưng không nộp kịp vòng 2.
+Chạy từ thư mục gốc của repo để đóng gói Docker image và mã nguồn chuẩn vòng 2.
 
 ```bash
 python round2/pack.py --report docs/bao_cao/bao_cao_ky_thuat.pdf

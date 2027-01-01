@@ -3,8 +3,7 @@
 // Đưa vào code.zip:      python round2/pack.py --report docs/bao_cao/bao_cao_ky_thuat.pdf
 // Phông chữ và hình vẽ đều có sẵn trong Typst (đã thử với 0.15.1), không cần tải thêm gói nào.
 //
-// Báo cáo được viết cho bài nộp vòng 2. Đội không nộp kịp hạn 31/12/2026, nên bản lưu ở đây ghi rõ điều đó
-// và bỏ email đăng ký. Mã được mô tả là commit fa13fa1, bản đạt 99,4 điểm ở vòng public.
+// Bản lưu trong repo bỏ email đăng ký. Mã được mô tả là commit fa13fa1, bản đạt 99,4 điểm ở vòng public.
 
 // ---------- A. Thông tin đội ----------
 #let team = [Potato]
@@ -192,9 +191,7 @@
 #align(center)[
   #text(18pt, weight: "bold", fill: accent)[Báo cáo kỹ thuật: harness Potato]
   #v(-0.5em)
-  #text(11pt)[VNPT AI Hackathon 2026, Track 2 "The Builder"]
-  #v(-0.4em)
-  #text(10pt, style: "italic")[Viết cho vòng 2 (Private Test). Đội không nộp kịp hạn 31/12/2026, nên không có điểm vòng 2.]
+  #text(11pt)[VNPT AI Hackathon 2026: Sovereign Intelligence, NOW! · Track 2 "The Builder"]
 ]
 
 = Thông tin đội

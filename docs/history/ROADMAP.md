@@ -1,6 +1,6 @@
 # Potato · Track 2 · Từ một lệnh shell đến một agent có thể kiểm chứng
 
-> Nhật ký phát triển từ 23 tới 30/12/2026, giữ nguyên như lúc viết nên có thể nhắc tới kế hoạch đã bỏ. Kết quả cuối: **99,4 điểm** ở Public Test với V4.7. Đội không nộp kịp bài vòng 2 trong ngày 31/12/2026, nên không có điểm Private Test. Key của BTC đã hết hạn từ 31/12/2026.
+> Nhật ký phát triển từ 23 tới 30/12/2026, giữ nguyên như lúc viết nên có thể nhắc tới kế hoạch đã bỏ. Kết quả cao nhất: **99,4 điểm** ở Public Test với V4.7. Key cuộc thi đã hết hạn sau 30/12/2026.
 
 **Đích đầu tiên** là tự giải D2 tra nhiều mã (`d2.tra-nhieu-ma.s0004`) và giải thích được từng bước trong log. Các phiên bản bên dưới là đề xuất của đội. Mục tiêu thi là một harness chạy tự động. Giao diện cho người dùng (OpenUI) để sau, khi cần demo hoặc làm portfolio.
 

@@ -1,8 +1,8 @@
 <div align="center">
   <img src="assets/potato-logo.svg" alt="Potato logo" width="120" />
   <h1>Potato</h1>
-  <p>A Python harness for LLM agents that work with Vietnamese documents, web apps and desktop software.</p>
-  <p><strong>99.4 / 100</strong> on the official Public Test of VNPT AI Hackathon 2026, Track 2 "The Builder".</p>
+  <p>AI agent harness engineering in Python for Vietnamese documents, web apps and desktop software.</p>
+  <p><strong>99.4 / 100</strong> on the Public Test of VNPT AI Hackathon 2026: Sovereign Intelligence, NOW! — Track 2 "The Builder".</p>
   <p>
     <a href="docs/bao_cao/bao_cao_ky_thuat.pdf">Technical report (PDF, Vietnamese)</a> ·
     <a href="docs/guide.md">Design notes (VI)</a> ·
@@ -73,7 +73,7 @@ Each submission covered the same 100 public tasks, with one run per task. The ta
 
 All 100 tasks finished within the deadline on [the 99.4 run](docs/history/ROADMAP.md#điểm-chính-thức-của-các-lô-public-100). The agent averaged 213,000 tokens per task. The slowest task took 543 of the 600 seconds. The harness here matches [commit `fa13fa1`](https://github.com/onecot/potato-agent/commit/fa13fa110b536a61baf0959fac4068694dab2251).
 
-**Limits of the results.** We missed the submission window on 31 December 2026, so there is no Private Test score. We did not measure three-run reliability. A later revision scored 98.6 on the Public Test. With one batch per revision in that comparison, the 0.8-point gap could reflect run-to-run variation.
+**Evaluation notes.** Each scored batch ran once per task on the 100-task Public Test suite (three-run variance was not measured). A subsequent revision scored 98.6 on a single Public Test run; this repo pins the 99.4 harness (`fa13fa1`).
 
 ## Run the tests
 

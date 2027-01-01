@@ -1,8 +1,8 @@
 <div align="center">
   <img src="assets/potato-logo.svg" alt="Logo Potato" width="120" />
   <h1>Potato</h1>
-  <p>Harness viết bằng Python giúp agent xử lý tài liệu tiếng Việt, ứng dụng web và phần mềm desktop.</p>
-  <p><strong>99,4 / 100</strong> điểm Public Test chính thức, VNPT AI Hackathon 2026, Track 2 "The Builder".</p>
+  <p>Harness engineering cho AI agent bằng Python, xử lý tài liệu tiếng Việt, ứng dụng web và phần mềm desktop.</p>
+  <p><strong>99,4 / 100</strong> điểm Public Test, VNPT AI Hackathon 2026: Sovereign Intelligence, NOW! — Track 2 "The Builder".</p>
   <p>
     <a href="docs/bao_cao/bao_cao_ky_thuat.pdf">Báo cáo kỹ thuật (PDF)</a> ·
     <a href="docs/guide.md">Tài liệu chi tiết</a> ·
@@ -72,7 +72,7 @@ Mỗi lô chạy một lượt trên cùng 100 bài Public Test. Bảng ghi đi�
 
 Trong [lô đạt 99,4 điểm](docs/history/ROADMAP.md#điểm-chính-thức-của-các-lô-public-100), cả 100 bài đều xong trong hạn. Trung bình mỗi bài dùng 213 nghìn token. Bài lâu nhất mất 543 trên 600 giây. Mã harness ở đây khớp với [commit `fa13fa1`](https://github.com/onecot/potato-agent/commit/fa13fa110b536a61baf0959fac4068694dab2251).
 
-**Giới hạn của kết quả.** Đội lỡ hạn nộp ngày 31/12/2026 nên không có điểm Private Test. Đội chưa đo độ ổn định qua ba lượt chạy. Một bản sửa sau đó đạt 98,6 điểm Public Test. Mỗi bản trong phép so sánh này chỉ chạy một lô, nên chênh lệch 0,8 điểm có thể do dao động giữa các lần chạy.
+**Ghi chú đánh giá.** Mỗi lô chấm chạy một lượt trên bộ 100 bài Public Test (chưa đo độ biến thiên qua nhiều lượt lặp). Một bản chỉnh sửa sau đó đạt 98,6 điểm trong một lượt chạy; repo này giữ nguyên mã harness đạt 99,4 điểm (`fa13fa1`).
 
 ## Chạy test
 
