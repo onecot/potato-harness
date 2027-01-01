@@ -1,0 +1,98 @@
+{
+ "da_doi": {
+  "NCC-109": "Ngừng giao dịch",
+  "NCC-114": "Chờ thẩm định",
+  "NCC-122": "Ngừng giao dịch",
+  "NCC-131": "Ngừng giao dịch",
+  "NCC-137": "Chờ thẩm định",
+  "NCC-143": "Ngừng giao dịch",
+  "NCC-152": "Chờ thẩm định",
+  "NCC-154": "Ngừng giao dịch"
+ },
+ "khong_co_trong_danh_muc": [
+  "6960924360",
+  "6973447303",
+  "8723874648"
+ ],
+ "allowed_changes": {
+  "suppliers": [
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-109"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-114"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-122"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-131"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-137"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-143"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-152"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-154"
+    },
+    "fields": [
+     "status"
+    ]
+   }
+  ],
+  "audit_log": [
+   {
+    "op": "insert"
+   }
+  ]
+ }
+}

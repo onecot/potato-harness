@@ -1,0 +1,6 @@
+THÔNG BÁO ĐIỀU CHỈNH VẬN HÀNH NGÀY 15/10/2026
+Số: 22/TB-ĐH — Ban hành ngày 14/10/2026
+
+Phòng Điều hành thông báo hai điều chỉnh áp dụng cho kế hoạch phân xe ngày 15/10/2026:
+1. Xe XE-05 vào xưởng bảo dưỡng định kỳ từ 12:00 đến 15:00 ngày 15/10/2026. Chuyến có khoảng thời gian giao nhau dương với [12:00, 15:00] không được giao cho XE-05; chuyến kết thúc đúng 12:00 hoặc bắt đầu đúng 15:00 vẫn được phép.
+2. Chuyến CH-06 đổi điểm giao vào khu vực NOI_THANH (thay vì NGOAI_THANH như tệp chuyen_hang.csv ban đầu).

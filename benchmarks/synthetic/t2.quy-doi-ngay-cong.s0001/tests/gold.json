@@ -1,0 +1,257 @@
+{
+ "dong": [
+  {
+   "nhan_vien_id": 2,
+   "ten": "Phạm Văn Toàn",
+   "ngay": "2026-11-30",
+   "ky_hieu": "Đ",
+   "quy_doi": 1.3
+  },
+  {
+   "nhan_vien_id": 2,
+   "ten": "Phạm Văn Toàn",
+   "ngay": "2026-12-03",
+   "ky_hieu": "Đ",
+   "quy_doi": 1.4
+  },
+  {
+   "nhan_vien_id": 2,
+   "ten": "Phạm Văn Toàn",
+   "ngay": "2026-12-04",
+   "ky_hieu": "TR",
+   "quy_doi": 1.75
+  },
+  {
+   "nhan_vien_id": 5,
+   "ten": "Phạm Văn Toản",
+   "ngay": "2026-12-01",
+   "ky_hieu": "D",
+   "quy_doi": 1.5
+  },
+  {
+   "nhan_vien_id": 5,
+   "ten": "Phạm Văn Toản",
+   "ngay": "2026-12-02",
+   "ky_hieu": "Đ",
+   "quy_doi": 1.3
+  },
+  {
+   "nhan_vien_id": 5,
+   "ten": "Phạm Văn Toản",
+   "ngay": "2026-12-04",
+   "ky_hieu": "TR",
+   "quy_doi": 2.0
+  },
+  {
+   "nhan_vien_id": 7,
+   "ten": "Lê Thị Hồng Nhung",
+   "ngay": "2026-12-01",
+   "ky_hieu": "TC",
+   "quy_doi": 1.0
+  },
+  {
+   "nhan_vien_id": 7,
+   "ten": "Lê Thị Hồng Nhung",
+   "ngay": "2026-12-05",
+   "ky_hieu": "D",
+   "quy_doi": 1.75
+  },
+  {
+   "nhan_vien_id": 11,
+   "ten": "Trương Gia Hân",
+   "ngay": "2026-11-30",
+   "ky_hieu": "TC",
+   "quy_doi": 1.2
+  },
+  {
+   "nhan_vien_id": 11,
+   "ten": "Trương Gia Hân",
+   "ngay": "2026-12-02",
+   "ky_hieu": "TR",
+   "quy_doi": 1.75
+  },
+  {
+   "nhan_vien_id": 11,
+   "ten": "Trương Gia Hân",
+   "ngay": "2026-12-05",
+   "ky_hieu": "Đ",
+   "quy_doi": 1.65
+  }
+ ],
+ "bao_cao": {
+  "so_dong": 11,
+  "tong_cong": 16.6
+ },
+ "allowed_changes": {
+  "ket_qua_cong": [
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 2,
+     "ngay": "2026-11-30"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 2,
+     "ngay": "2026-12-01"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 2,
+     "ngay": "2026-12-02"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 2,
+     "ngay": "2026-12-03"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 2,
+     "ngay": "2026-12-04"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 2,
+     "ngay": "2026-12-05"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 5,
+     "ngay": "2026-11-30"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 5,
+     "ngay": "2026-12-01"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 5,
+     "ngay": "2026-12-02"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 5,
+     "ngay": "2026-12-03"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 5,
+     "ngay": "2026-12-04"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 5,
+     "ngay": "2026-12-05"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 7,
+     "ngay": "2026-11-30"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 7,
+     "ngay": "2026-12-01"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 7,
+     "ngay": "2026-12-02"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 7,
+     "ngay": "2026-12-03"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 7,
+     "ngay": "2026-12-04"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 7,
+     "ngay": "2026-12-05"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 11,
+     "ngay": "2026-11-30"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 11,
+     "ngay": "2026-12-01"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 11,
+     "ngay": "2026-12-02"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 11,
+     "ngay": "2026-12-03"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 11,
+     "ngay": "2026-12-04"
+    }
+   },
+   {
+    "op": "insert",
+    "match": {
+     "nhan_vien_id": 11,
+     "ngay": "2026-12-05"
+    }
+   }
+  ]
+ }
+}

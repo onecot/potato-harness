@@ -1,0 +1,42 @@
+{
+  "phan_cong": [
+    {
+      "ma_chuyen": "CH-01",
+      "ma_xe": "XE-03"
+    },
+    {
+      "ma_chuyen": "CH-02",
+      "ma_xe": "XE-02"
+    },
+    {
+      "ma_chuyen": "CH-03",
+      "ma_xe": "XE-01"
+    },
+    {
+      "ma_chuyen": "CH-04",
+      "ma_xe": "XE-03"
+    },
+    {
+      "ma_chuyen": "CH-05",
+      "ma_xe": "XE-01"
+    },
+    {
+      "ma_chuyen": "CH-06",
+      "ma_xe": "XE-04"
+    },
+    {
+      "ma_chuyen": "CH-07",
+      "ma_xe": "XE-04"
+    },
+    {
+      "ma_chuyen": "CH-08",
+      "ma_xe": "XE-01"
+    },
+    {
+      "ma_chuyen": "CH-09",
+      "ma_xe": "XE-05"
+    }
+  ],
+  "tong_chi_phi": 4095000,
+  "xe_su_dung": 5
+}

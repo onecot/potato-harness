@@ -1,0 +1,27 @@
+Chuỗi trao đổi xác nhận hợp đồng 14/2026/HĐCC-LG-SL
+(Các thư sắp theo thứ tự thời gian từ cũ đến mới)
+
+---
+Từ: Phòng Kinh doanh <kinhdoanh@lamgiang.example>
+Đến: muahang@nongsansonglo.example
+Ngày: 29/09/2026 09:15
+Chủ đề: Xác nhận báo giá cung cấp và lắp đặt thiết bị kho lạnh
+
+Kính gửi Công ty Cổ phần Chế biến Nông sản Sông Lô,
+Chúng tôi gửi kèm file bang_bao_gia.xlsx cho dự án kho lạnh Việt Trì. Lưu ý mã TB-02 đã được cập nhật đơn giá mới ngày 28/09/2026; mã TB-06 (cảm biến độ ẩm) tạm ngưng cung cấp nên đã ghi trạng thái HUY.
+Mong Quý công ty phản hồi sớm các thông tin chốt hợp đồng.
+
+---
+Từ: Phòng Mua hàng - Sông Lô <muahang@nongsansonglo.example>
+Đến: kinhdoanh@lamgiang.example
+Ngày: 02/10/2026 16:40
+Chủ đề: Re: Xác nhận báo giá cung cấp và lắp đặt thiết bị kho lạnh
+
+Kính gửi Công ty TNHH Thiết bị Lạnh và Thông gió Lam Giang,
+Bên chúng tôi xác nhận đặt hàng theo pháp nhân Công ty Cổ phần Chế biến Nông sản Sông Lô (không phải Công ty TNHH Nông sản Sông Lô Xanh) với các điều chỉnh sau:
+1. Địa chỉ trụ sở mới (áp dụng từ ngày 01/10/2026): Số 105 đường Hùng Vương, phường Gia Cẩm, thành phố Việt Trì, tỉnh Phú Thọ.
+2. Người ký hợp đồng: Ông Bùi Đức Trọng đi công tác nước ngoài nên ủy quyền cho Bà Ngô Thị Thanh Hằng (Phó Giám đốc) ký thay theo Giấy ủy quyền số 19/2026/GUQ-SL ngày 02/10/2026.
+3. Số lượng mã TB-04 (Ống đồng bảo ôn phi 22) tăng từ 120 mét lên 150 mét. Các mặt hàng còn lại giữ nguyên số lượng như báo giá hiệu lực gần nhất.
+4. Điều kiện thi công: Do nhà xưởng hoạt động ban ngày, đề nghị đưa điều khoản thi công ngoài giờ hành chính vào hợp đồng.
+5. Bảo hành mở rộng 36 tháng: Chúng tôi không đăng ký gói bảo hành mở rộng, chỉ áp dụng bảo hành tiêu chuẩn 12 tháng.
+6. Ngày ký hợp đồng thống nhất là 05/10/2026; hạn hoàn thành giao hàng và lắp đặt là 09/01/2027.

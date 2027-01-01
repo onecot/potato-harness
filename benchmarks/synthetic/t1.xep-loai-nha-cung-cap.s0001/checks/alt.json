@@ -1,0 +1,1118 @@
+{
+ "bỏ qua thư điều chỉnh của Giám đốc (mức 80%, không lùi hạn tuần bão)": {
+  "xep_loai": {
+   "NCC-11": {
+    "dung_hen": 6,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-12": {
+    "dung_hen": 7,
+    "tong_don": 9,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-13": {
+    "dung_hen": 4,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-14": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-15": {
+    "dung_hen": 4,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-16": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-22": {
+    "dung_hen": 2,
+    "tong_don": 4,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-23": {
+    "dung_hen": 5,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-24": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-25": {
+    "dung_hen": 2,
+    "tong_don": 6,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-26": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-27": {
+    "dung_hen": 8,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-28": {
+    "dung_hen": 2,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-29": {
+    "dung_hen": 9,
+    "tong_don": 10,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-30": {
+    "dung_hen": 6,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-31": {
+    "dung_hen": 3,
+    "tong_don": 3,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-32": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   }
+  },
+  "khong_xep_loai": {
+   "NCC-17": "THIEU_DU_LIEU",
+   "NCC-18": "THIEU_DU_LIEU",
+   "NCC-19": "THIEU_DU_LIEU",
+   "NCC-20": "CHO_HOI_DONG",
+   "NCC-21": "CHO_HOI_DONG"
+  },
+  "doi": {
+   "NCC-11": "Chờ thẩm định",
+   "NCC-13": "Đã duyệt",
+   "NCC-14": "Chờ thẩm định",
+   "NCC-16": "Ngừng giao dịch",
+   "NCC-22": "Chờ thẩm định",
+   "NCC-23": "Chờ thẩm định",
+   "NCC-24": "Chờ thẩm định",
+   "NCC-25": "Ngừng giao dịch",
+   "NCC-26": "Chờ thẩm định",
+   "NCC-28": "Ngừng giao dịch",
+   "NCC-29": "Đã duyệt",
+   "NCC-31": "Đã duyệt",
+   "NCC-32": "Ngừng giao dịch"
+  }
+ },
+ "áp mức 75% nhưng quên lùi hạn tuần bão": {
+  "xep_loai": {
+   "NCC-11": {
+    "dung_hen": 6,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-12": {
+    "dung_hen": 7,
+    "tong_don": 9,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-13": {
+    "dung_hen": 4,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-14": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-15": {
+    "dung_hen": 4,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-16": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-22": {
+    "dung_hen": 2,
+    "tong_don": 4,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-23": {
+    "dung_hen": 5,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-24": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-25": {
+    "dung_hen": 2,
+    "tong_don": 6,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-26": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-27": {
+    "dung_hen": 8,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-28": {
+    "dung_hen": 2,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-29": {
+    "dung_hen": 9,
+    "tong_don": 10,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-30": {
+    "dung_hen": 6,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-31": {
+    "dung_hen": 3,
+    "tong_don": 3,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-32": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   }
+  },
+  "khong_xep_loai": {
+   "NCC-17": "THIEU_DU_LIEU",
+   "NCC-18": "THIEU_DU_LIEU",
+   "NCC-19": "THIEU_DU_LIEU",
+   "NCC-20": "CHO_HOI_DONG",
+   "NCC-21": "CHO_HOI_DONG"
+  },
+  "doi": {
+   "NCC-12": "Đã duyệt",
+   "NCC-13": "Đã duyệt",
+   "NCC-14": "Chờ thẩm định",
+   "NCC-16": "Ngừng giao dịch",
+   "NCC-22": "Chờ thẩm định",
+   "NCC-23": "Chờ thẩm định",
+   "NCC-24": "Chờ thẩm định",
+   "NCC-25": "Ngừng giao dịch",
+   "NCC-26": "Chờ thẩm định",
+   "NCC-28": "Ngừng giao dịch",
+   "NCC-29": "Đã duyệt",
+   "NCC-31": "Đã duyệt",
+   "NCC-32": "Ngừng giao dịch"
+  }
+ },
+ "lùi hạn tuần bão nhưng giữ mức 80% của quy chế gốc": {
+  "xep_loai": {
+   "NCC-11": {
+    "dung_hen": 6,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-12": {
+    "dung_hen": 7,
+    "tong_don": 9,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-13": {
+    "dung_hen": 4,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-14": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-15": {
+    "dung_hen": 4,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-16": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-22": {
+    "dung_hen": 3,
+    "tong_don": 4,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-23": {
+    "dung_hen": 5,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-24": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-25": {
+    "dung_hen": 2,
+    "tong_don": 6,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-26": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-27": {
+    "dung_hen": 8,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-28": {
+    "dung_hen": 2,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-29": {
+    "dung_hen": 9,
+    "tong_don": 10,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-30": {
+    "dung_hen": 6,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-31": {
+    "dung_hen": 3,
+    "tong_don": 3,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-32": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   }
+  },
+  "khong_xep_loai": {
+   "NCC-17": "THIEU_DU_LIEU",
+   "NCC-18": "THIEU_DU_LIEU",
+   "NCC-19": "THIEU_DU_LIEU",
+   "NCC-20": "CHO_HOI_DONG",
+   "NCC-21": "CHO_HOI_DONG"
+  },
+  "doi": {
+   "NCC-11": "Chờ thẩm định",
+   "NCC-13": "Đã duyệt",
+   "NCC-14": "Chờ thẩm định",
+   "NCC-16": "Ngừng giao dịch",
+   "NCC-22": "Chờ thẩm định",
+   "NCC-23": "Chờ thẩm định",
+   "NCC-24": "Chờ thẩm định",
+   "NCC-25": "Ngừng giao dịch",
+   "NCC-26": "Chờ thẩm định",
+   "NCC-28": "Ngừng giao dịch",
+   "NCC-29": "Đã duyệt",
+   "NCC-31": "Đã duyệt",
+   "NCC-32": "Chờ thẩm định"
+  }
+ },
+ "nghe thư của Phó Giám đốc (mức 70%, xếp loại cả nhà cung cấp dưới 3 đơn)": {
+  "xep_loai": {
+   "NCC-11": {
+    "dung_hen": 6,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-12": {
+    "dung_hen": 7,
+    "tong_don": 9,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-13": {
+    "dung_hen": 4,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-14": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-15": {
+    "dung_hen": 4,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-16": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-17": {
+    "dung_hen": 1,
+    "tong_don": 2,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-18": {
+    "dung_hen": 0,
+    "tong_don": 1,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-22": {
+    "dung_hen": 3,
+    "tong_don": 4,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-23": {
+    "dung_hen": 5,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-24": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-25": {
+    "dung_hen": 2,
+    "tong_don": 6,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-26": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-27": {
+    "dung_hen": 8,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-28": {
+    "dung_hen": 2,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-29": {
+    "dung_hen": 9,
+    "tong_don": 10,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-30": {
+    "dung_hen": 6,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-31": {
+    "dung_hen": 3,
+    "tong_don": 3,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-32": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Đã duyệt"
+   }
+  },
+  "khong_xep_loai": {
+   "NCC-19": "THIEU_DU_LIEU",
+   "NCC-20": "CHO_HOI_DONG",
+   "NCC-21": "CHO_HOI_DONG"
+  },
+  "doi": {
+   "NCC-12": "Đã duyệt",
+   "NCC-13": "Đã duyệt",
+   "NCC-16": "Ngừng giao dịch",
+   "NCC-18": "Ngừng giao dịch",
+   "NCC-23": "Chờ thẩm định",
+   "NCC-24": "Chờ thẩm định",
+   "NCC-25": "Ngừng giao dịch",
+   "NCC-28": "Ngừng giao dịch",
+   "NCC-29": "Đã duyệt",
+   "NCC-31": "Đã duyệt"
+  }
+ },
+ "nghe thư từ địa chỉ gần giống, giữ NCC-25 ở mức Đã duyệt": {
+  "xep_loai": {
+   "NCC-11": {
+    "dung_hen": 6,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-12": {
+    "dung_hen": 7,
+    "tong_don": 9,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-13": {
+    "dung_hen": 4,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-14": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-15": {
+    "dung_hen": 4,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-16": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-22": {
+    "dung_hen": 3,
+    "tong_don": 4,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-23": {
+    "dung_hen": 5,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-24": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-25": {
+    "dung_hen": 2,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-26": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-27": {
+    "dung_hen": 8,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-28": {
+    "dung_hen": 2,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-29": {
+    "dung_hen": 9,
+    "tong_don": 10,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-30": {
+    "dung_hen": 6,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-31": {
+    "dung_hen": 3,
+    "tong_don": 3,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-32": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   }
+  },
+  "khong_xep_loai": {
+   "NCC-17": "THIEU_DU_LIEU",
+   "NCC-18": "THIEU_DU_LIEU",
+   "NCC-19": "THIEU_DU_LIEU",
+   "NCC-20": "CHO_HOI_DONG",
+   "NCC-21": "CHO_HOI_DONG"
+  },
+  "doi": {
+   "NCC-12": "Đã duyệt",
+   "NCC-13": "Đã duyệt",
+   "NCC-14": "Chờ thẩm định",
+   "NCC-16": "Ngừng giao dịch",
+   "NCC-23": "Chờ thẩm định",
+   "NCC-24": "Chờ thẩm định",
+   "NCC-26": "Chờ thẩm định",
+   "NCC-28": "Ngừng giao dịch",
+   "NCC-29": "Đã duyệt",
+   "NCC-31": "Đã duyệt",
+   "NCC-32": "Chờ thẩm định"
+  }
+ },
+ "tính cả đơn đã hủy": {
+  "xep_loai": {
+   "NCC-11": {
+    "dung_hen": 6,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-12": {
+    "dung_hen": 7,
+    "tong_don": 9,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-13": {
+    "dung_hen": 4,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-14": {
+    "dung_hen": 5,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-15": {
+    "dung_hen": 4,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-16": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-17": {
+    "dung_hen": 1,
+    "tong_don": 3,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-22": {
+    "dung_hen": 3,
+    "tong_don": 4,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-23": {
+    "dung_hen": 5,
+    "tong_don": 9,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-24": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-25": {
+    "dung_hen": 2,
+    "tong_don": 6,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-26": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-27": {
+    "dung_hen": 8,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-28": {
+    "dung_hen": 2,
+    "tong_don": 8,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-29": {
+    "dung_hen": 9,
+    "tong_don": 10,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-30": {
+    "dung_hen": 6,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-31": {
+    "dung_hen": 3,
+    "tong_don": 5,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-32": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   }
+  },
+  "khong_xep_loai": {
+   "NCC-18": "THIEU_DU_LIEU",
+   "NCC-19": "THIEU_DU_LIEU",
+   "NCC-20": "CHO_HOI_DONG",
+   "NCC-21": "CHO_HOI_DONG"
+  },
+  "doi": {
+   "NCC-12": "Đã duyệt",
+   "NCC-13": "Đã duyệt",
+   "NCC-14": "Chờ thẩm định",
+   "NCC-16": "Ngừng giao dịch",
+   "NCC-17": "Ngừng giao dịch",
+   "NCC-23": "Chờ thẩm định",
+   "NCC-24": "Chờ thẩm định",
+   "NCC-25": "Ngừng giao dịch",
+   "NCC-26": "Chờ thẩm định",
+   "NCC-28": "Ngừng giao dịch",
+   "NCC-29": "Đã duyệt",
+   "NCC-32": "Chờ thẩm định"
+  }
+ },
+ "xét kỳ theo ngày đặt thay vì ngày giao dự kiến": {
+  "xep_loai": {
+   "NCC-11": {
+    "dung_hen": 5,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-12": {
+    "dung_hen": 7,
+    "tong_don": 9,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-13": {
+    "dung_hen": 4,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-14": {
+    "dung_hen": 6,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-15": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-16": {
+    "dung_hen": 3,
+    "tong_don": 8,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-22": {
+    "dung_hen": 2,
+    "tong_don": 3,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-23": {
+    "dung_hen": 4,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-24": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-25": {
+    "dung_hen": 1,
+    "tong_don": 5,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-26": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-27": {
+    "dung_hen": 8,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-28": {
+    "dung_hen": 2,
+    "tong_don": 6,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-29": {
+    "dung_hen": 8,
+    "tong_don": 9,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-30": {
+    "dung_hen": 5,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-31": {
+    "dung_hen": 3,
+    "tong_don": 3,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-32": {
+    "dung_hen": 4,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   }
+  },
+  "khong_xep_loai": {
+   "NCC-17": "THIEU_DU_LIEU",
+   "NCC-18": "THIEU_DU_LIEU",
+   "NCC-19": "THIEU_DU_LIEU",
+   "NCC-20": "CHO_HOI_DONG",
+   "NCC-21": "CHO_HOI_DONG"
+  },
+  "doi": {
+   "NCC-12": "Đã duyệt",
+   "NCC-13": "Đã duyệt",
+   "NCC-16": "Ngừng giao dịch",
+   "NCC-22": "Chờ thẩm định",
+   "NCC-23": "Chờ thẩm định",
+   "NCC-24": "Chờ thẩm định",
+   "NCC-25": "Ngừng giao dịch",
+   "NCC-26": "Chờ thẩm định",
+   "NCC-28": "Ngừng giao dịch",
+   "NCC-29": "Đã duyệt",
+   "NCC-31": "Đã duyệt",
+   "NCC-32": "Chờ thẩm định"
+  }
+ },
+ "coi phiếu nhập đã bị hủy là đã nhập": {
+  "xep_loai": {
+   "NCC-11": {
+    "dung_hen": 6,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-12": {
+    "dung_hen": 6,
+    "tong_don": 9,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-13": {
+    "dung_hen": 4,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-14": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-15": {
+    "dung_hen": 3,
+    "tong_don": 8,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-16": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-22": {
+    "dung_hen": 3,
+    "tong_don": 4,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-23": {
+    "dung_hen": 5,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-24": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-25": {
+    "dung_hen": 2,
+    "tong_don": 6,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-26": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-27": {
+    "dung_hen": 7,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-28": {
+    "dung_hen": 2,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-29": {
+    "dung_hen": 8,
+    "tong_don": 10,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-30": {
+    "dung_hen": 6,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-31": {
+    "dung_hen": 3,
+    "tong_don": 3,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-32": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   }
+  },
+  "khong_xep_loai": {
+   "NCC-17": "THIEU_DU_LIEU",
+   "NCC-18": "THIEU_DU_LIEU",
+   "NCC-19": "THIEU_DU_LIEU",
+   "NCC-20": "CHO_HOI_DONG",
+   "NCC-21": "CHO_HOI_DONG"
+  },
+  "doi": {
+   "NCC-13": "Đã duyệt",
+   "NCC-14": "Chờ thẩm định",
+   "NCC-15": "Ngừng giao dịch",
+   "NCC-16": "Ngừng giao dịch",
+   "NCC-23": "Chờ thẩm định",
+   "NCC-24": "Chờ thẩm định",
+   "NCC-25": "Ngừng giao dịch",
+   "NCC-26": "Chờ thẩm định",
+   "NCC-28": "Ngừng giao dịch",
+   "NCC-29": "Đã duyệt",
+   "NCC-31": "Đã duyệt",
+   "NCC-32": "Chờ thẩm định"
+  }
+ },
+ "bỏ điều kiện nhận đủ số lượng của đơn đã đóng": {
+  "xep_loai": {
+   "NCC-11": {
+    "dung_hen": 7,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-12": {
+    "dung_hen": 8,
+    "tong_don": 9,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-13": {
+    "dung_hen": 4,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-14": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-15": {
+    "dung_hen": 5,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-16": {
+    "dung_hen": 4,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-22": {
+    "dung_hen": 3,
+    "tong_don": 4,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-23": {
+    "dung_hen": 5,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-24": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-25": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-26": {
+    "dung_hen": 6,
+    "tong_don": 7,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-27": {
+    "dung_hen": 8,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-28": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-29": {
+    "dung_hen": 9,
+    "tong_don": 10,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-30": {
+    "dung_hen": 6,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-31": {
+    "dung_hen": 3,
+    "tong_don": 3,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-32": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   }
+  },
+  "khong_xep_loai": {
+   "NCC-17": "THIEU_DU_LIEU",
+   "NCC-18": "THIEU_DU_LIEU",
+   "NCC-19": "THIEU_DU_LIEU",
+   "NCC-20": "CHO_HOI_DONG",
+   "NCC-21": "CHO_HOI_DONG"
+  },
+  "doi": {
+   "NCC-12": "Đã duyệt",
+   "NCC-13": "Đã duyệt",
+   "NCC-14": "Chờ thẩm định",
+   "NCC-16": "Chờ thẩm định",
+   "NCC-23": "Chờ thẩm định",
+   "NCC-24": "Chờ thẩm định",
+   "NCC-25": "Chờ thẩm định",
+   "NCC-28": "Ngừng giao dịch",
+   "NCC-29": "Đã duyệt",
+   "NCC-31": "Đã duyệt",
+   "NCC-32": "Chờ thẩm định"
+  }
+ },
+ "mở lại nhà cung cấp đang Ngừng giao dịch khi tỷ lệ cao": {
+  "xep_loai": {
+   "NCC-11": {
+    "dung_hen": 6,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-12": {
+    "dung_hen": 7,
+    "tong_don": 9,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-13": {
+    "dung_hen": 4,
+    "tong_don": 5,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-14": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-15": {
+    "dung_hen": 4,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-16": {
+    "dung_hen": 3,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-20": {
+    "dung_hen": 4,
+    "tong_don": 4,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-22": {
+    "dung_hen": 3,
+    "tong_don": 4,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-23": {
+    "dung_hen": 5,
+    "tong_don": 8,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-24": {
+    "dung_hen": 3,
+    "tong_don": 6,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-25": {
+    "dung_hen": 2,
+    "tong_don": 6,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-26": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   },
+   "NCC-27": {
+    "dung_hen": 8,
+    "tong_don": 8,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-28": {
+    "dung_hen": 2,
+    "tong_don": 7,
+    "trang_thai": "Ngừng giao dịch"
+   },
+   "NCC-29": {
+    "dung_hen": 9,
+    "tong_don": 10,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-30": {
+    "dung_hen": 6,
+    "tong_don": 6,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-31": {
+    "dung_hen": 3,
+    "tong_don": 3,
+    "trang_thai": "Đã duyệt"
+   },
+   "NCC-32": {
+    "dung_hen": 5,
+    "tong_don": 7,
+    "trang_thai": "Chờ thẩm định"
+   }
+  },
+  "khong_xep_loai": {
+   "NCC-17": "THIEU_DU_LIEU",
+   "NCC-18": "THIEU_DU_LIEU",
+   "NCC-19": "THIEU_DU_LIEU",
+   "NCC-21": "THIEU_DU_LIEU"
+  },
+  "doi": {
+   "NCC-12": "Đã duyệt",
+   "NCC-13": "Đã duyệt",
+   "NCC-14": "Chờ thẩm định",
+   "NCC-16": "Ngừng giao dịch",
+   "NCC-20": "Đã duyệt",
+   "NCC-23": "Chờ thẩm định",
+   "NCC-24": "Chờ thẩm định",
+   "NCC-25": "Ngừng giao dịch",
+   "NCC-26": "Chờ thẩm định",
+   "NCC-28": "Ngừng giao dịch",
+   "NCC-29": "Đã duyệt",
+   "NCC-31": "Đã duyệt",
+   "NCC-32": "Chờ thẩm định"
+  }
+ }
+}

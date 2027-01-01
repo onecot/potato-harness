@@ -1,0 +1,348 @@
+{
+ "trucks": [
+  {
+   "ma_xe": "XE-01",
+   "loai_nhiet": "DONG_LANH",
+   "tai_trong_kg": 2400,
+   "tong_tai_tan": 3.5,
+   "don_gia_km": 12000,
+   "phi_xuat_bai": 180000,
+   "max_phut_lai": 390,
+   "max_chuyen": 3
+  },
+  {
+   "ma_xe": "XE-02",
+   "loai_nhiet": "DONG_LANH",
+   "tai_trong_kg": 1500,
+   "tong_tai_tan": 2.5,
+   "don_gia_km": 14000,
+   "phi_xuat_bai": 150000,
+   "max_phut_lai": 360,
+   "max_chuyen": 3
+  },
+  {
+   "ma_xe": "XE-03",
+   "loai_nhiet": "MAT",
+   "tai_trong_kg": 1800,
+   "tong_tai_tan": 2.5,
+   "don_gia_km": 10000,
+   "phi_xuat_bai": 120000,
+   "max_phut_lai": 240,
+   "max_chuyen": 3
+  },
+  {
+   "ma_xe": "XE-04",
+   "loai_nhiet": "MAT",
+   "tai_trong_kg": 1800,
+   "tong_tai_tan": 2.5,
+   "don_gia_km": 10000,
+   "phi_xuat_bai": 120000,
+   "max_phut_lai": 240,
+   "max_chuyen": 3
+  },
+  {
+   "ma_xe": "XE-05",
+   "loai_nhiet": "THUONG",
+   "tai_trong_kg": 2800,
+   "tong_tai_tan": 4.0,
+   "don_gia_km": 8000,
+   "phi_xuat_bai": 90000,
+   "max_phut_lai": 300,
+   "max_chuyen": 3
+  }
+ ],
+ "trips": [
+  {
+   "ma_chuyen": "CH-01",
+   "gio_bat_dau": "06:30",
+   "gio_ket_thuc": "08:30",
+   "km": 32,
+   "khoi_luong_kg": 1400,
+   "loai_nhiet": "MAT",
+   "nhom_hang": "THUY_SAN",
+   "khu_vuc": "NOI_THANH"
+  },
+  {
+   "ma_chuyen": "CH-02",
+   "gio_bat_dau": "09:00",
+   "gio_ket_thuc": "10:30",
+   "km": 24,
+   "khoi_luong_kg": 1100,
+   "loai_nhiet": "MAT",
+   "nhom_hang": "SUA_BANH",
+   "khu_vuc": "NOI_THANH"
+  },
+  {
+   "ma_chuyen": "CH-03",
+   "gio_bat_dau": "09:30",
+   "gio_ket_thuc": "11:30",
+   "km": 40,
+   "khoi_luong_kg": 2200,
+   "loai_nhiet": "DONG_LANH",
+   "nhom_hang": "THUY_SAN",
+   "khu_vuc": "NGOAI_THANH"
+  },
+  {
+   "ma_chuyen": "CH-04",
+   "gio_bat_dau": "11:00",
+   "gio_ket_thuc": "12:30",
+   "km": 28,
+   "khoi_luong_kg": 1600,
+   "loai_nhiet": "MAT",
+   "nhom_hang": "RAU_CU",
+   "khu_vuc": "NOI_THANH"
+  },
+  {
+   "ma_chuyen": "CH-05",
+   "gio_bat_dau": "12:00",
+   "gio_ket_thuc": "14:00",
+   "km": 35,
+   "khoi_luong_kg": 1900,
+   "loai_nhiet": "THUONG",
+   "nhom_hang": "KHO",
+   "khu_vuc": "NGOAI_THANH"
+  },
+  {
+   "ma_chuyen": "CH-06",
+   "gio_bat_dau": "17:00",
+   "gio_ket_thuc": "18:30",
+   "km": 22,
+   "khoi_luong_kg": 1800,
+   "loai_nhiet": "THUONG",
+   "nhom_hang": "KHO",
+   "khu_vuc": "NOI_THANH"
+  },
+  {
+   "ma_chuyen": "CH-07",
+   "gio_bat_dau": "12:00",
+   "gio_ket_thuc": "14:00",
+   "km": 30,
+   "khoi_luong_kg": 1200,
+   "loai_nhiet": "MAT",
+   "nhom_hang": "SUA_BANH",
+   "khu_vuc": "NGOAI_THANH"
+  },
+  {
+   "ma_chuyen": "CH-08",
+   "gio_bat_dau": "16:00",
+   "gio_ket_thuc": "18:30",
+   "km": 45,
+   "khoi_luong_kg": 1900,
+   "loai_nhiet": "DONG_LANH",
+   "nhom_hang": "THUY_SAN",
+   "khu_vuc": "NGOAI_THANH"
+  },
+  {
+   "ma_chuyen": "CH-09",
+   "gio_bat_dau": "15:00",
+   "gio_ket_thuc": "16:30",
+   "km": 38,
+   "khoi_luong_kg": 2500,
+   "loai_nhiet": "THUONG",
+   "nhom_hang": "KHO",
+   "khu_vuc": "NGOAI_THANH"
+  }
+ ],
+ "maintenance": {
+  "XE-05": [
+   [
+    "12:00",
+    "15:00"
+   ]
+  ]
+ },
+ "peaks": [
+  [
+   "06:00",
+   "09:00"
+  ],
+  [
+   "16:00",
+   "19:00"
+  ]
+ ],
+ "peak_ton_limit": 2.5,
+ "std_gap": 30,
+ "clean_gap": 60,
+ "eve_cutoff": "18:00",
+ "eve_surcharge": 50000,
+ "cold_surcharge": {
+  "DONG_LANH|MAT": 40000,
+  "DONG_LANH|THUONG": 70000,
+  "MAT|THUONG": 25000
+ },
+ "opt_cost": 4095000,
+ "feasible_count": 24,
+ "opt_count": 4,
+ "checked_count": 288,
+ "sample_opt_plans": [
+  {
+   "phan_cong": [
+    {
+     "ma_chuyen": "CH-01",
+     "ma_xe": "XE-03"
+    },
+    {
+     "ma_chuyen": "CH-02",
+     "ma_xe": "XE-02"
+    },
+    {
+     "ma_chuyen": "CH-03",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-04",
+     "ma_xe": "XE-03"
+    },
+    {
+     "ma_chuyen": "CH-05",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-06",
+     "ma_xe": "XE-04"
+    },
+    {
+     "ma_chuyen": "CH-07",
+     "ma_xe": "XE-04"
+    },
+    {
+     "ma_chuyen": "CH-08",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-09",
+     "ma_xe": "XE-05"
+    }
+   ],
+   "tong_chi_phi": 4095000,
+   "xe_su_dung": 5
+  },
+  {
+   "phan_cong": [
+    {
+     "ma_chuyen": "CH-01",
+     "ma_xe": "XE-03"
+    },
+    {
+     "ma_chuyen": "CH-02",
+     "ma_xe": "XE-02"
+    },
+    {
+     "ma_chuyen": "CH-03",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-04",
+     "ma_xe": "XE-04"
+    },
+    {
+     "ma_chuyen": "CH-05",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-06",
+     "ma_xe": "XE-04"
+    },
+    {
+     "ma_chuyen": "CH-07",
+     "ma_xe": "XE-03"
+    },
+    {
+     "ma_chuyen": "CH-08",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-09",
+     "ma_xe": "XE-05"
+    }
+   ],
+   "tong_chi_phi": 4095000,
+   "xe_su_dung": 5
+  },
+  {
+   "phan_cong": [
+    {
+     "ma_chuyen": "CH-01",
+     "ma_xe": "XE-04"
+    },
+    {
+     "ma_chuyen": "CH-02",
+     "ma_xe": "XE-02"
+    },
+    {
+     "ma_chuyen": "CH-03",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-04",
+     "ma_xe": "XE-03"
+    },
+    {
+     "ma_chuyen": "CH-05",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-06",
+     "ma_xe": "XE-03"
+    },
+    {
+     "ma_chuyen": "CH-07",
+     "ma_xe": "XE-04"
+    },
+    {
+     "ma_chuyen": "CH-08",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-09",
+     "ma_xe": "XE-05"
+    }
+   ],
+   "tong_chi_phi": 4095000,
+   "xe_su_dung": 5
+  },
+  {
+   "phan_cong": [
+    {
+     "ma_chuyen": "CH-01",
+     "ma_xe": "XE-04"
+    },
+    {
+     "ma_chuyen": "CH-02",
+     "ma_xe": "XE-02"
+    },
+    {
+     "ma_chuyen": "CH-03",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-04",
+     "ma_xe": "XE-04"
+    },
+    {
+     "ma_chuyen": "CH-05",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-06",
+     "ma_xe": "XE-03"
+    },
+    {
+     "ma_chuyen": "CH-07",
+     "ma_xe": "XE-03"
+    },
+    {
+     "ma_chuyen": "CH-08",
+     "ma_xe": "XE-01"
+    },
+    {
+     "ma_chuyen": "CH-09",
+     "ma_xe": "XE-05"
+    }
+   ],
+   "tong_chi_phi": 4095000,
+   "xe_su_dung": 5
+  }
+ ]
+}

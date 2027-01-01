@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<HDon>
+  <DLHDon Id="data">
+    <TTChung>
+      <PBan>2.0.1</PBan>
+      <THDon>Hóa đơn giá trị gia tăng</THDon>
+      <KHMSHDon>1</KHMSHDon>
+      <KHHDon>C26TAC</KHHDon>
+      <SHDon>1226</SHDon>
+      <NLap>2026-09-15</NLap>
+      <DVTTe>VND</DVTTe>
+      <TGia>1</TGia>
+      <HTTToan>TM/CK</HTTToan>
+    </TTChung>
+    <NDHDon>
+      <NBan>
+        <Ten>Công ty TNHH Hạt nhựa Bắc Sông Cấm</Ten>
+        <MST>0201358617</MST>
+      </NBan>
+      <NMua>
+        <Ten>Công ty Cổ phần Bao bì Tân Thuận Phát</Ten>
+        <MST>0318859802</MST>
+        <DChi>Lô C7, Khu công nghiệp Tân Phú Trung 3, Thành phố Hồ Chí Minh</DChi>
+      </NMua>
+      <DSHHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>1</STT>
+          <MHHDVu>NL-PP01</MHHDVu>
+          <THHDVu>Hạt nhựa PP kéo sợi</THHDVu>
+          <DVTinh>kg</DVTinh>
+          <SLuong>1169</SLuong>
+          <DGia>28600</DGia>
+          <ThTien>33433400</ThTien>
+          <TSuat>8%</TSuat>
+        </HHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>2</STT>
+          <MHHDVu>NL-PE07</MHHDVu>
+          <THHDVu>Hạt nhựa LDPE thổi màng</THHDVu>
+          <DVTinh>kg</DVTinh>
+          <SLuong>377</SLuong>
+          <DGia>33450</DGia>
+          <ThTien>12610650</ThTien>
+          <TSuat>8%</TSuat>
+        </HHDVu>
+      </DSHHDVu>
+      <TToan>
+        <THTTLTSuat>
+          <LTSuat>
+            <TSuat>8%</TSuat>
+            <ThTien>46044050</ThTien>
+            <TThue>3683524</TThue>
+          </LTSuat>
+        </THTTLTSuat>
+        <TgTCThue>46044050</TgTCThue>
+        <TgTThue>3683524</TgTThue>
+        <TgTTTBSo>49727574</TgTTTBSo>
+      </TToan>
+    </NDHDon>
+  </DLHDon>
+  <MCCQT>CE752B2D643C97B57AA16359938976EEF5</MCCQT>
+  <DSCKS>
+    <NBan>
+      <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <SignatureValue>qhDLqtV11dTdZkTCPW+G02u95ad1uS0r/iNfLZX4dhC11TaP3lni+xO6uKvX/AVml7FTsi7KSsYp3E1XnTHkXHWlPl1CQQgkvz/lIJvA53c6xjzzCl9SzdLmDuNbnBeP</SignatureValue>
+      </Signature>
+    </NBan>
+  </DSCKS>
+</HDon>

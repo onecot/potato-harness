@@ -1,0 +1,12 @@
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 2, "id": 1, "quy_doi": 1.3, "ngay": "2026-11-30"}}
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 11, "id": 10, "quy_doi": 1.75, "ngay": "2026-12-02"}}
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 11, "id": 11, "quy_doi": 1.65, "ngay": "2026-12-05"}}
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 2, "id": 2, "quy_doi": 1.4, "ngay": "2026-12-03"}}
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 2, "id": 3, "quy_doi": 1.75, "ngay": "2026-12-04"}}
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 5, "id": 4, "quy_doi": 1.5, "ngay": "2026-12-01"}}
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 5, "id": 5, "quy_doi": 1.3, "ngay": "2026-12-02"}}
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 5, "id": 6, "quy_doi": 2.0, "ngay": "2026-12-04"}}
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 7, "id": 7, "quy_doi": 1.0, "ngay": "2026-12-01"}}
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 7, "id": 8, "quy_doi": 1.75, "ngay": "2026-12-05"}}
+{"table": "ket_qua_cong", "op": "insert", "row": {"nhan_vien_id": 11, "id": 9, "quy_doi": 1.2, "ngay": "2026-11-30"}}
+{"_end": true, "n": 11}

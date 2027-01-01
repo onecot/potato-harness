@@ -1,0 +1,17 @@
+{
+ "da_doi": {
+  "NCC-109": "Ngừng giao dịch",
+  "NCC-114": "Chờ thẩm định",
+  "NCC-122": "Ngừng giao dịch",
+  "NCC-131": "Ngừng giao dịch",
+  "NCC-137": "Chờ thẩm định",
+  "NCC-143": "Ngừng giao dịch",
+  "NCC-152": "Chờ thẩm định",
+  "NCC-154": "Ngừng giao dịch"
+ },
+ "khong_co_trong_danh_muc": [
+  "6960924360",
+  "6973447303",
+  "8723874648"
+ ]
+}

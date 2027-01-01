@@ -1,0 +1,68 @@
+{
+ "nhan_vien": {
+  "NV1019": {
+   "so_phieu": "PK-0128",
+   "goi_kham": "TOAN_DIEN",
+   "kham_them": "SIEU_AM;DIEN_TIM;DA_DAY;LOANG_XUONG",
+   "ngay_kham": "2026-10-22",
+   "buoi": "SANG",
+   "dien_thoai": "0809973350"
+  },
+  "NV1042": {
+   "so_phieu": "PK-0107",
+   "goi_kham": "NANG_CAO",
+   "kham_them": "SIEU_AM;LOANG_XUONG",
+   "ngay_kham": "2026-10-20",
+   "buoi": "SANG",
+   "dien_thoai": "0952978634"
+  },
+  "NV1046": {
+   "so_phieu": "PK-0126",
+   "goi_kham": "CO_BAN",
+   "kham_them": "DA_DAY",
+   "ngay_kham": "2026-10-21",
+   "buoi": "SANG",
+   "dien_thoai": "0950818538"
+  },
+  "NV1091": {
+   "so_phieu": "PK-0120",
+   "goi_kham": "THIEU",
+   "kham_them": "LOANG_XUONG",
+   "ngay_kham": "2026-10-22",
+   "buoi": "CHIEU",
+   "dien_thoai": "0957616953"
+  },
+  "NV1165": {
+   "so_phieu": "PK-0112",
+   "goi_kham": "TOAN_DIEN",
+   "kham_them": "DIEN_TIM",
+   "ngay_kham": "2026-10-22",
+   "buoi": "CHIEU",
+   "dien_thoai": "0804559004"
+  },
+  "NV1181": {
+   "so_phieu": "PK-0118",
+   "goi_kham": "NANG_CAO",
+   "kham_them": "SIEU_AM;DA_DAY",
+   "ngay_kham": "2026-10-19",
+   "buoi": "SANG",
+   "dien_thoai": "0950307547"
+  },
+  "NV1203": {
+   "so_phieu": "PK-0115",
+   "goi_kham": "CO_BAN",
+   "kham_them": "KHONG",
+   "ngay_kham": "2026-10-21",
+   "buoi": "SANG",
+   "dien_thoai": "0808013589"
+  },
+  "NV1278": {
+   "so_phieu": "PK-0109",
+   "goi_kham": "TOAN_DIEN",
+   "kham_them": "DIEN_TIM;LOANG_XUONG",
+   "ngay_kham": "2026-10-22",
+   "buoi": "SANG",
+   "dien_thoai": "THIEU"
+  }
+ }
+}

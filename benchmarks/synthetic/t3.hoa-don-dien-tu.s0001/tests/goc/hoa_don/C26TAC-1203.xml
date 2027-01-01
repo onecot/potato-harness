@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<HDon>
+  <DLHDon Id="data">
+    <TTChung>
+      <PBan>2.0.1</PBan>
+      <THDon>Hóa đơn giá trị gia tăng</THDon>
+      <KHMSHDon>1</KHMSHDon>
+      <KHHDon>C26TAC</KHHDon>
+      <SHDon>1203</SHDon>
+      <NLap>2026-09-09</NLap>
+      <DVTTe>VND</DVTTe>
+      <TGia>1</TGia>
+      <HTTToan>TM/CK</HTTToan>
+    </TTChung>
+    <NDHDon>
+      <NBan>
+        <Ten>Công ty TNHH Hạt nhựa Bắc Sông Cấm</Ten>
+        <MST>0201358617</MST>
+      </NBan>
+      <NMua>
+        <Ten>Công ty Cổ phần Bao bì Tân Thuận Phát</Ten>
+        <MST>0318859802</MST>
+        <DChi>Lô C7, Khu công nghiệp Tân Phú Trung 3, Thành phố Hồ Chí Minh</DChi>
+      </NMua>
+      <DSHHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>1</STT>
+          <MHHDVu>NL-PP01</MHHDVu>
+          <THHDVu>Hạt nhựa PP kéo sợi</THHDVu>
+          <DVTinh>kg</DVTinh>
+          <SLuong>1340</SLuong>
+          <DGia>28600</DGia>
+          <ThTien>38324000</ThTien>
+          <TSuat>10%</TSuat>
+        </HHDVu>
+      </DSHHDVu>
+      <TToan>
+        <THTTLTSuat>
+          <LTSuat>
+            <TSuat>10%</TSuat>
+            <ThTien>38324000</ThTien>
+            <TThue>3832400</TThue>
+          </LTSuat>
+        </THTTLTSuat>
+        <TgTCThue>38324000</TgTCThue>
+        <TgTThue>3832400</TgTThue>
+        <TgTTTBSo>42156400</TgTTTBSo>
+      </TToan>
+    </NDHDon>
+  </DLHDon>
+  <MCCQT>B95FDC01656A38FCAF69967C94C032061F</MCCQT>
+  <DSCKS>
+    <NBan>
+      <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <SignatureValue>cKEX2Cs7z5YHgNlKKe3/rzYMATw3V3fqh6TGiqK8ALYPrq7hCQ/79WmDbQHM8tjpmvwP2hpXtnk53Q09Ww2rP1xQb7yiNFKr/71z7mSIlMDuMm0+GjsEEyI5CvzGHlp9</SignatureValue>
+      </Signature>
+    </NBan>
+  </DSCKS>
+</HDon>

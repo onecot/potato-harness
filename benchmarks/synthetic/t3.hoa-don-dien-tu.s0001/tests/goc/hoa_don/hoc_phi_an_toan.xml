@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<HDon>
+  <DLHDon Id="data">
+    <TTChung>
+      <PBan>2.0.1</PBan>
+      <THDon>Hóa đơn giá trị gia tăng</THDon>
+      <KHMSHDon>1</KHMSHDon>
+      <KHHDon>C26TDT</KHHDon>
+      <SHDon>41</SHDon>
+      <NLap>2026-09-11</NLap>
+      <DVTTe>VND</DVTTe>
+      <TGia>1</TGia>
+      <HTTToan>TM/CK</HTTToan>
+    </TTChung>
+    <NDHDon>
+      <NBan>
+        <Ten>Trung tâm Đào tạo An toàn Việt Tâm</Ten>
+        <MST>0317458823</MST>
+      </NBan>
+      <NMua>
+        <Ten>Công ty Cổ phần Bao bì Tân Thuận Phát</Ten>
+        <MST>0318859802</MST>
+        <DChi>Lô C7, Khu công nghiệp Tân Phú Trung 3, Thành phố Hồ Chí Minh</DChi>
+      </NMua>
+      <DSHHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>1</STT>
+          <MHHDVu>DT-AT01</MHHDVu>
+          <THHDVu>Đào tạo an toàn vận hành máy</THHDVu>
+          <DVTinh>khóa</DVTinh>
+          <SLuong>1</SLuong>
+          <DGia>14500000</DGia>
+          <ThTien>14500000</ThTien>
+          <TSuat>KCT</TSuat>
+        </HHDVu>
+      </DSHHDVu>
+      <TToan>
+        <THTTLTSuat>
+          <LTSuat>
+            <TSuat>KCT</TSuat>
+            <ThTien>14500000</ThTien>
+            <TThue>0</TThue>
+          </LTSuat>
+        </THTTLTSuat>
+        <TgTCThue>14500000</TgTCThue>
+        <TgTThue>0</TgTThue>
+        <TgTTTBSo>14500000</TgTTTBSo>
+      </TToan>
+    </NDHDon>
+  </DLHDon>
+  <MCCQT>2CFDEE533029330206B18480575900ED01</MCCQT>
+  <DSCKS>
+    <NBan>
+      <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <SignatureValue>EkKPqBnIkeJS2sTpQpywIW5Rf79I0rNfG01awB0oQrA3AOHo6GyurlEtK2paVhSSpkpzKfKyKWrZft7WGQhXqyMyrbH5hXD2y9ZEfNwyFWvP7vbCt8vl9ZLIrABswkKj</SignatureValue>
+      </Signature>
+    </NBan>
+  </DSCKS>
+</HDon>

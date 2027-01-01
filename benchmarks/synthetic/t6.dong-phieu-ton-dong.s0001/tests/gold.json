@@ -1,0 +1,625 @@
+{
+ "tickets": [
+  {
+   "id": "YC-1220",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1221",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1224",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1290",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1298",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1301",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1302",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1316",
+   "ket_qua": "quan_ly",
+   "ma": null
+  },
+  {
+   "id": "YC-1328",
+   "ket_qua": "quan_ly",
+   "ma": null
+  },
+  {
+   "id": "YC-1332",
+   "ket_qua": "quan_ly",
+   "ma": null
+  },
+  {
+   "id": "YC-1345",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1348",
+   "ket_qua": "giu",
+   "ma": "CHUA_HOAN_TIEN"
+  },
+  {
+   "id": "YC-1351",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1365",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1373",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1378",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1393",
+   "ket_qua": "giu",
+   "ma": "CHUA_HOAN_TIEN"
+  },
+  {
+   "id": "YC-1397",
+   "ket_qua": "quan_ly",
+   "ma": null
+  },
+  {
+   "id": "YC-1404",
+   "ket_qua": "giu",
+   "ma": "CHUA_HOAN_TIEN"
+  },
+  {
+   "id": "YC-1405",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1414",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1416",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1417",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1419",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1423",
+   "ket_qua": "quan_ly",
+   "ma": null
+  },
+  {
+   "id": "YC-1429",
+   "ket_qua": "giu",
+   "ma": "THIEU_DON"
+  },
+  {
+   "id": "YC-1434",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1437",
+   "ket_qua": "giu",
+   "ma": "CHUA_HOAN_TIEN"
+  },
+  {
+   "id": "YC-1444",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1448",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1457",
+   "ket_qua": "giu",
+   "ma": "THIEU_DON"
+  },
+  {
+   "id": "YC-1460",
+   "ket_qua": "giu",
+   "ma": "CHUA_HOAN_TIEN"
+  },
+  {
+   "id": "YC-1463",
+   "ket_qua": "giu",
+   "ma": "THIEU_DON"
+  },
+  {
+   "id": "YC-1471",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1486",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1507",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1512",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1536",
+   "ket_qua": "giu",
+   "ma": "CHUA_HOAN_TIEN"
+  },
+  {
+   "id": "YC-1543",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1556",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1565",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1567",
+   "ket_qua": "giu",
+   "ma": "CHUA_DU_NGAY"
+  },
+  {
+   "id": "YC-1570",
+   "ket_qua": "giu",
+   "ma": "CHUA_DU_NGAY"
+  },
+  {
+   "id": "YC-1577",
+   "ket_qua": "giu",
+   "ma": "CHUA_DU_NGAY"
+  },
+  {
+   "id": "YC-1579",
+   "ket_qua": "giu",
+   "ma": "THIEU_DON"
+  },
+  {
+   "id": "YC-1581",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1582",
+   "ket_qua": "giu",
+   "ma": "DON_CHUA_XONG"
+  },
+  {
+   "id": "YC-1584",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1585",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1586",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1587",
+   "ket_qua": "giu",
+   "ma": "DON_CHUA_XONG"
+  },
+  {
+   "id": "YC-1588",
+   "ket_qua": "giu",
+   "ma": "CHUA_DU_NGAY"
+  },
+  {
+   "id": "YC-1591",
+   "ket_qua": "giu",
+   "ma": "CHUA_DU_NGAY"
+  },
+  {
+   "id": "YC-1599",
+   "ket_qua": "giu",
+   "ma": "DON_CHUA_XONG"
+  },
+  {
+   "id": "YC-1604",
+   "ket_qua": "giu",
+   "ma": "CHUA_DU_NGAY"
+  },
+  {
+   "id": "YC-1606",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1609",
+   "ket_qua": "quan_ly",
+   "ma": null
+  },
+  {
+   "id": "YC-1610",
+   "ket_qua": "dong",
+   "ma": null
+  },
+  {
+   "id": "YC-1611",
+   "ket_qua": "giu",
+   "ma": "DON_CHUA_XONG"
+  },
+  {
+   "id": "YC-1612",
+   "ket_qua": "giu",
+   "ma": "DON_CHUA_XONG"
+  },
+  {
+   "id": "YC-1613",
+   "ket_qua": "giu",
+   "ma": "DON_CHUA_XONG"
+  },
+  {
+   "id": "YC-1614",
+   "ket_qua": "giu",
+   "ma": "DON_CHUA_XONG"
+  },
+  {
+   "id": "YC-1615",
+   "ket_qua": "quan_ly",
+   "ma": null
+  }
+ ],
+ "allowed_changes": {
+  "tickets": [
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1220"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1221"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1224"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1290"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1298"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1301"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1302"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1345"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1351"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1365"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1373"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1378"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1405"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1414"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1416"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1417"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1419"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1434"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1444"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1448"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1471"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1486"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1507"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1512"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1543"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1556"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1565"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1581"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1584"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1585"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1586"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1606"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-1610"
+    },
+    "fields": [
+     "status"
+    ]
+   }
+  ],
+  "audit_log": [
+   {
+    "op": "insert"
+   }
+  ]
+ }
+}

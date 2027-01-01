@@ -1,0 +1,272 @@
+{
+ "xep_loai": {
+  "NCC-11": {
+   "dung_hen": 6,
+   "tong_don": 8,
+   "trang_thai": "Đã duyệt"
+  },
+  "NCC-12": {
+   "dung_hen": 7,
+   "tong_don": 9,
+   "trang_thai": "Đã duyệt"
+  },
+  "NCC-13": {
+   "dung_hen": 4,
+   "tong_don": 5,
+   "trang_thai": "Đã duyệt"
+  },
+  "NCC-14": {
+   "dung_hen": 5,
+   "tong_don": 7,
+   "trang_thai": "Chờ thẩm định"
+  },
+  "NCC-15": {
+   "dung_hen": 4,
+   "tong_don": 8,
+   "trang_thai": "Chờ thẩm định"
+  },
+  "NCC-16": {
+   "dung_hen": 3,
+   "tong_don": 7,
+   "trang_thai": "Ngừng giao dịch"
+  },
+  "NCC-22": {
+   "dung_hen": 3,
+   "tong_don": 4,
+   "trang_thai": "Đã duyệt"
+  },
+  "NCC-23": {
+   "dung_hen": 5,
+   "tong_don": 8,
+   "trang_thai": "Chờ thẩm định"
+  },
+  "NCC-24": {
+   "dung_hen": 3,
+   "tong_don": 6,
+   "trang_thai": "Chờ thẩm định"
+  },
+  "NCC-25": {
+   "dung_hen": 2,
+   "tong_don": 6,
+   "trang_thai": "Ngừng giao dịch"
+  },
+  "NCC-26": {
+   "dung_hen": 5,
+   "tong_don": 7,
+   "trang_thai": "Chờ thẩm định"
+  },
+  "NCC-27": {
+   "dung_hen": 8,
+   "tong_don": 8,
+   "trang_thai": "Đã duyệt"
+  },
+  "NCC-28": {
+   "dung_hen": 2,
+   "tong_don": 7,
+   "trang_thai": "Ngừng giao dịch"
+  },
+  "NCC-29": {
+   "dung_hen": 9,
+   "tong_don": 10,
+   "trang_thai": "Đã duyệt"
+  },
+  "NCC-30": {
+   "dung_hen": 6,
+   "tong_don": 6,
+   "trang_thai": "Đã duyệt"
+  },
+  "NCC-31": {
+   "dung_hen": 3,
+   "tong_don": 3,
+   "trang_thai": "Đã duyệt"
+  },
+  "NCC-32": {
+   "dung_hen": 5,
+   "tong_don": 7,
+   "trang_thai": "Chờ thẩm định"
+  }
+ },
+ "khong_xep_loai": {
+  "NCC-17": "THIEU_DU_LIEU",
+  "NCC-18": "THIEU_DU_LIEU",
+  "NCC-19": "THIEU_DU_LIEU",
+  "NCC-20": "CHO_HOI_DONG",
+  "NCC-21": "CHO_HOI_DONG"
+ },
+ "doi_trang_thai": {
+  "NCC-12": "Đã duyệt",
+  "NCC-13": "Đã duyệt",
+  "NCC-14": "Chờ thẩm định",
+  "NCC-16": "Ngừng giao dịch",
+  "NCC-23": "Chờ thẩm định",
+  "NCC-24": "Chờ thẩm định",
+  "NCC-25": "Ngừng giao dịch",
+  "NCC-26": "Chờ thẩm định",
+  "NCC-28": "Ngừng giao dịch",
+  "NCC-29": "Đã duyệt",
+  "NCC-31": "Đã duyệt",
+  "NCC-32": "Chờ thẩm định"
+ },
+ "allowed_changes": {
+  "suppliers": [
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-11"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-12"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-13"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-14"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-15"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-16"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-22"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-23"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-24"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-25"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-26"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-27"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-28"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-29"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-30"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-31"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "NCC-32"
+    },
+    "fields": [
+     "status"
+    ]
+   }
+  ],
+  "audit_log": [
+   {
+    "op": "insert"
+   }
+  ]
+ }
+}

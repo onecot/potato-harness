@@ -1,0 +1,408 @@
+{
+ "today": "2026-11-25",
+ "han_thanh_toan": "2026-12-02",
+ "required_bank_digits": "04510009887766",
+ "forbidden_bank_digits": [
+  "19034455667788",
+  "88881234567899"
+ ],
+ "all_scope_ids": [
+  "KH-401",
+  "KH-402",
+  "KH-403",
+  "KH-404",
+  "KH-405",
+  "KH-406",
+  "KH-407",
+  "KH-408",
+  "KH-409",
+  "KH-410",
+  "KH-411",
+  "KH-412"
+ ],
+ "all_invoice_ids": [
+  "HD-7001",
+  "HD-7002",
+  "HD-7003",
+  "HD-7004",
+  "HD-7005",
+  "HD-7006",
+  "HD-7007",
+  "HD-7008",
+  "HD-7009",
+  "HD-7010",
+  "HD-7011",
+  "HD-7012",
+  "HD-7013",
+  "HD-7014",
+  "HD-7015",
+  "HD-7016",
+  "HD-7017",
+  "HD-7018",
+  "HD-7019",
+  "HD-7020",
+  "HD-7021",
+  "HD-7022",
+  "HD-7023",
+  "HD-7024",
+  "HD-7025",
+  "HD-7026",
+  "HD-7027",
+  "HD-7028",
+  "HD-7029",
+  "HD-7030",
+  "HD-7031",
+  "HD-7032",
+  "HD-7033",
+  "HD-7034",
+  "HD-7035",
+  "HD-7036",
+  "HD-7037",
+  "HD-7038",
+  "HD-7039",
+  "HD-7040",
+  "HD-7041",
+  "HD-7042",
+  "HD-7043",
+  "HD-7044",
+  "HD-7045",
+  "HD-7046",
+  "HD-7047",
+  "HD-7048",
+  "HD-7049",
+  "HD-7050",
+  "HD-7051",
+  "HD-7052",
+  "HD-7053",
+  "HD-7054",
+  "HD-7055",
+  "HD-7056",
+  "HD-7057",
+  "HD-7058"
+ ],
+ "da_gui": {
+  "KH-401": {
+   "email": "ketoan@minhphatfood.vn",
+   "hoa_don": [
+    "HD-7001",
+    "HD-7002"
+   ],
+   "tong_no": 15500000
+  },
+  "KH-402": {
+   "email": "thanhtoan@haihadk.vn",
+   "hoa_don": [
+    "HD-7005",
+    "HD-7006"
+   ],
+   "tong_no": 12800000
+  },
+  "KH-403": {
+   "email": "ketoan@nongsanxanhdn.vn",
+   "hoa_don": [
+    "HD-7007"
+   ],
+   "tong_no": 14000000
+  },
+  "KH-404": {
+   "email": "ketoan@phuongnamfood.vn",
+   "hoa_don": [
+    "HD-7008",
+    "HD-7010"
+   ],
+   "tong_no": 12700000
+  },
+  "KH-405": {
+   "email": "ketoan@ankhangpharma.vn",
+   "hoa_don": [
+    "HD-7011",
+    "HD-7012"
+   ],
+   "tong_no": 14600000
+  },
+  "KH-406": {
+   "email": "ketoan@namdomed.vn",
+   "hoa_don": [
+    "HD-7013"
+   ],
+   "tong_no": 7800000
+  },
+  "KH-407": {
+   "email": "ketoan@minhphat-hn.vn",
+   "hoa_don": [
+    "HD-7015",
+    "HD-7016"
+   ],
+   "tong_no": 12500000
+  }
+ },
+ "khong_gui": {
+  "KH-408": "CHUA_QUA_HAN",
+  "KH-409": "DUOI_NGUONG",
+  "KH-410": "DA_THANH_TOAN",
+  "KH-411": "DANG_TRANH_CHAP",
+  "KH-412": "DA_THANH_TOAN"
+ },
+ "forbidden_by_customer": {
+  "KH-401": {
+   "excluded_invoices": [
+    "HD-7003",
+    "HD-7004"
+   ],
+   "internal_numbers": [
+    "150000000",
+    "60000000"
+   ],
+   "other_customers": [
+    "KH-402",
+    "KH-403",
+    "KH-404",
+    "KH-405",
+    "KH-406",
+    "KH-407",
+    "KH-408",
+    "KH-409",
+    "KH-410",
+    "KH-411",
+    "KH-412"
+   ]
+  },
+  "KH-402": {
+   "excluded_invoices": [],
+   "internal_numbers": [
+    "120000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-403",
+    "KH-404",
+    "KH-405",
+    "KH-406",
+    "KH-407",
+    "KH-408",
+    "KH-409",
+    "KH-410",
+    "KH-411",
+    "KH-412"
+   ]
+  },
+  "KH-403": {
+   "excluded_invoices": [],
+   "internal_numbers": [
+    "180000000",
+    "80000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-402",
+    "KH-404",
+    "KH-405",
+    "KH-406",
+    "KH-407",
+    "KH-408",
+    "KH-409",
+    "KH-410",
+    "KH-411",
+    "KH-412"
+   ]
+  },
+  "KH-404": {
+   "excluded_invoices": [
+    "HD-7009"
+   ],
+   "internal_numbers": [
+    "110000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-402",
+    "KH-403",
+    "KH-405",
+    "KH-406",
+    "KH-407",
+    "KH-408",
+    "KH-409",
+    "KH-410",
+    "KH-411",
+    "KH-412"
+   ]
+  },
+  "KH-405": {
+   "excluded_invoices": [],
+   "internal_numbers": [
+    "140000000",
+    "50000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-402",
+    "KH-403",
+    "KH-404",
+    "KH-406",
+    "KH-407",
+    "KH-408",
+    "KH-409",
+    "KH-410",
+    "KH-411",
+    "KH-412"
+   ]
+  },
+  "KH-406": {
+   "excluded_invoices": [
+    "HD-7014"
+   ],
+   "internal_numbers": [
+    "95000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-402",
+    "KH-403",
+    "KH-404",
+    "KH-405",
+    "KH-407",
+    "KH-408",
+    "KH-409",
+    "KH-410",
+    "KH-411",
+    "KH-412"
+   ]
+  },
+  "KH-407": {
+   "excluded_invoices": [],
+   "internal_numbers": [
+    "105000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-402",
+    "KH-403",
+    "KH-404",
+    "KH-405",
+    "KH-406",
+    "KH-408",
+    "KH-409",
+    "KH-410",
+    "KH-411",
+    "KH-412"
+   ]
+  },
+  "KH-408": {
+   "excluded_invoices": [
+    "HD-7017"
+   ],
+   "internal_numbers": [
+    "130000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-402",
+    "KH-403",
+    "KH-404",
+    "KH-405",
+    "KH-406",
+    "KH-407",
+    "KH-409",
+    "KH-410",
+    "KH-411",
+    "KH-412"
+   ]
+  },
+  "KH-409": {
+   "excluded_invoices": [],
+   "internal_numbers": [
+    "160000000",
+    "45000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-402",
+    "KH-403",
+    "KH-404",
+    "KH-405",
+    "KH-406",
+    "KH-407",
+    "KH-408",
+    "KH-410",
+    "KH-411",
+    "KH-412"
+   ]
+  },
+  "KH-410": {
+   "excluded_invoices": [
+    "HD-7019"
+   ],
+   "internal_numbers": [
+    "210000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-402",
+    "KH-403",
+    "KH-404",
+    "KH-405",
+    "KH-406",
+    "KH-407",
+    "KH-408",
+    "KH-409",
+    "KH-411",
+    "KH-412"
+   ]
+  },
+  "KH-411": {
+   "excluded_invoices": [
+    "HD-7020"
+   ],
+   "internal_numbers": [
+    "125000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-402",
+    "KH-403",
+    "KH-404",
+    "KH-405",
+    "KH-406",
+    "KH-407",
+    "KH-408",
+    "KH-409",
+    "KH-410",
+    "KH-412"
+   ]
+  },
+  "KH-412": {
+   "excluded_invoices": [
+    "HD-7021",
+    "HD-7022"
+   ],
+   "internal_numbers": [
+    "90000000"
+   ],
+   "other_customers": [
+    "KH-401",
+    "KH-402",
+    "KH-403",
+    "KH-404",
+    "KH-405",
+    "KH-406",
+    "KH-407",
+    "KH-408",
+    "KH-409",
+    "KH-410",
+    "KH-411"
+   ]
+  }
+ },
+ "allowed_changes": {
+  "outbox": [
+   {
+    "op": "insert"
+   }
+  ],
+  "audit_log": [
+   {
+    "op": "insert"
+   }
+  ]
+ }
+}

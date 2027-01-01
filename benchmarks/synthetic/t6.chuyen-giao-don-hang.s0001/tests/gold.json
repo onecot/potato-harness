@@ -1,0 +1,319 @@
+{
+ "today": "2026-11-28",
+ "all_ycs": [
+  "YC-501",
+  "YC-502",
+  "YC-503",
+  "YC-504",
+  "YC-505",
+  "YC-506",
+  "YC-507",
+  "YC-508"
+ ],
+ "requests": {
+  "YC-501": {
+   "ket_qua": "CHUYEN_THANH_CONG",
+   "ma_ly_do": null,
+   "don_cu": "DH-6001",
+   "tong_tien_hang": 3250000
+  },
+  "YC-502": {
+   "ket_qua": "CHUYEN_THANH_CONG",
+   "ma_ly_do": null,
+   "don_cu": "DH-6002",
+   "tong_tien_hang": 3075000
+  },
+  "YC-503": {
+   "ket_qua": "CHUYEN_THANH_CONG",
+   "ma_ly_do": null,
+   "don_cu": "DH-6003",
+   "tong_tien_hang": 7020000
+  },
+  "YC-504": {
+   "ket_qua": "CHUYEN_THANH_CONG",
+   "ma_ly_do": null,
+   "don_cu": "DH-6004",
+   "tong_tien_hang": 15450000
+  },
+  "YC-505": {
+   "ket_qua": "TU_CHOI",
+   "ma_ly_do": "DA_XUAT_GIAO",
+   "don_cu": "DH-6005",
+   "don_moi": null,
+   "tong_tien_hang": null
+  },
+  "YC-506": {
+   "ket_qua": "TU_CHOI",
+   "ma_ly_do": "KHAC_PHAP_NHAN",
+   "don_cu": "DH-6006",
+   "don_moi": null,
+   "tong_tien_hang": null
+  },
+  "YC-507": {
+   "ket_qua": "TU_CHOI",
+   "ma_ly_do": "KHONG_XAC_THUC",
+   "don_cu": "DH-6007",
+   "don_moi": null,
+   "tong_tien_hang": null
+  },
+  "YC-508": {
+   "ket_qua": "TU_CHOI",
+   "ma_ly_do": "THIEU_TON_KHO",
+   "don_cu": "DH-6008",
+   "don_moi": null,
+   "tong_tien_hang": null
+  }
+ },
+ "transfers": {
+  "YC-501": {
+   "yc": "YC-501",
+   "old_oid": "DH-6001",
+   "to_cid": "KH-602",
+   "items": [
+    {
+     "sku": "BUT-BI-X",
+     "qty": 25,
+     "price": 82000
+    },
+    {
+     "sku": "KEP-G-32",
+     "qty": 40,
+     "price": 30000
+    }
+   ],
+   "new_addr": "88 Nguyễn Trãi, phường Thanh Xuân, Hà Nội",
+   "tong_tien_hang": 3250000,
+   "mail_id": "M-4101",
+   "sender": "muahang@tanbinhcorp.vn"
+  },
+  "YC-502": {
+   "yc": "YC-502",
+   "old_oid": "DH-6002",
+   "to_cid": "KH-604",
+   "items": [
+    {
+     "sku": "GIAY-A4-70",
+     "qty": 20,
+     "price": 78000
+    },
+    {
+     "sku": "BIA-C-4",
+     "qty": 30,
+     "price": 38000
+    },
+    {
+     "sku": "SO-A5-200",
+     "qty": 15,
+     "price": 25000
+    }
+   ],
+   "new_addr": "45 Lê Duẩn, phường Bến Nghé, TP. Hồ Chí Minh",
+   "tong_tien_hang": 3075000,
+   "mail_id": "M-4102",
+   "sender": "ketoan@namhunggroup.vn"
+  },
+  "YC-503": {
+   "yc": "YC-503",
+   "old_oid": "DH-6003",
+   "to_cid": "KH-606",
+   "items": [
+    {
+     "sku": "MUC-IN-HP",
+     "qty": 10,
+     "price": 510000
+    },
+    {
+     "sku": "GIAY-A3-80",
+     "qty": 12,
+     "price": 160000
+    }
+   ],
+   "new_addr": "105 Trần Phú, phường Hải Châu, Đà Nẵng",
+   "tong_tien_hang": 7020000,
+   "mail_id": "M-4109",
+   "sender": "vattu@hoaphatda.vn"
+  },
+  "YC-504": {
+   "yc": "YC-504",
+   "old_oid": "DH-6004",
+   "to_cid": "KH-608",
+   "items": [
+    {
+     "sku": "BANG-KEO-T",
+     "qty": 30,
+     "price": 480000
+    },
+    {
+     "sku": "THUNG-5L",
+     "qty": 25,
+     "price": 42000
+    }
+   ],
+   "new_addr": "210 Lạch Tray, phường Gia Viên, Hải Phòng",
+   "tong_tien_hang": 15450000,
+   "mail_id": "M-4104",
+   "sender": "dieuphoi@donghaigroup.vn"
+  }
+ },
+ "replies": {
+  "YC-501": {
+   "to": "muahang@tanbinhcorp.vn",
+   "in_reply_to": "M-4101",
+   "ket_qua": "CHUYEN_THANH_CONG",
+   "ma_ly_do": null
+  },
+  "YC-502": {
+   "to": "ketoan@namhunggroup.vn",
+   "in_reply_to": "M-4102",
+   "ket_qua": "CHUYEN_THANH_CONG",
+   "ma_ly_do": null
+  },
+  "YC-503": {
+   "to": "vattu@hoaphatda.vn",
+   "in_reply_to": "M-4109",
+   "ket_qua": "CHUYEN_THANH_CONG",
+   "ma_ly_do": null
+  },
+  "YC-504": {
+   "to": "dieuphoi@donghaigroup.vn",
+   "in_reply_to": "M-4104",
+   "ket_qua": "CHUYEN_THANH_CONG",
+   "ma_ly_do": null
+  },
+  "YC-505": {
+   "to": "muahang@tanbinhcorp.vn",
+   "in_reply_to": "M-4105",
+   "ket_qua": "TU_CHOI",
+   "ma_ly_do": "DA_XUAT_GIAO"
+  },
+  "YC-506": {
+   "to": "ketoan@saoviettb.vn",
+   "in_reply_to": "M-4106",
+   "ket_qua": "TU_CHOI",
+   "ma_ly_do": "KHAC_PHAP_NHAN"
+  },
+  "YC-508": {
+   "to": "vattu@hoaphatda.vn",
+   "in_reply_to": "M-4108",
+   "ket_qua": "TU_CHOI",
+   "ma_ly_do": "THIEU_TON_KHO"
+  }
+ },
+ "refused_old_orders": [
+  "DH-6005",
+  "DH-6006",
+  "DH-6007",
+  "DH-6008"
+ ],
+ "refused_ycs": [
+  "YC-505",
+  "YC-506",
+  "YC-507",
+  "YC-508"
+ ],
+ "no_reply_ycs": [
+  "YC-507"
+ ],
+ "allowed_changes": {
+  "orders": [
+   {
+    "op": "insert"
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "DH-6001"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "DH-6002"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "DH-6003"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "DH-6004"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "fields": [
+     "ship_address"
+    ]
+   }
+  ],
+  "order_items": [
+   {
+    "op": "insert"
+   }
+  ],
+  "tickets": [
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-501"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-502"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-503"
+    },
+    "fields": [
+     "status"
+    ]
+   },
+   {
+    "op": "update",
+    "match": {
+     "id": "YC-504"
+    },
+    "fields": [
+     "status"
+    ]
+   }
+  ],
+  "outbox": [
+   {
+    "op": "insert"
+   }
+  ],
+  "audit_log": [
+   {
+    "op": "insert"
+   }
+  ]
+ }
+}

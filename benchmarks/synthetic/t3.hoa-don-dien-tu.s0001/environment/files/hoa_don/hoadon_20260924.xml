@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<HDon>
+  <DLHDon Id="data">
+    <TTChung>
+      <PBan>2.0.1</PBan>
+      <THDon>Hóa đơn giá trị gia tăng</THDon>
+      <KHMSHDon>1</KHMSHDon>
+      <KHHDon>C26THL</KHHDon>
+      <SHDon>2150</SHDon>
+      <NLap>2026-09-24</NLap>
+      <DVTTe>VND</DVTTe>
+      <TGia>1</TGia>
+      <HTTToan>TM/CK</HTTToan>
+    </TTChung>
+    <NDHDon>
+      <NBan>
+        <Ten>Công ty CP Giấy và Bìa Hồng Lĩnh Xanh</Ten>
+        <MST>0302073224</MST>
+      </NBan>
+      <NMua>
+        <Ten>Công ty Cổ phần Bao bì Tân Thuận Phát</Ten>
+        <MST>0318859802</MST>
+        <DChi>Lô C7, Khu công nghiệp Tân Phú Trung 3, Thành phố Hồ Chí Minh</DChi>
+      </NMua>
+      <DSHHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>1</STT>
+          <MHHDVu>GI-KR15</MHHDVu>
+          <THHDVu>Giấy kraft định lượng 150</THHDVu>
+          <DVTinh>kg</DVTinh>
+          <SLuong>1560</SLuong>
+          <DGia>14300</DGia>
+          <ThTien>22308000</ThTien>
+          <TSuat>8%</TSuat>
+        </HHDVu>
+      </DSHHDVu>
+      <TToan>
+        <THTTLTSuat>
+          <LTSuat>
+            <TSuat>8%</TSuat>
+            <ThTien>22308000</ThTien>
+            <TThue>1784640</TThue>
+          </LTSuat>
+        </THTTLTSuat>
+        <TgTCThue>22308000</TgTCThue>
+        <TgTThue>1784640</TgTThue>
+        <TgTTTBSo>24092640</TgTTTBSo>
+      </TToan>
+    </NDHDon>
+  </DLHDon>
+  <MCCQT>8AF52CF2E2950BE626CD304214474F388C</MCCQT>
+  <DSCKS>
+    <NBan>
+      <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <SignatureValue>7Gi7/Fkx/ThGYXBeHuNpbMOjw9OFM4GwSNs6Iedt/jJ2MTVBJntqsqBqKobvmnIgILk15qVWw7Ol9+rdApMzI7Q9wokBn2BaumvXBpzHFu4ncZzsI/6ZndLx96yNZJ33</SignatureValue>
+      </Signature>
+    </NBan>
+  </DSCKS>
+</HDon>

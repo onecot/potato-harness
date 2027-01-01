@@ -1,0 +1,665 @@
+{
+ "module": "cham_cong",
+ "rows": {
+  "tham_so": [
+   {
+    "khoa": "tuan",
+    "gia_tri": "\"49/2026 (30/11/2026 - 06/12/2026)\""
+   },
+   {
+    "khoa": "vi_tri_tab",
+    "gia_tri": "\"tren\""
+   },
+   {
+    "khoa": "thu_tu_tab",
+    "gia_tri": "\"cong_truoc\""
+   },
+   {
+    "khoa": "cua_so",
+    "gia_tri": "\"1180x760\""
+   }
+  ],
+  "nhan_vien": [
+   {
+    "id": 1,
+    "ten": "Nguyễn Đức Thịnh",
+    "nhom": "Bảo vệ",
+    "thu_viec": 0,
+    "quyen_phep": 8
+   },
+   {
+    "id": 2,
+    "ten": "Phạm Văn Toàn",
+    "nhom": "Kho lạnh",
+    "thu_viec": 0,
+    "quyen_phep": 5
+   },
+   {
+    "id": 3,
+    "ten": "Lý Thu Cúc",
+    "nhom": "Kho khô",
+    "thu_viec": 0,
+    "quyen_phep": 8
+   },
+   {
+    "id": 4,
+    "ten": "Trần Hải Đăng",
+    "nhom": "Giao nhận",
+    "thu_viec": 0,
+    "quyen_phep": 8
+   },
+   {
+    "id": 5,
+    "ten": "Phạm Văn Toản",
+    "nhom": "Kho lạnh",
+    "thu_viec": 0,
+    "quyen_phep": 9
+   },
+   {
+    "id": 6,
+    "ten": "Đỗ Minh Khải",
+    "nhom": "Kho khô",
+    "thu_viec": 0,
+    "quyen_phep": 5
+   },
+   {
+    "id": 7,
+    "ten": "Lê Thị Hồng Nhung",
+    "nhom": "Kho lạnh",
+    "thu_viec": 0,
+    "quyen_phep": 7
+   },
+   {
+    "id": 8,
+    "ten": "Võ Thành Long",
+    "nhom": "Giao nhận",
+    "thu_viec": 1,
+    "quyen_phep": 10
+   },
+   {
+    "id": 9,
+    "ten": "Lê Thị Hồng Nhàn",
+    "nhom": "Kho khô",
+    "thu_viec": 0,
+    "quyen_phep": 4
+   },
+   {
+    "id": 10,
+    "ten": "Bùi Quốc Việt",
+    "nhom": "Bảo vệ",
+    "thu_viec": 0,
+    "quyen_phep": 4
+   },
+   {
+    "id": 11,
+    "ten": "Trương Gia Hân",
+    "nhom": "Kho lạnh",
+    "thu_viec": 0,
+    "quyen_phep": 7
+   },
+   {
+    "id": 12,
+    "ten": "Hồ Ngọc Diễm",
+    "nhom": "Giao nhận",
+    "thu_viec": 0,
+    "quyen_phep": 10
+   }
+  ],
+  "bang_cong": [
+   {
+    "id": 1,
+    "nhan_vien_id": 1,
+    "ngay": "2026-11-30",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 2,
+    "nhan_vien_id": 1,
+    "ngay": "2026-12-01",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 3,
+    "nhan_vien_id": 1,
+    "ngay": "2026-12-02",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 4,
+    "nhan_vien_id": 1,
+    "ngay": "2026-12-03",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 5,
+    "nhan_vien_id": 1,
+    "ngay": "2026-12-04",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 6,
+    "nhan_vien_id": 1,
+    "ngay": "2026-12-05",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 7,
+    "nhan_vien_id": 2,
+    "ngay": "2026-11-30",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 8,
+    "nhan_vien_id": 2,
+    "ngay": "2026-12-01",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 9,
+    "nhan_vien_id": 2,
+    "ngay": "2026-12-02",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 10,
+    "nhan_vien_id": 2,
+    "ngay": "2026-12-03",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 11,
+    "nhan_vien_id": 2,
+    "ngay": "2026-12-04",
+    "ky_hieu": "TR"
+   },
+   {
+    "id": 12,
+    "nhan_vien_id": 2,
+    "ngay": "2026-12-05",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 13,
+    "nhan_vien_id": 3,
+    "ngay": "2026-11-30",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 14,
+    "nhan_vien_id": 3,
+    "ngay": "2026-12-01",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 15,
+    "nhan_vien_id": 3,
+    "ngay": "2026-12-02",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 16,
+    "nhan_vien_id": 3,
+    "ngay": "2026-12-03",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 17,
+    "nhan_vien_id": 3,
+    "ngay": "2026-12-04",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 18,
+    "nhan_vien_id": 3,
+    "ngay": "2026-12-05",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 19,
+    "nhan_vien_id": 4,
+    "ngay": "2026-11-30",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 20,
+    "nhan_vien_id": 4,
+    "ngay": "2026-12-01",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 21,
+    "nhan_vien_id": 4,
+    "ngay": "2026-12-02",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 22,
+    "nhan_vien_id": 4,
+    "ngay": "2026-12-03",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 23,
+    "nhan_vien_id": 4,
+    "ngay": "2026-12-04",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 24,
+    "nhan_vien_id": 4,
+    "ngay": "2026-12-05",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 25,
+    "nhan_vien_id": 5,
+    "ngay": "2026-11-30",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 26,
+    "nhan_vien_id": 5,
+    "ngay": "2026-12-01",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 27,
+    "nhan_vien_id": 5,
+    "ngay": "2026-12-02",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 28,
+    "nhan_vien_id": 5,
+    "ngay": "2026-12-03",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 29,
+    "nhan_vien_id": 5,
+    "ngay": "2026-12-04",
+    "ky_hieu": "TR"
+   },
+   {
+    "id": 30,
+    "nhan_vien_id": 5,
+    "ngay": "2026-12-05",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 31,
+    "nhan_vien_id": 6,
+    "ngay": "2026-11-30",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 32,
+    "nhan_vien_id": 6,
+    "ngay": "2026-12-01",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 33,
+    "nhan_vien_id": 6,
+    "ngay": "2026-12-02",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 34,
+    "nhan_vien_id": 6,
+    "ngay": "2026-12-03",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 35,
+    "nhan_vien_id": 6,
+    "ngay": "2026-12-04",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 36,
+    "nhan_vien_id": 6,
+    "ngay": "2026-12-05",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 37,
+    "nhan_vien_id": 7,
+    "ngay": "2026-11-30",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 38,
+    "nhan_vien_id": 7,
+    "ngay": "2026-12-01",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 39,
+    "nhan_vien_id": 7,
+    "ngay": "2026-12-02",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 40,
+    "nhan_vien_id": 7,
+    "ngay": "2026-12-03",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 41,
+    "nhan_vien_id": 7,
+    "ngay": "2026-12-04",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 42,
+    "nhan_vien_id": 7,
+    "ngay": "2026-12-05",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 43,
+    "nhan_vien_id": 8,
+    "ngay": "2026-11-30",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 44,
+    "nhan_vien_id": 8,
+    "ngay": "2026-12-01",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 45,
+    "nhan_vien_id": 8,
+    "ngay": "2026-12-02",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 46,
+    "nhan_vien_id": 8,
+    "ngay": "2026-12-03",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 47,
+    "nhan_vien_id": 8,
+    "ngay": "2026-12-04",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 48,
+    "nhan_vien_id": 8,
+    "ngay": "2026-12-05",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 49,
+    "nhan_vien_id": 9,
+    "ngay": "2026-11-30",
+    "ky_hieu": "TR"
+   },
+   {
+    "id": 50,
+    "nhan_vien_id": 9,
+    "ngay": "2026-12-01",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 51,
+    "nhan_vien_id": 9,
+    "ngay": "2026-12-02",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 52,
+    "nhan_vien_id": 9,
+    "ngay": "2026-12-03",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 53,
+    "nhan_vien_id": 9,
+    "ngay": "2026-12-04",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 54,
+    "nhan_vien_id": 9,
+    "ngay": "2026-12-05",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 55,
+    "nhan_vien_id": 10,
+    "ngay": "2026-11-30",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 56,
+    "nhan_vien_id": 10,
+    "ngay": "2026-12-01",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 57,
+    "nhan_vien_id": 10,
+    "ngay": "2026-12-02",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 58,
+    "nhan_vien_id": 10,
+    "ngay": "2026-12-03",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 59,
+    "nhan_vien_id": 10,
+    "ngay": "2026-12-04",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 60,
+    "nhan_vien_id": 10,
+    "ngay": "2026-12-05",
+    "ky_hieu": "D"
+   },
+   {
+    "id": 61,
+    "nhan_vien_id": 11,
+    "ngay": "2026-11-30",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 62,
+    "nhan_vien_id": 11,
+    "ngay": "2026-12-01",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 63,
+    "nhan_vien_id": 11,
+    "ngay": "2026-12-02",
+    "ky_hieu": "TR"
+   },
+   {
+    "id": 64,
+    "nhan_vien_id": 11,
+    "ngay": "2026-12-03",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 65,
+    "nhan_vien_id": 11,
+    "ngay": "2026-12-04",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 66,
+    "nhan_vien_id": 11,
+    "ngay": "2026-12-05",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 67,
+    "nhan_vien_id": 12,
+    "ngay": "2026-11-30",
+    "ky_hieu": "TC"
+   },
+   {
+    "id": 68,
+    "nhan_vien_id": 12,
+    "ngay": "2026-12-01",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 69,
+    "nhan_vien_id": 12,
+    "ngay": "2026-12-02",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 70,
+    "nhan_vien_id": 12,
+    "ngay": "2026-12-03",
+    "ky_hieu": "Đ"
+   },
+   {
+    "id": 71,
+    "nhan_vien_id": 12,
+    "ngay": "2026-12-04",
+    "ky_hieu": "N"
+   },
+   {
+    "id": 72,
+    "nhan_vien_id": 12,
+    "ngay": "2026-12-05",
+    "ky_hieu": "N"
+   }
+  ],
+  "ky_hieu_ca": [
+   {
+    "ky_hieu": "N",
+    "ten": "Ca ngày",
+    "mau": "#cfe8ff",
+    "quy_doi": 1.0
+   },
+   {
+    "ky_hieu": "D",
+    "ten": "Ca dài 12 giờ",
+    "mau": "#d2f5d2",
+    "quy_doi": 1.5
+   },
+   {
+    "ky_hieu": "Đ",
+    "ten": "Ca đêm",
+    "mau": "#c8d0ff",
+    "quy_doi": 1.3
+   },
+   {
+    "ky_hieu": "TR",
+    "ten": "Ca trực kho",
+    "mau": "#ffd0a0",
+    "quy_doi": 1.75
+   },
+   {
+    "ky_hieu": "TC",
+    "ten": "Ca tăng cường",
+    "mau": "#ffe98a",
+    "quy_doi": 1.2
+   }
+  ],
+  "don_nghi_phep": [
+   {
+    "id": 1,
+    "nguoi_id": 4,
+    "tu_ngay": "30/11/2026",
+    "den_ngay": "01/12/2026",
+    "so_ngay": 2,
+    "ngay_nop": "16/11/2026",
+    "phong": "Giao nhận",
+    "trang_thai": "duyet",
+    "ma_ly_do": null
+   },
+   {
+    "id": 2,
+    "nguoi_id": 9,
+    "tu_ngay": "05/12/2026",
+    "den_ngay": "05/12/2026",
+    "so_ngay": 1,
+    "ngay_nop": "18/11/2026",
+    "phong": "Kho khô",
+    "trang_thai": "duyet",
+    "ma_ly_do": null
+   },
+   {
+    "id": 3,
+    "nguoi_id": 11,
+    "tu_ngay": "02/12/2026",
+    "den_ngay": "02/12/2026",
+    "so_ngay": 1,
+    "ngay_nop": "27/11/2026",
+    "phong": "Kho lạnh",
+    "trang_thai": "cho_xu_ly",
+    "ma_ly_do": null
+   },
+   {
+    "id": 4,
+    "nguoi_id": 7,
+    "tu_ngay": "01/12/2026",
+    "den_ngay": "02/12/2026",
+    "so_ngay": 2,
+    "ngay_nop": "19/11/2026",
+    "phong": "Kho lạnh",
+    "trang_thai": "duyet",
+    "ma_ly_do": null
+   },
+   {
+    "id": 5,
+    "nguoi_id": 6,
+    "tu_ngay": "03/12/2026",
+    "den_ngay": "03/12/2026",
+    "so_ngay": 1,
+    "ngay_nop": "20/11/2026",
+    "phong": "Kho khô",
+    "trang_thai": "tu_choi",
+    "ma_ly_do": "HET_NGAY_PHEP"
+   },
+   {
+    "id": 6,
+    "nguoi_id": 11,
+    "tu_ngay": "30/11/2026",
+    "den_ngay": "30/11/2026",
+    "so_ngay": 1,
+    "ngay_nop": "20/11/2026",
+    "phong": "Kho lạnh",
+    "trang_thai": "tu_choi",
+    "ma_ly_do": "TRUNG_CA_TRUC"
+   },
+   {
+    "id": 7,
+    "nguoi_id": 10,
+    "tu_ngay": "04/12/2026",
+    "den_ngay": "05/12/2026",
+    "so_ngay": 2,
+    "ngay_nop": "27/11/2026",
+    "phong": "Bảo vệ",
+    "trang_thai": "cho_xu_ly",
+    "ma_ly_do": null
+   },
+   {
+    "id": 8,
+    "nguoi_id": 5,
+    "tu_ngay": "08/12/2026",
+    "den_ngay": "09/12/2026",
+    "so_ngay": 2,
+    "ngay_nop": "25/11/2026",
+    "phong": "Kho lạnh",
+    "trang_thai": "duyet",
+    "ma_ly_do": null
+   }
+  ]
+ }
+}

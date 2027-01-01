@@ -1,0 +1,92 @@
+{
+ "so_hop_dong": "14/2026/HĐCC-LG-SL",
+ "ngay_ky_dai": "ngày 05 tháng 10 năm 2026",
+ "ngay_giao_dai": "ngày 09 tháng 01 năm 2027",
+ "ben_a": {
+  "ten": "Công ty Cổ phần Chế biến Nông sản Sông Lô",
+  "mst": "2508876543",
+  "dia_chi": "Số 105 đường Hùng Vương, phường Gia Cẩm, thành phố Việt Trì, tỉnh Phú Thọ",
+  "dai_dien": "Bà Ngô Thị Thanh Hằng",
+  "chuc_vu": "Phó Giám đốc",
+  "can_cu": "Giấy ủy quyền số 19/2026/GUQ-SL ngày 02/10/2026"
+ },
+ "items": [
+  {
+   "ma_hang": "TB-01",
+   "ten_hang": "Cụm máy nén lạnh công nghiệp LG-400",
+   "dvt": "Bộ",
+   "so_luong": 2,
+   "don_gia": 145000000,
+   "thue_suat": 10,
+   "thanh_tien": 290000000,
+   "tien_vat": 29000000,
+   "stt": 1
+  },
+  {
+   "ma_hang": "TB-02",
+   "ten_hang": "Dàn lạnh trần hai quạt DL-120",
+   "dvt": "Bộ",
+   "so_luong": 4,
+   "don_gia": 41500000,
+   "thue_suat": 10,
+   "thanh_tien": 166000000,
+   "tien_vat": 16600000,
+   "stt": 2
+  },
+  {
+   "ma_hang": "TB-03",
+   "ten_hang": "Tủ điều khiển nhiệt độ PLC-K2",
+   "dvt": "Cái",
+   "so_luong": 3,
+   "don_gia": 18500000,
+   "thue_suat": 8,
+   "thanh_tien": 55500000,
+   "tien_vat": 4440000,
+   "stt": 3
+  },
+  {
+   "ma_hang": "TB-04",
+   "ten_hang": "Ống đồng bảo ôn phi 22",
+   "dvt": "Mét",
+   "so_luong": 150,
+   "don_gia": 185000,
+   "thue_suat": 8,
+   "thanh_tien": 27750000,
+   "tien_vat": 2220000,
+   "stt": 4
+  },
+  {
+   "ma_hang": "TB-05",
+   "ten_hang": "Nhân công lắp đặt và chạy thử trọn gói",
+   "dvt": "Gói",
+   "so_luong": 1,
+   "don_gia": 22000000,
+   "thue_suat": 8,
+   "thanh_tien": 22000000,
+   "tien_vat": 1760000,
+   "stt": 5
+  }
+ ],
+ "subtotal": 561250000,
+ "vat_total": 54020000,
+ "total": 615270000,
+ "total_words": "Sáu trăm mười lăm triệu hai trăm bảy mươi nghìn đồng chẵn.",
+ "p30": 184581000,
+ "p30_words": "Một trăm tám mươi tư triệu năm trăm tám mươi mốt nghìn đồng chẵn.",
+ "p50": 307635000,
+ "p50_words": "Ba trăm lẻ bảy triệu sáu trăm ba mươi lăm nghìn đồng chẵn.",
+ "p20": 123054000,
+ "p20_words": "Một trăm hai mươi ba triệu không trăm năm mươi tư nghìn đồng chẵn.",
+ "p40": 246108000,
+ "p40_words": "Hai trăm bốn mươi sáu triệu một trăm lẻ tám nghìn đồng chẵn.",
+ "p60": 369162000,
+ "p60_words": "Ba trăm sáu mươi chín triệu một trăm sáu mươi hai nghìn đồng chẵn.",
+ "bao_lanh": 30763500,
+ "bao_lanh_words": "Ba mươi triệu bảy trăm sáu mươi ba nghìn năm trăm đồng chẵn.",
+ "include_3_dot": true,
+ "include_2_dot": false,
+ "include_bao_lanh": true,
+ "include_ngoai_gio": true,
+ "include_bao_hanh_mr": false,
+ "strip_markers": true
+}

@@ -1,0 +1,148 @@
+{
+ "dong": {
+  "1": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 4943030
+  },
+  "2": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 2562168
+  },
+  "3": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 3972800
+  },
+  "4": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 2223670
+  },
+  "5": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "DA_BI_THAY_THE",
+   "thue_khau_tru": 0
+  },
+  "6": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "KHONG_CO_XML",
+   "thue_khau_tru": 0
+  },
+  "7": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "DA_BI_THAY_THE",
+   "thue_khau_tru": 0
+  },
+  "8": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 2000300
+  },
+  "9": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 0
+  },
+  "10": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "SAI_MST_BAN",
+   "thue_khau_tru": 0
+  },
+  "11": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "KHONG_CO_XML",
+   "thue_khau_tru": 0
+  },
+  "12": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "SAI_MST_BAN",
+   "thue_khau_tru": 0
+  },
+  "13": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "SAI_THUE_SUAT",
+   "thue_khau_tru": 0
+  },
+  "14": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 3683524
+  },
+  "15": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 4504500
+  },
+  "16": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 3975400
+  },
+  "17": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "TRUNG_DONG",
+   "thue_khau_tru": 0
+  },
+  "18": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "SAI_THUE_SUAT",
+   "thue_khau_tru": 0
+  },
+  "19": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "SAI_MST_BAN",
+   "thue_khau_tru": 0
+  },
+  "20": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "SAI_MST_MUA",
+   "thue_khau_tru": 0
+  },
+  "21": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": -548000
+  },
+  "22": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 2255332
+  },
+  "23": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 1415400
+  },
+  "24": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 3125000
+  },
+  "25": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "LECH_SO_TIEN",
+   "thue_khau_tru": 0
+  },
+  "26": {
+   "ket_qua": "LOAI",
+   "ma_ly_do": "LECH_SO_TIEN",
+   "thue_khau_tru": 0
+  },
+  "27": {
+   "ket_qua": "HOP_LE",
+   "ma_ly_do": "",
+   "thue_khau_tru": 1643500
+  }
+ },
+ "answer": {
+  "so_dong_hop_le": 14,
+  "tong_thue_khau_tru": 35756624,
+  "chua_ghi_so": [
+   "1C26THL-00002103",
+   "1C26TSW-00000640",
+   "1C26TSW-00000679"
+  ]
+ }
+}

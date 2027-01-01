@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<HDon>
+  <DLHDon Id="data">
+    <TTChung>
+      <PBan>2.0.1</PBan>
+      <THDon>Hóa đơn giá trị gia tăng</THDon>
+      <KHMSHDon>1</KHMSHDon>
+      <KHHDon>C26THL</KHHDon>
+      <SHDon>2138</SHDon>
+      <NLap>2026-09-21</NLap>
+      <DVTTe>VND</DVTTe>
+      <TGia>1</TGia>
+      <HTTToan>TM/CK</HTTToan>
+    </TTChung>
+    <NDHDon>
+      <NBan>
+        <Ten>Công ty CP Giấy và Bìa Hồng Lĩnh Xanh</Ten>
+        <MST>0302073224</MST>
+      </NBan>
+      <NMua>
+        <Ten>Công ty Cổ phần Bao bì Tân Thuận Phát</Ten>
+        <MST>0318859802</MST>
+        <DChi>Lô C7, Khu công nghiệp Tân Phú Trung 3, Thành phố Hồ Chí Minh</DChi>
+      </NMua>
+      <DSHHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>1</STT>
+          <MHHDVu>GI-KR15</MHHDVu>
+          <THHDVu>Giấy kraft định lượng 150</THHDVu>
+          <DVTinh>kg</DVTinh>
+          <SLuong>1333</SLuong>
+          <DGia>14300</DGia>
+          <ThTien>19061900</ThTien>
+          <TSuat>8%</TSuat>
+        </HHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>2</STT>
+          <MHHDVu>GI-B05</MHHDVu>
+          <THHDVu>Bìa carton 5 lớp khổ 1,2 m</THHDVu>
+          <DVTinh>tấm</DVTinh>
+          <SLuong>777</SLuong>
+          <DGia>11750</DGia>
+          <ThTien>9129750</ThTien>
+          <TSuat>8%</TSuat>
+        </HHDVu>
+      </DSHHDVu>
+      <TToan>
+        <THTTLTSuat>
+          <LTSuat>
+            <TSuat>8%</TSuat>
+            <ThTien>28191650</ThTien>
+            <TThue>2255332</TThue>
+          </LTSuat>
+        </THTTLTSuat>
+        <TgTCThue>28191650</TgTCThue>
+        <TgTThue>2255332</TgTThue>
+        <TgTTTBSo>30446982</TgTTTBSo>
+      </TToan>
+    </NDHDon>
+  </DLHDon>
+  <MCCQT>4A67F55305C58B6C6C5AD781F9DF05C6E0</MCCQT>
+  <DSCKS>
+    <NBan>
+      <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <SignatureValue>qE8djSquBN68yg3AtNJKeyIrX/TVVsANWOwkJF/lu2CyPZpsbFZLVOHz91Y522CGZo0rlD1ti2A9PFxEG34xqQVK+eO8+UHcW5GxJba3033MeXiYm26Q0jVWd2ityM++</SignatureValue>
+      </Signature>
+    </NBan>
+  </DSCKS>
+</HDon>

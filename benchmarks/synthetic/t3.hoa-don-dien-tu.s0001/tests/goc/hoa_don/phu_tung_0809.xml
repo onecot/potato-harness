@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<HDon>
+  <DLHDon Id="data">
+    <TTChung>
+      <PBan>2.0.1</PBan>
+      <THDon>Hóa đơn giá trị gia tăng</THDon>
+      <KHMSHDon>1</KHMSHDon>
+      <KHHDon>C26TAA</KHHDon>
+      <SHDon>512</SHDon>
+      <NLap>2026-09-08</NLap>
+      <DVTTe>VND</DVTTe>
+      <TGia>1</TGia>
+      <HTTToan>TM/CK</HTTToan>
+    </TTChung>
+    <NDHDon>
+      <NBan>
+        <Ten>Công ty CP Cơ khí Phụ tùng Thái Bình Nguyên</Ten>
+        <MST>0305401887</MST>
+      </NBan>
+      <NMua>
+        <Ten>Công ty Cổ phần Bao bì Tân Thuận Phát</Ten>
+        <MST>0318859802</MST>
+        <DChi>Lô C7, Khu công nghiệp Tân Phú Trung 3, Thành phố Hồ Chí Minh</DChi>
+      </NMua>
+      <DSHHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>1</STT>
+          <MHHDVu>MT-DB12</MHHDVu>
+          <THHDVu>Dao bế khuôn tròn</THHDVu>
+          <DVTinh>cái</DVTinh>
+          <SLuong>5</SLuong>
+          <DGia>4260000</DGia>
+          <ThTien>21300000</ThTien>
+          <TSuat>10%</TSuat>
+        </HHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>2</STT>
+          <MHHDVu>MT-TR03</MHHDVu>
+          <THHDVu>Trục in cao su</THHDVu>
+          <DVTinh>cây</DVTinh>
+          <SLuong>2</SLuong>
+          <DGia>7915000</DGia>
+          <ThTien>15830000</ThTien>
+          <TSuat>10%</TSuat>
+        </HHDVu>
+        <HHDVu>
+          <TChat>1</TChat>
+          <STT>3</STT>
+          <MHHDVu>VC-BD02</MHHDVu>
+          <THHDVu>Cước vận chuyển tuyến Bình Dương</THHDVu>
+          <DVTinh>chuyến</DVTinh>
+          <SLuong>1</SLuong>
+          <DGia>2140000</DGia>
+          <ThTien>2140000</ThTien>
+          <TSuat>8%</TSuat>
+        </HHDVu>
+      </DSHHDVu>
+      <TToan>
+        <THTTLTSuat>
+          <LTSuat>
+            <TSuat>10%</TSuat>
+            <ThTien>37130000</ThTien>
+            <TThue>3713000</TThue>
+          </LTSuat>
+          <LTSuat>
+            <TSuat>8%</TSuat>
+            <ThTien>2140000</ThTien>
+            <TThue>171200</TThue>
+          </LTSuat>
+        </THTTLTSuat>
+        <TgTCThue>39270000</TgTCThue>
+        <TgTThue>3884200</TgTThue>
+        <TgTTTBSo>43154200</TgTTTBSo>
+      </TToan>
+    </NDHDon>
+  </DLHDon>
+  <MCCQT>E7831238428058925B6434094354983ED2</MCCQT>
+  <DSCKS>
+    <NBan>
+      <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <SignatureValue>oZ4vdH0KLFIx7AqKcWC0iBgUI3yOc7KDUuB1CBfL0pYGeRB/7nvIn0iuSyOo+MtcxOwnRB2XzvrjILv+H2DmvwZkE3Sbr46O/2RZxeWR1T9OOcSbNnYGGfnJmeXvqLxa</SignatureValue>
+      </Signature>
+    </NBan>
+  </DSCKS>
+</HDon>
