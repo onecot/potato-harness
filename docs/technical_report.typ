@@ -31,7 +31,7 @@
   },
 )
 
-#set text(font: ("Libertinus Serif", "New Computer Modern", "Georgia"), size: 11pt, fill: ink, lang: "en")
+#set text(font: ("New Computer Modern", "Libertinus Serif"), size: 11pt, fill: ink, lang: "en")
 #set par(justify: true, leading: 0.68em, spacing: 0.95em)
 
 #set heading(numbering: "1.1")
@@ -45,7 +45,7 @@
   block(above: 1.25em, below: 0.55em, sticky: true, it)
 }
 
-#show raw: set text(font: ("DejaVu Sans Mono", "New Computer Modern Mono"), size: 0.86em)
+#show raw: set text(font: ("New Computer Modern Mono", "DejaVu Sans Mono"), size: 0.92em)
 #show link: set text(fill: accent)
 #set list(spacing: 0.55em, indent: 0.6em, body-indent: 0.55em)
 #set enum(spacing: 0.55em, indent: 0.6em, body-indent: 0.55em)
