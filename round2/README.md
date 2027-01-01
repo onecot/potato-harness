@@ -1,4 +1,4 @@
-# Potato V4.7: bài nộp vòng 2, Track 2 The Builder
+# Potato V4.7: gói cho vòng 2, Track 2 The Builder
 
 Harness viết bằng Python cho Harbor 0.27.0. BTC gọi lớp ghi trong `submission.json`, không cần tuỳ chọn nào.
 
@@ -10,7 +10,7 @@ Chạy trong thư mục đã giải nén, trên Linux hoặc WSL, máy có mạn
 docker build --platform linux/amd64 -t potato-round2:v1 .
 ```
 
-`requirements.txt` ghi các thư viện dùng trực tiếp. `constraints.txt` khoá phiên bản của mọi thư viện đi kèm, đúng như image đã nộp.
+`requirements.txt` ghi các thư viện dùng trực tiếp. `constraints.txt` khoá phiên bản của mọi thư viện đi kèm, đúng như image đội đã dựng.
 
 ## Nội dung
 

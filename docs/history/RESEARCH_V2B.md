@@ -38,7 +38,7 @@ Ba lượt đầu D1 dùng 6.548 token, tổng 20 lượt dùng 111.889. Phần 
 
 ## 3. HTTP · Đặc tả đã kiểm chứng
 
-**Nguồn trực tiếp.** Dùng image desktop trong [compose D1](kit/tasks/public/d1.duyet-phieu-chi-gui.s0104/environment/docker-compose.yaml) có digest `sha256:555266862c2a2291fb9d9e7d0d26290309a4fa482238f463eaa139b390af3fcc`. Container thử dùng mạng cô lập, biểu mẫu và token giả, không có backend nghiệp vụ. Kiểm tra giao diện trước và sau, ngoài việc kiểm tra mã HTTP. Đây là kiểm thử giao thức, chưa phải bài thi trọn quy trình.
+**Nguồn trực tiếp.** Dùng image desktop trong compose D1 có digest `sha256:555266862c2a2291fb9d9e7d0d26290309a4fa482238f463eaa139b390af3fcc`. Container thử dùng mạng cô lập, biểu mẫu và token giả, không có backend nghiệp vụ. Kiểm tra giao diện trước và sau, ngoài việc kiểm tra mã HTTP. Đây là kiểm thử giao thức, chưa phải bài thi trọn quy trình.
 
 Đối chiếu cấu hình của cả 11 đề Public dùng HTTP desktop cho thấy tất cả đều trỏ tới đúng digest trên. Hai lần thử chỉ kiểm tra dịch vụ desktop với biểu mẫu giả. Chưa đo khả năng giải 11 đề của V Swift.
 
@@ -83,7 +83,7 @@ Giữ nguyên dữ liệu đề và kết quả cũ. Đánh giá việc lưu b�
 
 - **D1** — trong `v2b2-http-d1`, bốn lần click ở bước 4–7 đều được API chấp nhận. Ba cặp ảnh liên tiếp từ bước 4 đến 7 chỉ khác 400, 400 và 488 pixel quanh con trỏ chuột. Nếu chỉ so toàn bộ ảnh bằng hash, cả ba cặp đều bị coi là có thay đổi. Lần gọi model sau đó timeout, chưa biết agent có tự thoát được không.
 - **D4** — trong `v2b2-x11-d4`, cả sáu yêu cầu click đều dùng x = 873, nằm bên trái các ô nhập bắt đầu ở x ≈ 1000. Hai yêu cầu bị từ chối. Ảnh bước 7 và 8 giống nhau sau click. Ở bước 9, ô đầu thành `51,52BC-518/TK`. Đây là ví dụ để kiểm tra cảnh báo trước lần gõ tiếp theo và khả năng sửa sau khi gõ nhầm. Các tọa độ chỉ dùng để phân tích log.
-- **Phản hồi hiện tại** — [tool](kit/potato/tools.py#L299) gửi ảnh, mã khung và kích thước. [Agent](kit/potato/agent.py#L294) đếm lỗi desktop dạng văn bản lặp lại. Một click trả được ảnh dù sai vị trí vẫn đi qua cơ chế này.
+- **Phản hồi hiện tại** — [tool](../../kit/potato/tools.py#L299) gửi ảnh, mã khung và kích thước. [Agent](../../kit/potato/agent.py#L294) đếm lỗi desktop dạng văn bản lặp lại. Một click trả được ảnh dù sai vị trí vẫn đi qua cơ chế này.
 
 ### Bằng chứng từ các paper
 
@@ -109,7 +109,7 @@ Chỉ dùng Ctrl+W khi vẫn nhìn thấy tab gốc. Cần kiểm tra nơi nhậ
 
 ### Kiểm tra ngoại tuyến trên V2b.4
 
-Chạy `VisualFeedback(True)` trên PNG gốc từ hai job V2b.2. Ở D1, cả năm ảnh đều có mục tiêu cho ô tìm kiếm, liên kết quy chế và liên kết mở phiếu. Ở D4, cả 17 ảnh có đủ ba ô nhập, nút chuyển trang và nút lưu. Nhiều ảnh cùng một bố cục nên đây là phép thử hồi quy. Khi đổi bố cục, [kiểm thử ảnh tự tạo](tests/test_targets.py) kiểm tra thêm tâm ô sau khi điền, khung bảng nhạt và nhiễu màu ở viền chữ.
+Chạy `VisualFeedback(True)` trên PNG gốc từ hai job V2b.2. Ở D1, cả năm ảnh đều có mục tiêu cho ô tìm kiếm, liên kết quy chế và liên kết mở phiếu. Ở D4, cả 17 ảnh có đủ ba ô nhập, nút chuyển trang và nút lưu. Nhiều ảnh cùng một bố cục nên đây là phép thử hồi quy. Khi đổi bố cục, [kiểm thử ảnh tự tạo](../../tests/test_targets.py) kiểm tra thêm tâm ô sau khi điền, khung bảng nhạt và nhiễu màu ở viền chữ.
 
 Trong job `v2b4-http-d1-plan`, ảnh bước 11 gom nút xác nhận và liên kết quay lại thành một liên kết duy nhất. Vì vậy cảnh báo dựa trên nút bấm đã bỏ sót thao tác lặp. Sau khi tách nền màu đặc khỏi chữ liên kết, phát lại ảnh ở bước 11, 12, 14 và 15 đã nhận diện được hai mục riêng và báo nguy cơ gửi trùng ở vị trí cũ. Ảnh lưu trong job này đã có nhãn. Phép thử đó không thay thế kiểm tra log của lần chạy mới.
 

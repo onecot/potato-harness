@@ -4,13 +4,13 @@ Tài liệu này mô tả lịch sử phát triển theo từng mốc, cách v�
 
 ## Tiến độ theo mốc
 
-- [V0 · Đo kết quả ban đầu](../V0.md) — Oracle và Terminus-2 với V Swift đều đạt 1.0 ở bài Excel D2. Một lượt Terminus-2 dùng 41.445 token.
+- [V0 · Đo kết quả ban đầu](history/V0.md) — Oracle và Terminus-2 với V Swift đều đạt 1.0 ở bài Excel D2. Một lượt Terminus-2 dùng 41.445 token.
 - **V1.1** (commit `c51c6df`) — Potato nhận đề D2 và chạy lệnh cố định trong container, không gọi model.
 - **V1.2** (commit `d9f8381`) — V Swift chọn một trong ba lệnh chỉ đọc và tìm thấy `data.xlsx` với 672 token.
-- **V1.3** (commit `1d94f49`) — V Swift tự cài thư viện, viết Python, lưu và kiểm tra file. D2 đạt 1.0 với 16.872 token trong lượt chạy sau khi sửa `finish`. [Xem lộ trình và kết quả](../ROADMAP.md#v1--viết-vòng-lặp-nhỏ-nhất).
+- **V1.3** (commit `1d94f49`) — V Swift tự cài thư viện, viết Python, lưu và kiểm tra file. D2 đạt 1.0 với 16.872 token trong lượt chạy sau khi sửa `finish`. [Xem lộ trình và kết quả](history/ROADMAP.md#v1--viết-vòng-lặp-nhỏ-nhất).
 - **V2a** (commit `f54f367`) — Potato dùng `view_image` để đọc hóa đơn D4 và ghi đúng ba trường vào CSV. [Xem cách ảnh đi từ container đến model](#đọc-ảnh-qua-bài-d4).
-- **V2a.1** (commit `a0ce7dd`) — Potato nhắc model gom việc vào script, theo dõi số lượt còn lại và rút gọn kết quả cũ. Hai lần thử chưa vượt mốc V2a. [Kết quả sáu bài mẫu](../ROADMAP.md#v2a1--quản-lý-lượt-và-lịch-sử).
-- [V2a.2 · Chọn model và ngân sách](../ROADMAP.md#v2a2--chọn-model-và-ngân-sách) (commit `d8dd4a6`) — thử V Pro, bật thinking hoặc tăng số lượt mà vẫn dùng cùng prompt và tool.
+- **V2a.1** (commit `a0ce7dd`) — Potato nhắc model gom việc vào script, theo dõi số lượt còn lại và rút gọn kết quả cũ. Hai lần thử chưa vượt mốc V2a. [Kết quả sáu bài mẫu](history/ROADMAP.md#v2a1--quản-lý-lượt-và-lịch-sử).
+- [V2a.2 · Chọn model và ngân sách](history/ROADMAP.md#v2a2--chọn-model-và-ngân-sách) (commit `d8dd4a6`) — thử V Pro, bật thinking hoặc tăng số lượt mà vẫn dùng cùng prompt và tool.
 - [V2a.3 · Đọc PDF](#đọc-pdf-ở-v2a3) (commit `79b5ab1`) — model đọc văn bản theo từng phần và có thể dùng bản đầy đủ trong script Python.
 - [V2a.3.1 · Giữ trạng thái Python](#giữ-trạng-thái-python-ở-v2a31) (commit `4f81cc9`) — các lần gọi `run_python` trong một bài dùng chung biến, hàm và thư viện đã import.
 - [V2a.3.2 · Ghi kết quả sớm](#ghi-kết-quả-sớm-ở-v2a32) (commit `a4e2d90`) — Potato theo dõi các file đề yêu cầu, nhắc model ghi đủ kết quả rồi đọc lại để kiểm tra.
@@ -19,18 +19,18 @@ Tài liệu này mô tả lịch sử phát triển theo từng mốc, cách v�
 - [V2b.1 · Xử lý lỗi desktop](#xử-lý-lỗi-desktop-ở-v2b1) (commit `4c8cb4c`) — Bỏ qua dữ liệu thừa khi chụp ảnh và phát hiện sớm thao tác lặp cùng một lỗi.
 - [V2b.2 · Thao tác qua HTTP](#thao-tác-qua-http-ở-v2b2) (commit `e465278`) — Kích hoạt click, nhập văn bản nhiều dòng, nhấn phím và cuộn đúng vùng.
 - [V2b.3–V2b.4 · Phản hồi ảnh và chọn mục theo số](#desktop-vision) (commit `49ae8d2`) — So sánh ảnh sau thao tác, nhắc khi có dấu hiệu lặp và đánh số các mục có thể click.
-- **V3.1 · Phục hồi cắt trần và thống nhất 30 lượt** — Tự thử lại tối đa 1 lần (tạm tắt thinking) khi phản hồi chạm trần `finish_reason=length`, nâng `max_turns` mặc định lên 30 và nhắc giải bài toán ràng buộc bằng `run_python`. [Kết quả sáu bài mẫu](../ROADMAP.md#v31--phục-hồi-cắt-trần-và-ngân-sách-30-lượt).
+- **V3.1 · Phục hồi cắt trần và thống nhất 30 lượt** — Tự thử lại tối đa 1 lần (tạm tắt thinking) khi phản hồi chạm trần `finish_reason=length`, nâng `max_turns` mặc định lên 30 và nhắc giải bài toán ràng buộc bằng `run_python`. [Kết quả sáu bài mẫu](history/ROADMAP.md#v31--phục-hồi-cắt-trần-và-ngân-sách-30-lượt).
 - **V3.2 · Kiểm tra đầu ra** (commit `dbe755a`) — Kiểm tra cấu trúc file và báo cáo trước khi kết thúc để model có thể sửa lỗi cụ thể.
 - [V3.3 · Đọc trang web bằng `web_get`](#web-get) — Đọc bảng, liên kết, biểu mẫu và tải tệp đính kèm bằng phiên có sẵn trong đề.
 - **V4 · Checkpoint tiến độ** — Mặc định bật `progress_checkpoints`; nhắc lưu phần đã xác minh và kiểm tra trạng thái đầu ra ở bốn mốc ngân sách. Nhận diện cả thư mục đầu ra tường minh, phân biệt trạng thái quan sát được với thiếu hoặc không xác định; kiểm tra cấu trúc không thay thế đối chiếu nội dung. Dùng `--ak progress_checkpoints=false` để tắt riêng các mốc.
 - **V4.1 · Kiểm tra ngay sau khi ghi** — Mặc định bật `post_write_verify`; so sánh metadata trước/sau mỗi `run_shell` hoặc `run_python`, kể cả lượt cuối, rồi kiểm tra cấu trúc khi thấy thay đổi. Lượt sau nhận số lượng tệp thực tế và độ dài mảng JSON cấp cao nhất để đối chiếu, không tự kết luận hai con số phải bằng nhau. Dùng `--ak post_write_verify=false` để giữ hành vi V4; thao tác GUI và báo cáo HTTP tiếp tục dùng kiểm tra hiện có.
 - **V4.2 · Lập kế hoạch theo đầu ra** — Mặc định bật `delivery_planning`; tái sử dụng metadata `plan` trên cùng tool call để nêu deliverable/state change, bằng chứng còn thiếu và cách ghi/đọc lại thực tế hoặc prerequisite còn thiếu. Trong khoảng 20% lượt cuối, prompt tập trung vào blocker quyết định dựa trên bằng chứng và kiểm tra hiện có, không ép `finish` hay tăng `max_turns`. Dùng `--ak delivery_planning=false` để giữ hành vi gọi tool của V4.1.
 - **V4.3 · Đọc trang PDF và sao chép đầu vào có giới hạn** — `read_pdf` có thể render một trang PDF vào `/tmp` khi cần. `copy_files` có trên bài nêu rõ thư mục đầu ra dưới `/app/output` và nhận tệp từ thư mục nguồn chuẩn hoặc từ đường dẫn đầu vào được nêu trong đề. Dùng `--ak pdf_render=false` hoặc `--ak file_copy=false` để tắt riêng từng thay đổi.
-- **V4.4 · Kiểm tra chéo cho Public-100** — Bốn tuỳ chọn mới, mặc định tắt: `code_check` (mã và dấu tiếng Việt gõ lệch nguồn), `second_solution` (lời giải thứ hai bằng code), `parallel_brief` (bài web không chờ bản quy tắc), `double_read` (hai model đọc cùng bộ ảnh nhỏ). Luôn bật: dừng sớm khi suy luận quá dài và hỏi lại tối đa ba lần khi câu trả lời không có lệnh gọi tool. [Lỗi đã gặp và cách sửa](../ROADMAP.md#v44--kiểm-tra-chéo-cho-public-100).
-- **V4.5 · Sẵn sàng cho vòng 2** — `potato.final:FinalPotato` bật sẵn mọi tuỳ chọn đã thử, không cần `--ak`. Không cần mạng trong môi trường task, chờ khi gateway lỗi, giữ phần đã làm khi có lỗi. [Các điểm đã sửa](../ROADMAP.md#v45--sẵn-sàng-cho-vòng-2).
+- **V4.4 · Kiểm tra chéo cho Public-100** — Bốn tuỳ chọn mới, mặc định tắt: `code_check` (mã và dấu tiếng Việt gõ lệch nguồn), `second_solution` (lời giải thứ hai bằng code), `parallel_brief` (bài web không chờ bản quy tắc), `double_read` (hai model đọc cùng bộ ảnh nhỏ). Luôn bật: dừng sớm khi suy luận quá dài và hỏi lại tối đa ba lần khi câu trả lời không có lệnh gọi tool. [Lỗi đã gặp và cách sửa](history/ROADMAP.md#v44--kiểm-tra-chéo-cho-public-100).
+- **V4.5 · Sẵn sàng cho vòng 2** — `potato.final:FinalPotato` bật sẵn mọi tuỳ chọn đã thử, không cần `--ak`. Không cần mạng trong môi trường task, chờ khi gateway lỗi, giữ phần đã làm khi có lỗi. [Các điểm đã sửa](history/ROADMAP.md#v45--sẵn-sàng-cho-vòng-2).
 
-- **V4.6 · Dạng bài mới và ba lần chạy giống nhau** — Đọc thêm nhiều loại tệp, đọc chữ nhỏ từ ảnh phóng to, so đáp án với mẫu trong đề, nhận ra nhiều điều khiển màn hình hơn, không mất bài khi một phần của harness hoặc V Pro gặp lỗi. [Thay đổi và số đo](../ROADMAP.md#v46--dạng-bài-mới-và-ba-lần-chạy-giống-nhau).
-- **V4.7 · Sửa theo lỗi của lô chạy bản GUI** (commit `fa13fa1`) — Đọc cả trang web bằng model thứ hai, rà soát trước quyết định đầu tiên trong chương trình X11, V Flash làm thay khi V Pro hết hạn mức, giữ đáp án đã xong. Lô Public-100 được **99,4 điểm**. [Lỗi đã gặp và kết quả các lô](../ROADMAP.md#v47--sửa-theo-lỗi-của-lô-chạy-bản-gui).
+- **V4.6 · Dạng bài mới và ba lần chạy giống nhau** — Đọc thêm nhiều loại tệp, đọc chữ nhỏ từ ảnh phóng to, so đáp án với mẫu trong đề, nhận ra nhiều điều khiển màn hình hơn, không mất bài khi một phần của harness hoặc V Pro gặp lỗi. [Thay đổi và số đo](history/ROADMAP.md#v46--dạng-bài-mới-và-ba-lần-chạy-giống-nhau).
+- **V4.7 · Sửa theo lỗi của lô chạy bản GUI** (commit `fa13fa1`) — Đọc cả trang web bằng model thứ hai, rà soát trước quyết định đầu tiên trong chương trình X11, V Flash làm thay khi V Pro hết hạn mức, giữ đáp án đã xong. Lô Public-100 được **99,4 điểm**. [Lỗi đã gặp và kết quả các lô](history/ROADMAP.md#v47--sửa-theo-lỗi-của-lô-chạy-bản-gui).
 
 V0, V1… là các mốc phát triển. Các bản phát hành sau có thể dùng tên riêng như **Hot Potato**. Đường dẫn import là `potato.agent:Potato`.
 
@@ -50,7 +50,7 @@ Mục này mô tả mã hiện tại khi chạy bằng lớp `FinalPotato`. Các
 
 ### Đọc ảnh và bản quét
 
-[pictures.py](../kit/potato/pictures.py) đổi mọi dạng ảnh về PNG hoặc JPEG và phóng to ảnh nhỏ tới 2 lần trước khi gửi, vì model hay nhầm dấu tiếng Việt khi chữ chỉ cao khoảng 13 pixel. Trang PDF được dựng với cạnh dài 2.000 pixel khi có tối đa 10 tệp và tổng cộng tối đa 10 ảnh/trang dựng, nhiều hơn thì 1.600 pixel. Hai model đọc chữ chạy ở nhiệt độ 0, nên các lần chạy cùng một bài nhận cùng một bản chữ. [Số đo theo cỡ ảnh và nhiệt độ](../ROADMAP.md#v46--dạng-bài-mới-và-ba-lần-chạy-giống-nhau).
+[pictures.py](../kit/potato/pictures.py) đổi mọi dạng ảnh về PNG hoặc JPEG và phóng to ảnh nhỏ tới 2 lần trước khi gửi, vì model hay nhầm dấu tiếng Việt khi chữ chỉ cao khoảng 13 pixel. Trang PDF được dựng với cạnh dài 2.000 pixel khi có tối đa 10 tệp và tổng cộng tối đa 10 ảnh/trang dựng, nhiều hơn thì 1.600 pixel. Hai model đọc chữ chạy ở nhiệt độ 0, nên các lần chạy cùng một bài nhận cùng một bản chữ. [Số đo theo cỡ ảnh và nhiệt độ](history/ROADMAP.md#v46--dạng-bài-mới-và-ba-lần-chạy-giống-nhau).
 
 ### Thao tác màn hình
 
@@ -168,7 +168,7 @@ track2 run -p tasks/examples -n 1 -i 'd2.*' -i 'd3.*' \
   --ak model_id=vnptai-hackathon-2026/v-swift --ak thinking=true --ak max_turns=20
 ```
 
-[Kết quả D2 và D3](../ROADMAP.md#v2a3--giảm-số-thao-tác-để-dùng-tool) ghi riêng từng cấu hình và chi phí token.
+[Kết quả D2 và D3](history/ROADMAP.md#v2a3--giảm-số-thao-tác-để-dùng-tool) ghi riêng từng cấu hình và chi phí token.
 
 ## Giữ trạng thái Python ở V2a.3.1
 
@@ -182,7 +182,7 @@ run_python(code="prices.append(50)\nprint(total())")  # 350
 1. Lần đầu, [PythonSession](../kit/potato/python_session.py) dùng `environment.exec` khởi động một tiến trình Python trong container của task. Mỗi lần gọi gửi code qua một Unix socket cục bộ. Mọi đoạn code chạy với cùng một từ điển chứa các biến và hàm.
 2. Model dùng `print()` để nhận kết quả. [Tool](../kit/potato/tools.py) trả `return_code`, `stdout`, `stderr` và ghi cùng kết quả vào trajectory. `run_shell` vẫn dùng được để cài thư viện hoặc xử lý file, nhưng shell không thấy các biến Python.
 3. Lỗi thông thường như `ValueError` trả traceback. Những thay đổi đã thực hiện trước khi lỗi vẫn có thể còn hiệu lực. Nếu tiến trình chết hoặc hết thời gian chạy code, Potato báo mất phiên. Lần gọi tiếp theo bắt đầu trống. Kiểm tra file hoặc trạng thái ứng dụng trước khi thử lại vì các thao tác trước đó có thể đã thành công.
-4. Cuối task, Potato yêu cầu tiến trình dừng và xóa socket. Mỗi task có phiên riêng. Dùng lại lệnh D2 và D3 ở trên để [so sánh kết quả](../ROADMAP.md#v2a31--giữ-trạng-thái-python).
+4. Cuối task, Potato yêu cầu tiến trình dừng và xóa socket. Mỗi task có phiên riêng. Dùng lại lệnh D2 và D3 ở trên để [so sánh kết quả](history/ROADMAP.md#v2a31--giữ-trạng-thái-python).
 
 ### Nhắc model về biến và hàm có sẵn
 
@@ -215,7 +215,7 @@ Xem `extra.progress_checkpoint.outputs` ở các bước checkpoint trong `traje
 
 V4.1 ghi `steps[].extra.post_write_verify` sau mọi `run_shell`/`run_python`, gồm cả thao tác cuối. Snapshot chỉ đọc metadata; thư mục được duyệt tối đa 500 mục và 8 cấp. Nếu giới hạn hoặc timeout khiến kết quả chưa đầy đủ, trạng thái là `unknown`. Khi thấy thay đổi, Potato chạy kiểm tra cấu trúc hiện có và đưa số tệp đếm được cùng độ dài các mảng JSON cấp cao nhất vào lời nhắc kế tiếp; nội dung file không được chép vào prompt. Nếu báo cáo là `[]` trong khi thư mục có tệp, đây chỉ là dấu hiệu để đối chiếu với đề, không tự động bị đánh lỗi. Việc lưu trạng thái ứng dụng trên GUI vẫn do luồng browser hiện có kiểm tra.
 
-Để chạy lại [thử nghiệm D3](../ROADMAP.md#v2a32--ghi-kết-quả-sớm) từ `kit/`, dùng lệnh dưới đây. Ba lượt thử dùng quota thật.
+Để chạy lại [thử nghiệm D3](history/ROADMAP.md#v2a32--ghi-kết-quả-sớm) từ `kit/`, dùng lệnh dưới đây. Ba lượt thử dùng quota thật.
 
 ```bash
 track2 run -p tasks/examples -i 'd3.*' -k 3 -n 1 \
@@ -226,7 +226,7 @@ track2 run -p tasks/examples -i 'd3.*' -k 3 -n 1 \
 
 ## Lập kế hoạch ở V2a.4
 
-Ở mốc V2a.4, bật bằng `--ak planning=true`; tùy chọn này giữ checklist chi tiết cũ. Từ V4.2, `delivery_planning=true` mặc định bật kế hoạch ngắn theo đầu ra; dùng `--ak delivery_planning=false` để đối chứng với V4.1. Tùy chọn V2a.4 được giữ để so sánh lịch sử sau [thử nghiệm D6 và D2](../ROADMAP.md#v2a4--lập-kế-hoạch-và-theo-dõi-việc-còn-thiếu), khi model thường ngừng cập nhật kế hoạch sau vài thao tác đầu. Ví dụ trên D6, model có thể gọi `read_pdf` với các tham số sau.
+Ở mốc V2a.4, bật bằng `--ak planning=true`; tùy chọn này giữ checklist chi tiết cũ. Từ V4.2, `delivery_planning=true` mặc định bật kế hoạch ngắn theo đầu ra; dùng `--ak delivery_planning=false` để đối chứng với V4.1. Tùy chọn V2a.4 được giữ để so sánh lịch sử sau [thử nghiệm D6 và D2](history/ROADMAP.md#v2a4--lập-kế-hoạch-và-theo-dõi-việc-còn-thiếu), khi model thường ngừng cập nhật kế hoạch sau vài thao tác đầu. Ví dụ trên D6, model có thể gọi `read_pdf` với các tham số sau.
 
 ```json
 {
@@ -266,7 +266,7 @@ Bộ phân tích ảnh (`kit/potato/visual.py`, nay là [screens.py](../kit/pota
 
 [Bộ định vị](../kit/potato/targets.py) tìm vùng có hình dạng và màu sắc giống ô nhập, nút hoặc liên kết. Khi model chọn một số, Potato kiểm tra mã khung mới nhất rồi click vào tâm vùng tương ứng bằng X11 hoặc HTTP. Số có thể thay đổi ở mỗi ảnh. Khi một mục không được đánh số, model vẫn có thể dùng tọa độ pixel. Dữ liệu ảnh trong trajectory là ảnh model đã thấy, có thể kèm số màu hồng.
 
-Trong `steps[].extra.screen`, xem `targets` của khung trước để đối chiếu ID với tọa độ click. `no_progress_streak` đếm các thao tác cùng loại liên tiếp thiếu thay đổi rõ ràng. Trên HTTP, các [phím đã kiểm chứng](../RESEARCH_V2B.md#thử-nghiệm-điều-hướng-http) gồm `Tab`, `Enter`, `Backspace`, `Delete`, `Escape`, `Space`, mũi tên `Up`/`Down`/`Left`/`Right`, `Home`, `End`, `PageUp`, `PageDown`, `Shift+Tab`, `Alt+Left`, `Ctrl+A`, `Ctrl+S` và `Ctrl+W`.
+Trong `steps[].extra.screen`, xem `targets` của khung trước để đối chiếu ID với tọa độ click. `no_progress_streak` đếm các thao tác cùng loại liên tiếp thiếu thay đổi rõ ràng. Trên HTTP, các [phím đã kiểm chứng](history/RESEARCH_V2B.md#thử-nghiệm-điều-hướng-http) gồm `Tab`, `Enter`, `Backspace`, `Delete`, `Escape`, `Space`, mũi tên `Up`/`Down`/`Left`/`Right`, `Home`, `End`, `PageUp`, `PageDown`, `Shift+Tab`, `Alt+Left`, `Ctrl+A`, `Ctrl+S` và `Ctrl+W`.
 
 Khi nhận `frame_id` lệch khung mới nhất, Potato trả rõ mã khung hiện tại để model sửa ngay thay vì lặp lỗi. Nếu API model trả phản hồi rỗng (`finish_reason=stop`, không có tool call) dù đã bật `tool_choice=required`, Potato thử gọi lại tối đa một lần mà không chạy lại thao tác desktop. Bộ định vị bỏ qua tiêu đề bảng màu xám nhạt có viền mờ, tách các số trang ngắn nằm gần nhau và nhận diện thêm nút hẹp cùng hộp chọn `<select>` có viền rõ.
 
@@ -286,7 +286,7 @@ Với `targets` và đề yêu cầu báo cáo HTTP, Potato đánh dấu `steps[
 
 Nếu đã có ảnh dạng này, lượt cuối chỉ giữ các ảnh đó và cho chọn `save_report` hoặc `finish`. Nếu model gọi `finish` mà chưa có lần ghi báo cáo thành công, log ghi `stop_reason=missing_report`.
 
-Để chạy lại từng bài đại diện từ `kit/`, dùng các lệnh dưới đây. Mỗi lệnh dùng quota thật. Đối chiếu ảnh trong `agent/`, các thay đổi trong `db_diff.jsonl` và báo cáo nếu đề yêu cầu. [Nhật ký chạy thử](../ROADMAP.md#đo-trực-tiếp-trên-gui) ghi kết quả từng lần.
+Để chạy lại từng bài đại diện từ `kit/`, dùng các lệnh dưới đây. Mỗi lệnh dùng quota thật. Đối chiếu ảnh trong `agent/`, các thay đổi trong `db_diff.jsonl` và báo cáo nếu đề yêu cầu. [Nhật ký chạy thử](history/ROADMAP.md#đo-trực-tiếp-trên-gui) ghi kết quả từng lần.
 
 ```bash
 track2 run -p tasks/public/d1.duyet-phieu-chi-gui.s0104 \
@@ -311,7 +311,7 @@ Potato bật `web_get(url)` cho bài HTTP có địa chỉ trang và `/app/.sess
 - Bật đọc theo lô bằng `--ak web_batch=true`. Truyền `urls` là mảng URL hoặc `file` là đường dẫn tuyệt đối tới file JSON chứa danh sách URL trong container (tối đa 25 URL, file 64 KiB, tổng phản hồi 32 MiB, tối đa 20 giây). Kết quả từng mục nằm ở `result_path`. Đọc `results[i].data_path` cho trang HTML hoặc `results[i].file_path` cho tệp đính kèm. Một URL lỗi vẫn cho phép đọc các trang còn lại.
 - Các bài yêu cầu cập nhật ứng dụng vẫn gửi thao tác ghi qua `run_python`. Sau khi gửi, agent có thể gọi `web_get` để kiểm tra lại bản ghi.
 
-Dùng `--ak web=false` để chạy đối chứng bằng bộ công cụ cũ. Cấu hình mặc định `web_batch=false` dùng `web_get` như V3.3. [Cấu hình và kết quả đối chứng](../ROADMAP.md#đọc-web-theo-lô)
+Dùng `--ak web=false` để chạy đối chứng bằng bộ công cụ cũ. Cấu hình mặc định `web_batch=false` dùng `web_get` như V3.3. [Cấu hình và kết quả đối chứng](history/ROADMAP.md#đọc-web-theo-lô)
 
 ## Điều khiển desktop ở V2b
 
@@ -328,7 +328,7 @@ Ví dụ, ảnh trả về ghi `frame_id=3, 1280x800 pixels`. Để bấm vào �
 
 Potato giữ kích thước ảnh gốc. Sau mỗi thao tác, model nhận ảnh mới và mã mới. Nếu mất phản hồi, Potato bỏ mã cũ và yêu cầu chụp lại, tránh tự bấm lần hai. Có thể dùng `type_text` cho một dòng chữ, `press_key` cho phím đặc biệt và `scroll` cho 1–10 nấc cuộn.
 
-**Giới hạn ban đầu** — V2b và V2b.1 chỉ cho quan sát desktop HTTP và lưu báo cáo vì tài liệu đi kèm chưa nêu tên trường JSON, cách mã hóa phím và đơn vị cuộn của `/v1/action`. V2b.2 mở các lệnh đã [kiểm chứng trên biểu mẫu thử](../RESEARCH_V2B.md).
+**Giới hạn ban đầu** — V2b và V2b.1 chỉ cho quan sát desktop HTTP và lưu báo cáo vì tài liệu đi kèm chưa nêu tên trường JSON, cách mã hóa phím và đơn vị cuộn của `/v1/action`. V2b.2 mở các lệnh đã [kiểm chứng trên biểu mẫu thử](history/RESEARCH_V2B.md).
 
 ## Xử lý lỗi desktop ở V2b.1
 

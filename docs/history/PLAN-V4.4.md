@@ -16,14 +16,14 @@ D3 đã có bảng dữ liệu theo tệp nhưng chưa chốt nhóm để sao ch
 
 ### Kết quả tìm hiểu
 
-- Phiên `run_python` đã giữ biến giữa các lượt. `read_pdf` và `web_get` trả đường dẫn dữ liệu có thể đọc lại. `copy_files` trả kết quả từng tệp để hỗ trợ đối chiếu sau khi ghi. [Phiên Python](kit/potato/python_session.py) · [Công cụ đọc và ghi](kit/potato/tools.py)
+- Phiên `run_python` đã giữ biến giữa các lượt. `read_pdf` và `web_get` trả đường dẫn dữ liệu có thể đọc lại. `copy_files` trả kết quả từng tệp để hỗ trợ đối chiếu sau khi ghi. [Phiên Python](../../kit/potato/python_session.py) · [Công cụ đọc và ghi](../../kit/potato/tools.py)
 - Một dòng có thể ghi mã phiếu, giá trị đã trích, nguồn của từng giá trị và các trường cần bổ sung. Phân biệt trường đã tìm nhưng thiếu với trường chưa đọc được hoặc đọc còn mơ hồ. Dòng đủ bằng chứng vẫn cần áp quy tắc của đề trước khi ghi.
 - Với một phiếu đã có đơn mua, phiếu kho và sổ phân bổ nhưng chưa xác minh được trường cần thiết trong XML hóa đơn, giữ các dữ kiện đã trích và chỉ quay lại tệp XML để bổ sung. Sau khi áp quy tắc và xác minh trạng thái đã lưu, mới đưa kết quả vào báo cáo.
 
 ### Đề xuất kiểm chứng
 
-- Dùng hai đề có điểm local để phát hiện hồi quy về xử lý dữ liệu và ghi đầu ra. [Chuyển dữ liệu cũ](kit/tasks/examples/d3.chuyen-du-lieu-cu.s0004/instruction.md) · [Xếp lịch phỏng vấn](kit/tasks/examples/d5.xep-lich-phong-van.s0001/instruction.md)
-- Ứng viên giữ riêng để kiểm tra chuyển sang quy trình khác là [khôi phục bản sao lưu](kit/tasks/public/d3.khoi-phuc-sao-luu.s0100/instruction.md) và [chuẩn bị hồ sơ dự thầu từ hộp thư và tệp local](kit/tasks/public/d5.ho-so-du-thau.s0101/instruction.md). Biến thể khác của đề đối chiếu ba bên dùng để kiểm tra cùng mẫu, còn hai ứng viên trên đổi quy trình.
+- Dùng hai đề có điểm local để phát hiện hồi quy về xử lý dữ liệu và ghi đầu ra. Chuyển dữ liệu cũ · Xếp lịch phỏng vấn
+- Ứng viên giữ riêng để kiểm tra chuyển sang quy trình khác là khôi phục bản sao lưu và chuẩn bị hồ sơ dự thầu từ hộp thư và tệp local. Biến thể khác của đề đối chiếu ba bên dùng để kiểm tra cùng mẫu, còn hai ứng viên trên đổi quy trình.
 
 ## Hai thử nghiệm đã chọn
 
@@ -41,6 +41,6 @@ Hai bản thử đã qua kiểm thử ngoại tuyến. A bật `evidence_rows=tr
 | A | Hết 30 lượt, thiếu báo cáo và tệp sao chép | Hết 30 lượt, thiếu báo cáo, không có thay đổi DB | 584.530 | 6 phút 10 giây |
 | B | Hết 30 lượt, thiếu báo cáo và tệp sao chép | Hết 30 lượt, thiếu báo cáo, không có thay đổi DB | 584.247 | 3 phút 52 giây |
 
-Trace A chưa cho thấy agent lưu bảng bằng chứng. B mở công cụ nhưng agent gọi 0 lần. Cả hai giữ nguyên các tệp nguồn đã đối chiếu. Các số đo thời gian và token thuộc các lượt chưa hoàn thành. [Job A](kit/jobs/v44a-public-ab/result.json) · [Job B](kit/jobs/v44b-public-ab/result.json)
+Trace A chưa cho thấy agent lưu bảng bằng chứng. B mở công cụ nhưng agent gọi 0 lần. Cả hai giữ nguyên các tệp nguồn đã đối chiếu. Các số đo thời gian và token thuộc các lượt chưa hoàn thành. Job A · Job B
 
 Lần khởi chạy đầu dừng trước khi gọi model vì Docker tắt. Hai job ở bảng trên chạy sau khi Docker hoạt động. Cả hai bản thử nằm ở worktree riêng. Chưa có ứng viên để đánh giá trên các đề giữ riêng.
