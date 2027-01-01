@@ -23,3 +23,6 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 .DS_Store
+
+# Output of the screenshot demo
+/numbered.png

@@ -56,13 +56,15 @@ Một lô `-n 1` mất khoảng 5 giờ rưỡi và dùng 17–20 triệu token 
 
 ### Đóng gói bài nộp vòng 2
 
+Chạy từ thư mục gốc của repo. Đội đã dựng gói này nhưng không nộp kịp vòng 2.
+
 ```bash
-python round2/pack.py --report <đường dẫn>/bao_cao_ky_thuat.pdf
+python round2/pack.py --report docs/bao_cao/bao_cao_ky_thuat.pdf
 ```
 
-Lệnh lấy mã từ commit cuối, dựng image `linux/amd64`, tự kiểm với giới hạn trong hướng dẫn của BTC, so từng tệp giữa image và ZIP, rồi ghi `code.zip`, `image.tar.gz` và mã sha256 vào `kit/round2/`. Lệnh dừng nếu còn thay đổi chưa commit hoặc có tệp chứa key của đội.
+Lệnh lấy mã từ commit cuối, dựng image `linux/amd64`, tự kiểm với giới hạn trong hướng dẫn của BTC, so từng tệp giữa image và ZIP, rồi ghi `code.zip`, `image.tar.gz` và mã sha256 vào `kit/round2/`. Lệnh kiểm tra các thay đổi chưa commit trong mã harness và các tệp dùng để dựng image. Nếu có key của đội trên máy, lệnh cũng đối chiếu với nội dung gói.
 
-Để chạy thử harness bên trong image với giới hạn của vòng 2 (không mạng, chỉ đọc, uid 65534, 5 yêu cầu cùng lúc), chép `round2/simulate.py` và `round2/simulate_inside.py` vào `kit/`, rồi chạy trong Linux hoặc WSL:
+Để chạy thử harness bên trong image với giới hạn của vòng 2 (không mạng, chỉ đọc, uid 65534, 5 yêu cầu cùng lúc), chép `round2/simulate.py` và `round2/simulate_inside.py` vào `kit/`, rồi chạy từ thư mục `kit/` trên Linux hoặc WSL:
 
 ```bash
 ROUND2_IMAGE=potato-round2:v1 track2 run -p tasks/examples --agent-import-path simulate:ImageAgent

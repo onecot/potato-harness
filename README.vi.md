@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/potato-logo.svg" alt="Logo Potato" width="120" />
   <h1>Potato</h1>
-  <p>Agent harness giải tác vụ văn phòng tiếng Việt trong Docker: tệp, bản quét, ứng dụng web và giao diện desktop.</p>
+  <p>Harness viết bằng Python giúp agent xử lý tài liệu tiếng Việt, ứng dụng web và phần mềm desktop.</p>
   <p><strong>99,4 / 100</strong> điểm Public Test chính thức, VNPT AI Hackathon 2026, Track 2 "The Builder".</p>
   <p>
     <a href="docs/bao_cao/bao_cao_ky_thuat.pdf">Báo cáo kỹ thuật (PDF)</a> ·
@@ -13,9 +13,21 @@
 
 ## Bài toán
 
-Mỗi bài gồm một đề tiếng Việt và một container có bảng tính, tài liệu quét, ứng dụng web hoặc chương trình desktop. Agent có 10 phút. Bộ chấm không xem agent nói gì, chỉ kiểm tra tệp và dữ liệu mà agent để lại.
+Agent có 10 phút để làm theo một yêu cầu tiếng Việt trong container Docker. Chẳng hạn, agent có thể phải đối chiếu bảng tính với chứng từ quét rồi cập nhật ứng dụng web. Bộ chấm kiểm tra các tệp và trạng thái ứng dụng sau khi agent làm xong.
 
-Đội chỉ được dùng ba model VNPT AI (V Pro, V Flash, V Swift) qua một gateway có hạn mức. Phần việc của đội là harness bao quanh model: model thấy gì, được làm thao tác nào, đáp án được kiểm tra ra sao và xử lý thế nào khi lời gọi bị lỗi.
+Đội được dùng ba model VNPT qua một gateway có hạn mức. Potato chọn dữ liệu gửi cho từng model, kiểm tra kết quả và xử lý khi yêu cầu bị gián đoạn.
+
+## Thử nhận diện nút trên màn hình
+
+Để mở chứng từ của phiếu **DN-103**, model có thể yêu cầu `{"action": "click", "mark": 9}`. Nếu chọn số 8, nó sẽ mở chính phiếu đề nghị thanh toán. [Potato tìm và đánh số](kit/potato/targets.py) các nút, liên kết và ô nhập từ [ảnh chụp trang mẫu](assets/payment-requests.png).
+
+![Trang thanh toán giả lập có 15 phần tử được đánh số. Số 9 là chứng từ của phiếu DN-103.](assets/numbered-controls.png)
+
+Chạy [demo](scripts/number_controls.py) bằng [uv](https://docs.astral.sh/uv/) từ thư mục gốc. Lệnh tạo ảnh `numbered.png` và in ra loại cùng tọa độ tâm của từng phần tử. Demo chạy ngay trên máy, không cần model, Docker hay bộ công cụ của BTC.
+
+```bash
+PYTHONPATH=kit uv run --python 3.12 --with-requirements requirements-gui.txt scripts/number_controls.py
+```
 
 ## Cách hoạt động
 
@@ -36,48 +48,39 @@ flowchart TD
 
 V Pro ra quyết định. V Flash đọc bản quét, rà soát và làm thay khi V Pro không phục vụ. V Swift đọc lại lần hai các bộ bản quét nhỏ.
 
-## Các vấn đề đã giải quyết
+### Những chỗ dễ sai
 
-| Vấn đề | Cách làm của Potato |
+| Vấn đề | Cách Potato xử lý |
 |---|---|
-| Code chạy không báo lỗi vẫn có thể tính sai | Viết chương trình thứ hai cho cùng đề mà không thấy chương trình đầu, so từng giá trị, chỗ nào khác thì model xem lại |
-| Biểu mẫu đã gửi, nút đã bấm thì không rút lại được | Một lượt rà soát độc lập trước thay đổi đầu tiên ở bài web và bài màn hình |
-| Model đoán tọa độ màn hình kém | Xử lý ảnh tìm và đánh số từng điều khiển. Model chọn theo số hoặc theo chữ, không dùng tọa độ |
-| Chữ tiếng Việt nhỏ trong ảnh bị đọc nhầm | Phóng to ảnh trước khi đọc. Trên tài liệu tự tạo với chữ cao 13 pixel, tỷ lệ tên và địa chỉ bị V Flash chép sai giảm từ 24,7% xuống 4,0% |
-| Cùng một bản quét, mỗi lần đọc ra một kiểu | Đọc ở nhiệt độ 0. Trên 32 ảnh thật, số ảnh được đọc giống hệt nhau tăng từ 13 lên 32 |
-| Gateway treo, từ chối hoặc hết hạn mức | Gửi lại yêu cầu im lặng quá lâu, model khác làm thay, một phần trợ giúp hỏng không làm mất bài |
-| Sửa muộn làm hỏng đáp án đã xong | Giữ bản đã hoàn chỉnh và trả lại nếu hết giờ khi đang sửa dở |
-
-Harness vẽ số lên ảnh chụp trước khi model nhìn thấy. Trang dưới đây là ví dụ tự tạo:
-
-![Trang duyệt đề nghị thanh toán, mỗi liên kết, ô nhập và nút có một số](assets/numbered-controls.png)
+| Chương trình chạy bình thường nhưng tính sai | Với bài xử lý tệp, [một chương trình thứ hai](kit/potato/second.py) giải độc lập cùng đề. Agent đối chiếu hai kết quả rồi xem lại những chỗ khác nhau. |
+| Gửi biểu mẫu hoặc bấm nút xong khó hoàn tác | Nếu còn đủ thời gian, [một lượt rà soát độc lập](kit/potato/audit.py) kiểm tra các quyết định trước thay đổi đầu tiên khó hoàn tác. |
+| Chữ tiếng Việt nhỏ dễ bị đọc nhầm | Khi [phóng to ảnh](kit/potato/pictures.py) tài liệu tự tạo với chữ cao 13 pixel, tỷ lệ tên và địa chỉ bị V Flash chép sai giảm từ 24,7% xuống 4,0%. |
+| Cùng một bản quét, mỗi lần đọc ra một kiểu | Ở nhiệt độ 0, V Flash chép giống hệt nhau trong hai lần đọc cả 32 ảnh, so với 13 ảnh ở nhiệt độ mặc định. Phép đo này chỉ cho biết độ nhất quán. |
+| Gateway treo hoặc từ chối yêu cầu | [Bộ xử lý yêu cầu](kit/potato/model_calls.py) thử lại trong thời gian còn lại và có thể chuyển model. |
+| Hết giờ khi đang sửa kết quả | Agent khôi phục [bản hoàn chỉnh gần nhất](kit/potato/kept.py). |
 
 ## Kết quả
 
-Điểm chính thức trên 100 bài public, mỗi bài chạy một lần:
+Mỗi lô chạy một lượt trên cùng 100 bài Public Test. Bảng ghi điểm chính thức cao nhất của từng phiên bản.
 
 | Bản | Điểm cao nhất | Thay đổi chính |
 |---|---|---|
 | V4.3 | 90,7 | Điểm chính thức đầu tiên |
-| V4.5 | 98,3 | Lời giải thứ hai, kiểm tra chéo, không mất bài khi gặp lỗi |
+| V4.5 | 98,3 | Lời giải độc lập, kiểm tra chéo và khôi phục kết quả khi gặp lỗi |
 | V4.6 | 96,8 | Thêm dạng tệp, rà soát bài màn hình. Chạy sau khi gateway siết hạn mức |
 | **V4.7** | **99,4** | Sửa các lỗi tìm thấy trong log của V4.6 |
 
-Ở lô 99,4 điểm, cả 100 bài kết thúc bình thường, trung bình dùng 213 nghìn token, bài lâu nhất mất 543 trên 600 giây. Nhật ký có [điểm của mọi lô](docs/history/ROADMAP.md#điểm-chính-thức-của-các-lô-public-100), kể cả các lô thấp.
+Trong [lô đạt 99,4 điểm](docs/history/ROADMAP.md#điểm-chính-thức-của-các-lô-public-100), cả 100 bài đều xong trong hạn. Trung bình mỗi bài dùng 213 nghìn token. Bài lâu nhất mất 543 trên 600 giây. Mã harness ở đây khớp với [commit `fa13fa1`](https://github.com/onecot/potato-agent/commit/fa13fa110b536a61baf0959fac4068694dab2251).
 
-**Những điều các con số này chưa cho biết**
-
-- Không có điểm Private Test. Đội lỡ hạn nộp vòng 2, chỉ mở trong ngày 31/12/2026.
-- Mỗi bản chỉ được chấm với một lần chạy mỗi bài, nên chênh lệch nhỏ giữa các bản có phần may rủi. Một bản sau đó, không gộp vào đây, được 98,6.
-- Chưa đo tỷ lệ một bài đúng cả ba lần chạy liên tiếp.
+**Giới hạn của kết quả.** Đội lỡ hạn nộp ngày 31/12/2026 nên không có điểm Private Test. Đội chưa đo độ ổn định qua ba lượt chạy. Một bản sửa sau đó đạt 98,6 điểm Public Test. Mỗi bản trong phép so sánh này chỉ chạy một lô, nên chênh lệch 0,8 điểm có thể do dao động giữa các lần chạy.
 
 ## Chạy test
 
-712 test chạy ngoại tuyến, không cần Docker hay API key, mất khoảng hai phút.
+Bộ 712 test chạy ngoại tuyến trong khoảng hai phút trên Linux. Cài Poppler (`poppler-utils` trên Ubuntu) để chạy cả test dựng ảnh từ PDF. macOS bỏ qua ba test máy tính cần cơ chế giới hạn bộ nhớ của Linux.
 
 ```bash
 uv venv --python 3.12 && source .venv/bin/activate
-uv pip install -r round2/requirements.txt -c round2/constraints.txt
+uv pip install -r round2/requirements.txt -c round2/constraints.txt kit/potato/wheels/*.whl
 PYTHONPATH=kit python -m unittest discover -s tests
 ```
 

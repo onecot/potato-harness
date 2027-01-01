@@ -1,22 +1,34 @@
 <div align="center">
   <img src="assets/potato-logo.svg" alt="Potato logo" width="120" />
   <h1>Potato</h1>
-  <p>An LLM agent harness that completes Vietnamese office tasks in Docker: files, scans, web apps and desktop GUIs.</p>
+  <p>A Python harness for LLM agents that work with Vietnamese documents, web apps and desktop software.</p>
   <p><strong>99.4 / 100</strong> on the official Public Test of VNPT AI Hackathon 2026, Track 2 "The Builder".</p>
   <p>
     <a href="docs/bao_cao/bao_cao_ky_thuat.pdf">Technical report (PDF, Vietnamese)</a> ·
-    <a href="docs/guide.md">Design notes</a> ·
-    <a href="docs/history/ROADMAP.md">Development log</a> ·
+    <a href="docs/guide.md">Design notes (VI)</a> ·
+    <a href="docs/history/ROADMAP.md">Development log (VI)</a> ·
     <a href="README.vi.md">Tiếng Việt</a>
   </p>
   <a href="https://github.com/onecot/potato-agent/actions/workflows/tests.yml"><img src="https://github.com/onecot/potato-agent/actions/workflows/tests.yml/badge.svg" alt="Tests" /></a>
 </div>
 
-## The problem
+## The task
 
-Each task is a Vietnamese instruction plus a container with spreadsheets, scanned documents, a web app or a desktop program. The agent has 10 minutes. The grader ignores what the agent says and checks only the files and records it leaves behind.
+The agent gets a Vietnamese instruction and ten minutes in a Docker container. It might need to reconcile a spreadsheet against scanned receipts, then update a web app. The grader checks the files and application state the agent leaves behind.
 
-Teams may use three VNPT models (V Pro, V Flash, V Swift) through a rate-limited gateway, and nothing else. The work is in the harness around them: what the model sees, which actions it can take, how its answers are checked, and what happens when a call fails.
+The team had access to three VNPT models through a rate-limited gateway. Potato decides what each model sees, checks its work and recovers from interrupted requests.
+
+## Try the screen detector
+
+To open the receipt for **DN-103**, the model can request `{"action": "click", "mark": 9}`. Mark 8 opens the payment request itself. [Potato finds the controls](kit/potato/targets.py) from the pixels of a [sample screenshot](assets/payment-requests.png) and gives each one a number.
+
+![A synthetic payment page with 15 numbered controls. Mark 9 is the receipt for DN-103.](assets/numbered-controls.png)
+
+From the repository root, run the [demo](scripts/number_controls.py) with [uv](https://docs.astral.sh/uv/). It writes `numbered.png` and prints the type and center of each control. It runs locally without a model, Docker or the competition kit.
+
+```bash
+PYTHONPATH=kit uv run --python 3.12 --with-requirements requirements-gui.txt scripts/number_controls.py
+```
 
 ## How it works
 
@@ -37,48 +49,39 @@ flowchart TD
 
 V Pro makes the decisions. V Flash reads scans, reviews the work and takes over when V Pro is unavailable. V Swift gives a second reading of small sets of scans.
 
-## Problems we solved
+### Where checks matter
 
-| Problem | What Potato does |
+| Failure mode | How Potato handles it |
 |---|---|
-| Code that runs without errors can still compute the wrong thing | A second program is written for the same task without seeing the first one. Every value is compared, and the model looks again where they differ. |
-| A sent form or a pressed button cannot be taken back | An independent review runs before the first change on web and GUI tasks. |
-| Models are poor at guessing screen coordinates | Image processing finds the controls and numbers them. The model names a number or a label, never a pixel. |
-| Small Vietnamese text in images is misread | Images are enlarged before reading. On synthetic documents with 13-pixel text, V Flash's share of names and addresses with a wrong character fell from 24.7% to 4.0%. |
-| The same scan gives different text on each run | Reading runs at temperature 0. On 32 real images, identical readings rose from 13 to 32. |
-| The gateway hangs, rejects calls or runs out of quota | Silent requests are sent again, another model stands in, and a failing helper never ends the run. |
-| A late correction can ruin a finished answer | The finished output is kept and restored if time runs out halfway through the rework. |
-
-The harness draws these numbers on a screenshot before the model sees it. The page here is a made-up example:
-
-![A payment approval page where every link, field and button carries a number](assets/numbered-controls.png)
+| A program runs successfully but produces incorrect values | For file tasks, [a second solver](kit/potato/second.py) works independently. The agent compares the outputs and investigates discrepancies. |
+| A form submission or desktop action is hard to undo | When time allows, [a separate reviewer](kit/potato/audit.py) checks the planned decisions before the first irreversible change. |
+| Small Vietnamese text is hard to read | [Enlarging scans](kit/potato/pictures.py) reduced the share of names and addresses with transcription errors from 24.7% to 4.0% in a V Flash test on synthetic documents with 13-pixel text. |
+| Transcriptions vary between runs | At temperature 0, V Flash returned identical text on two reads of all 32 images, up from 13 at the default temperature. This measures consistency only. |
+| The gateway stops responding or rejects a request | [The request handler](kit/potato/model_calls.py) retries within the remaining time budget and can switch models. |
+| Time runs out during a correction | [A saved copy](kit/potato/kept.py) lets the agent restore the last complete output. |
 
 ## Results
 
-Official scores on the 100 public tasks, each task run once:
+Each submission covered the same 100 public tasks, with one run per task. The table shows the best submission for each version.
 
 | Version | Best score | Main change |
 |---|---|---|
 | V4.3 | 90.7 | First official score |
-| V4.5 | 98.3 | Second solution, cross-checks, no lost work on errors |
+| V4.5 | 98.3 | Independent solutions, cross-checks and recovery after errors |
 | V4.6 | 96.8 | More file types, GUI review. Run after the gateway's limits became stricter |
 | **V4.7** | **99.4** | Fixes for the errors found in the V4.6 logs |
 
-In the 99.4 run, all 100 tasks ended normally. They used 213,000 tokens on average, and the slowest took 543 of the 600 seconds. [All official runs](docs/history/ROADMAP.md#điểm-chính-thức-của-các-lô-public-100) are in the log, including the weaker ones.
+All 100 tasks finished within the deadline on [the 99.4 run](docs/history/ROADMAP.md#điểm-chính-thức-của-các-lô-public-100). The agent averaged 213,000 tokens per task. The slowest task took 543 of the 600 seconds. The harness here matches [commit `fa13fa1`](https://github.com/onecot/potato-agent/commit/fa13fa110b536a61baf0959fac4068694dab2251).
 
-**What these numbers do not show**
-
-- There is no score on the hidden Private Test. We missed the one-day submission window on 31 December 2026.
-- Every version was scored on one run per task, so small gaps between versions are partly luck. A later revision, not merged here, scored 98.6.
-- We did not measure how often the same task succeeds three times in a row.
+**Limits of the results.** We missed the submission window on 31 December 2026, so there is no Private Test score. We did not measure three-run reliability. A later revision scored 98.6 on the Public Test. With one batch per revision in that comparison, the 0.8-point gap could reflect run-to-run variation.
 
 ## Run the tests
 
-The 712 tests run offline, without Docker or an API key. They take about two minutes.
+The suite contains 712 offline tests and takes about two minutes on Linux. Install Poppler (`poppler-utils` on Ubuntu) to include the PDF rendering test. macOS skips three calculator tests that require Linux memory limits.
 
 ```bash
 uv venv --python 3.12 && source .venv/bin/activate
-uv pip install -r round2/requirements.txt -c round2/constraints.txt
+uv pip install -r round2/requirements.txt -c round2/constraints.txt kit/potato/wheels/*.whl
 PYTHONPATH=kit python -m unittest discover -s tests
 ```
 
